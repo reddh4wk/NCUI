@@ -24,17 +24,19 @@ from core.config import (
     CONFIG,
     THEME,
     get_box_opacity,
+    get_esc_returns_to_bar,
     get_hover_help_style,
     get_hover_tooltip_delay,
     get_hover_tooltips_enabled,
     get_surface_bg_rgb,
     get_toast_opacity,
     get_toast_style,
-    get_waybar_config_dir,
-    get_waybar_look,
+    get_bar_look,
+    get_concentric_inner_radius,
     get_effective_window_bg,
     get_effective_window_radius,
     get_layout_margins,
+    resolve_bar_file,
     strip_jsonc_comments,
     _parse_rgba_components,
 )
@@ -65,6 +67,7 @@ from ui.kit import (
     get_scroll_zone_meta,
     get_semantic_palette,
     handle_inline_entry_key_press,
+    is_inline_field_uri,
     set_inline_candidates,
     start_inline_input,
     step_inline_completion,
@@ -91,10 +94,10 @@ def _get_cc_sections() -> list:
         except ImportError:
             return []
 
-PILL_CACHE_FILE = "/tmp/nc_waybar_pills.json"
+PILL_CACHE_FILE = "/tmp/nc_bar_pills.json"
 LEAVE_STAMP_FILE = "/tmp/nc_ui_last_leave.json"
 
-DEFAULT_PANEL_TO_WB_MODULE = {
+DEFAULT_PANEL_TO_BAR_MODULE = {
     "settings": "custom/settings",
     "calendar": "custom/calendar",
     "display": "custom/desktop",
@@ -122,9 +125,20 @@ SIDEBAR_ICON_COLS = 8
 
 
 class ShellWindow(Gtk.Window):
-    def __init__(self, panel_id: str, mode: str = "popup", anchor_x: int = None):
+    def __init__(
+        self,
+        panel_id: str,
+        mode: str = "popup",
+        anchor_x: int = None,
+        target_monitor=None,
+        is_secondary_clone: bool = False,
+        kbd_launched: bool = False,
+    ):
         self.mode = mode
         self.panel_id = str(panel_id or ("" if mode == "settings" else "network")).strip()
+        self._forced_monitor = target_monitor
+        self._is_secondary_clone = bool(is_secondary_clone)
+        self._kbd_launched = bool(kbd_launched)
         super().__init__(title=f"NC-UI: {self.panel_id or 'settings'}")
         self.panel = load_panel(self.panel_id, shell=self, mode=self.mode)
         if self.mode == "settings" and not self.panel_id:
@@ -132,7 +146,7 @@ class ShellWindow(Gtk.Window):
 
         self._refresh_source_id = None
         self._hovered_card_idx = None
-        self._wb_layout_cache = None
+        self._bar_layout_cache = None
         self._niri_geom_cache = None
         self._last_allocated_w = 0
         self._allocated_cc_h = None
@@ -182,12 +196,17 @@ class ShellWindow(Gtk.Window):
         self._focus_targets = []
         self._focused_target_idx = -1
         self._focused_uri_memory = None
+        self._slider_engaged = False
+        self._nav_rail_focused = False
+        self._nav_rail_idx = 0
+        self._nav_cells = []
+        self._initial_kbd_focused = False
         self._last_render_sig = None
         self._nav_sized = False
         self._last_win_size = None
         self._last_sw_size = None
 
-        self.wb_look = get_waybar_look()
+        self.bar_look = get_bar_look()
         self.geom = THEME["geometry"]
         self.colors = THEME["colors"]
         self.typo = THEME["typography"]
@@ -205,7 +224,7 @@ class ShellWindow(Gtk.Window):
         else:
             self.content_canvas = Canvas(total_cols=self.panel.get_cols())
 
-        self._wb_pango_layout = self._create_waybar_pango_layout()
+        self._bar_pango_layout = self._create_bar_pango_layout()
 
         self._init_layer_shell()
         self._apply_css()
@@ -268,6 +287,23 @@ class ShellWindow(Gtk.Window):
             lay.set_markup(f"<span font_features='liga=0, clig=0, dlig=0, hlig=0'>{pango_only}</span>" if pango_only else "", -1)
             _PC.show_layout(cr, lay)
             box_w, box_h = lay.get_pixel_size()
+            bs = str(THEME.get("ascii", {}).get("box_style", "rounded") or "rounded")
+            if bs in ("rounded", "hybrid", "dashed"):
+                n_lines = max(1, lay.get_line_count())
+                line0 = lay.get_line(0)
+                line_0_h = (line0.get_extents()[1].height / Pango.SCALE) if line0 is not None else float(c.char_h)
+                last_line = lay.get_line(n_lines - 1)
+                last_line_h = (last_line.get_extents()[1].height / Pango.SCALE) if last_line is not None else float(c.char_h)
+                vx0 = math.ceil(float(c.char_w) * 0.5) - 0.5
+                vx1 = math.ceil(float(c.total_px) - float(c.char_w) * 0.5) - 0.5
+                vy_top = math.floor(line_0_h * 0.5) + 0.5
+                vy_bot = math.floor(float(box_h) - last_line_h * 0.5) + 0.5
+                s_left = max(0, int(math.floor(vx0)))
+                s_right = max(0, int(box_w) - 1 - int(math.floor(vx1)))
+                s_top_hdr = max(0, int(math.floor(vy_top)))
+                s_bot = max(0, int(box_h) - 1 - int(math.floor(vy_bot)))
+                self._ink_insets = (s_left, s_right, s_top_hdr, s_bot)
+                return self._ink_insets
             st = surf.get_stride()
             buf = surf.get_data()
 
@@ -277,9 +313,9 @@ class ShellWindow(Gtk.Window):
 
             mid_y = max(1, min(box_h - 2, box_h // 2))
             mid_x = max(1, min(box_w - 2, int(round(box_w * 0.72))))
-            xs = [px for px in range(min(box_w, surf_w)) if _lum(px, mid_y) > 100]
-            top_ys = [py for py in range(min(box_h // 2, surf_h)) if _lum(mid_x, py) > 100]
-            bot_ys = [py for py in range(max(0, box_h - int(c.char_h) - 2), min(box_h, surf_h)) if _lum(mid_x, py) > 100]
+            xs = [px for px in range(min(box_w, surf_w)) if _lum(px, mid_y) > 40]
+            top_ys = [py for py in range(min(box_h // 2, surf_h)) if _lum(mid_x, py) > 40]
+            bot_ys = [py for py in range(max(0, box_h - int(c.char_h) - 2), min(box_h, surf_h)) if _lum(mid_x, py) > 40]
 
             s_left = xs[0] if xs else 4
             s_right = (box_w - 1 - xs[-1]) if xs else 4
@@ -357,18 +393,18 @@ class ShellWindow(Gtk.Window):
         if os.environ.get("NC_UI_OFFSCREEN") == "1" and not os.environ.get("NC_SHOT_MON_H") and mon_h < 1200:
             mon_h = 1440
         _, outer_mar = get_layout_margins()
-        wb_top = int(self.wb_look.get("top", 30 + outer_mar))
-        return max(320, mon_h - wb_top - outer_mar - outer_mar)
+        bar_top = int(self.bar_look.get("top", 30 + outer_mar))
+        return max(320, mon_h - bar_top - outer_mar - outer_mar)
 
     def _get_popup_bounds_px(self) -> tuple[int, int]:
         _mon, mon_w, mon_h = self._resolve_target_monitor()
         if os.environ.get("NC_UI_OFFSCREEN") == "1" and not os.environ.get("NC_SHOT_MON_H") and mon_h < 1200:
             mon_h = 1440
         _, outer_mar = get_layout_margins()
-        wb_top = int(self.wb_look.get("top", 30 + outer_mar))
+        bar_top = int(self.bar_look.get("top", 30 + outer_mar))
         _ml, _mr, m_top, m_bot = self._get_popup_margins()
         max_win_w = max(380, mon_w - (2 * outer_mar))
-        max_win_h = max(240, mon_h - wb_top - outer_mar - m_top - m_bot)
+        max_win_h = max(240, mon_h - bar_top - outer_mar - m_top - m_bot)
         return max_win_w, max_win_h
 
     def _measure_cc_box_px(self, item) -> int:
@@ -484,15 +520,15 @@ class ShellWindow(Gtk.Window):
     def prompt_action_id(self) -> str:
         return self.prompt_bar.action_id
 
-    def _create_waybar_pango_layout(self) -> Pango.Layout:
-        wb_font_px = 13.0
-        wb_css = os.path.join(get_waybar_config_dir(), "style.css")
-        if os.path.exists(wb_css):
+    def _create_bar_pango_layout(self) -> Pango.Layout:
+        bar_font_px = 13.0
+        bar_css = resolve_bar_file("style.css")
+        if bar_css and os.path.exists(bar_css):
             try:
-                with open(wb_css, "r", encoding="utf-8") as f:
+                with open(bar_css, "r", encoding="utf-8") as f:
                     m = re.search(r"font-size\s*:\s*(\d+(?:\.\d+)?)px", f.read())
                     if m:
-                        wb_font_px = float(m.group(1))
+                        bar_font_px = float(m.group(1))
             except Exception:
                 pass
         screen = Gdk.Screen.get_default()
@@ -501,22 +537,22 @@ class ShellWindow(Gtk.Window):
         desc = Pango.FontDescription.from_string(
             f"{self.typo['font_family']}, Font Awesome 6 Free, Symbols Nerd Font, monospace bold"
         )
-        desc.set_absolute_size(int(round(wb_font_px * Pango.SCALE)))
+        desc.set_absolute_size(int(round(bar_font_px * Pango.SCALE)))
         layout.set_font_description(desc)
         return layout
 
-    def _measure_waybar_markup_px(self, markup_str: str) -> float:
+    def _measure_bar_markup_px(self, markup_str: str) -> float:
         if not markup_str:
             return 0.0
         s = Canvas.sanitize_markup(markup_str)
         pango_only = _LINK_TAG_RE.sub("", s)
         try:
-            self._wb_pango_layout.set_markup(f"<span font_features='liga=0, clig=0, dlig=0, hlig=0'>{pango_only}</span>" if pango_only else "", -1)
-            return self._wb_pango_layout.get_size()[0] / Pango.SCALE
+            self._bar_pango_layout.set_markup(f"<span font_features='liga=0, clig=0, dlig=0, hlig=0'>{pango_only}</span>" if pango_only else "", -1)
+            return self._bar_pango_layout.get_size()[0] / Pango.SCALE
         except Exception:
-            self._wb_pango_layout.set_attributes(None)
-            self._wb_pango_layout.set_text(Canvas.strip_tags(s), -1)
-            return self._wb_pango_layout.get_size()[0] / Pango.SCALE
+            self._bar_pango_layout.set_attributes(None)
+            self._bar_pango_layout.set_text(Canvas.strip_tags(s), -1)
+            return self._bar_pango_layout.get_size()[0] / Pango.SCALE
 
     def _total_window_px(self) -> int:
         if self.mode == "settings":
@@ -584,6 +620,9 @@ class ShellWindow(Gtk.Window):
                 display = Gdk.Display.get_default()
                 mon = display.get_primary_monitor() if display else None
                 return mon, max(320, int(ov_w)), max(240, int(ov_h))
+        if self._forced_monitor is not None:
+            g = self._forced_monitor.get_geometry()
+            return self._forced_monitor, max(320, int(g.width)), max(240, int(g.height))
         niri_ctx = self._query_niri_context()
         logical = niri_ctx.get("logical") or {}
         niri_w = int(logical.get("width", 0)) if logical.get("width") else 0
@@ -625,11 +664,11 @@ class ShellWindow(Gtk.Window):
         mon_h = niri_h or (mon.get_geometry().height if mon else 1080)
         return mon, mon_w, mon_h
 
-    def _read_waybar_layout(self) -> dict:
-        if self._wb_layout_cache is not None:
-            return self._wb_layout_cache
+    def _read_bar_layout(self) -> dict:
+        if self._bar_layout_cache is not None:
+            return self._bar_layout_cache
 
-        panel_to_mod = dict(DEFAULT_PANEL_TO_WB_MODULE)
+        panel_to_mod = dict(DEFAULT_PANEL_TO_BAR_MODULE)
         mod_to_panel = {v: k for k, v in panel_to_mod.items()}
 
         info = {
@@ -646,11 +685,10 @@ class ShellWindow(Gtk.Window):
             "mod_to_panel": mod_to_panel,
         }
 
-        wb_dir = get_waybar_config_dir()
-        wb_css = os.path.join(wb_dir, "style.css")
-        if os.path.exists(wb_css):
+        bar_css = resolve_bar_file("style.css")
+        if bar_css and os.path.exists(bar_css):
             try:
-                with open(wb_css, "r", encoding="utf-8") as f:
+                with open(bar_css, "r", encoding="utf-8") as f:
                     css_raw = f.read()
                 m_pad = re.search(r"\.module-nc[^{]*\{[^}]*padding\s*:\s*\d+(?:px)?\s+(\d+)px", css_raw, re.DOTALL)
                 m_mar = re.search(r"\.module-nc[^{]*\{[^}]*margin\s*:\s*\d+(?:px)?\s+(\d+)px", css_raw, re.DOTALL)
@@ -660,10 +698,10 @@ class ShellWindow(Gtk.Window):
             except Exception:
                 pass
 
-        wb_conf = os.path.join(wb_dir, "config.jsonc")
-        if os.path.exists(wb_conf):
+        bar_conf = resolve_bar_file("config.jsonc")
+        if bar_conf and os.path.exists(bar_conf):
             try:
-                with open(wb_conf, "r", encoding="utf-8") as f:
+                with open(bar_conf, "r", encoding="utf-8") as f:
                     loaded = json.loads(strip_jsonc_comments(f.read()))
 
                 data = loaded
@@ -690,8 +728,8 @@ class ShellWindow(Gtk.Window):
                     info["defs"] = defs
 
                     for mod_name, mod_cfg in defs.items():
-                        detected_pid = None
-                        for field in ("exec", "on-click", "on-click-right", "on-click-middle"):
+                        detected_pid = str(mod_cfg.get("panel") or "").strip() or None
+                        for field in (() if detected_pid else ("exec", "on-click", "on-click-right", "on-click-middle")):
                             cmd_str = str(mod_cfg.get(field, ""))
                             if not cmd_str:
                                 continue
@@ -710,17 +748,17 @@ class ShellWindow(Gtk.Window):
                             panel_to_mod[detected_pid] = mod_name
                             mod_to_panel[mod_name] = detected_pid
             except Exception as e:
-                log.debug(f"Waybar layout parse fallback: {e}")
+                log.debug(f"Bar layout parse fallback: {e}")
 
-        self._wb_layout_cache = info
+        self._bar_layout_cache = info
         return info
 
-    def _get_ordered_waybar_panels(self) -> list[tuple[str, str]]:
+    def _get_ordered_bar_panels(self) -> list[tuple[str, str]]:
         """
-        Restituisce la sequenza ordinata (da sinistra a destra sulla Waybar) dei pannelli
+        Restituisce la sequenza ordinata (da sinistra a destra sulla barra) dei pannelli
         interattivi `[(panel_id, mode), ...]` per il "Bar Surfing" da tastiera.
         """
-        wb = self._read_waybar_layout()
+        wb = self._read_bar_layout()
         mod_to_panel = wb.get("mod_to_panel", {})
         all_mods = list(wb.get("left", [])) + list(wb.get("center", [])) + list(wb.get("right", []))
         ordered = []
@@ -738,8 +776,8 @@ class ShellWindow(Gtk.Window):
                 ordered.append((pid, "settings" if pid == "settings" else "popup"))
         return ordered
 
-    def _surf_waybar_panel(self, delta: int) -> None:
-        ordered = self._get_ordered_waybar_panels()
+    def _surf_bar_panel(self, delta: int) -> None:
+        ordered = self._get_ordered_bar_panels()
         if not ordered:
             return
         cur_idx = 0
@@ -754,10 +792,11 @@ class ShellWindow(Gtk.Window):
             self.switch_panel(next_pid)
             return
         nc_ctl_bin = find_bin("nc-ctl") or os.path.join(CORE_ROOT, "bin", "nc-ctl")
+        extra_kbd = ["--kbd"] if self._kbd_launched else []
         if next_mode == "settings":
-            probe.spawn_bg([sys.executable, nc_ctl_bin, "settings"])
+            probe.spawn_bg([sys.executable, nc_ctl_bin, "settings", *extra_kbd])
         else:
-            probe.spawn_bg([sys.executable, nc_ctl_bin, "popup", next_pid])
+            probe.spawn_bg([sys.executable, nc_ctl_bin, "popup", next_pid, *extra_kbd])
         Gtk.main_quit()
 
     def _read_cached_pills(self) -> dict:
@@ -771,7 +810,7 @@ class ShellWindow(Gtk.Window):
                 pass
         return {}
 
-    def _estimate_wb_module_px(self, mod_name: str, wb_info: dict, cached_pills: dict) -> float:
+    def _estimate_bar_module_px(self, mod_name: str, wb_info: dict, cached_pills: dict) -> float:
         if mod_name in ("custom/nc-spacer-l", "custom/nc-spacer-r"):
             return 0.0
         css_box_extra = float(wb_info.get("css_box_extra", 40.0))
@@ -779,10 +818,10 @@ class ShellWindow(Gtk.Window):
         mod_to_panel = wb_info.get("mod_to_panel", {})
         mod_cfg = wb_defs.get(mod_name, {})
 
-        if "exec" not in mod_cfg and "format" in mod_cfg:
+        if "exec" not in mod_cfg and "panel" not in mod_cfg and "format" in mod_cfg:
             fmt_str = str(mod_cfg.get("format", ""))
             if "{" not in fmt_str:
-                return max(44.0, self._measure_waybar_markup_px(fmt_str) + css_box_extra)
+                return max(44.0, self._measure_bar_markup_px(fmt_str) + css_box_extra)
 
         pid = mod_to_panel.get(mod_name)
         if pid:
@@ -790,16 +829,16 @@ class ShellWindow(Gtk.Window):
                 txt = cached_pills[pid]
                 if not txt:
                     return 0.0
-                return self._measure_waybar_markup_px(txt) + css_box_extra
+                return self._measure_bar_markup_px(txt) + css_box_extra
             if pid == self.panel_id:
                 pill = self.panel.get_bar_pill()
                 txt = pill.get("text", "")
-                return (self._measure_waybar_markup_px(txt) + css_box_extra) if txt else 0.0
+                return (self._measure_bar_markup_px(txt) + css_box_extra) if txt else 0.0
             try:
                 p_obj = load_panel(pid)
                 pill = p_obj.get_bar_pill()
                 txt = pill.get("text", "")
-                return (self._measure_waybar_markup_px(txt) + css_box_extra) if txt else 0.0
+                return (self._measure_bar_markup_px(txt) + css_box_extra) if txt else 0.0
             except Exception:
                 pass
 
@@ -813,7 +852,7 @@ class ShellWindow(Gtk.Window):
                 return 0.0
             max_len = int(mod_cfg.get("max-length", 60))
             shown = title[:max_len]
-            return self._measure_waybar_markup_px(Canvas.escape(shown)) + css_box_extra
+            return self._measure_bar_markup_px(Canvas.escape(shown)) + css_box_extra
 
         return 46.0
 
@@ -821,7 +860,28 @@ class ShellWindow(Gtk.Window):
         return self.mode == "popup" and bool(getattr(self.panel, "centered_overlay", False))
 
     def _default_keyboard_mode(self):
-        return GtkLayerShell.KeyboardMode.EXCLUSIVE if self._is_centered_overlay() else GtkLayerShell.KeyboardMode.ON_DEMAND
+        if self._is_centered_overlay():
+            return GtkLayerShell.KeyboardMode.ON_DEMAND if self._is_secondary_clone else GtkLayerShell.KeyboardMode.EXCLUSIVE
+        if self._kbd_launched and not self._is_secondary_clone:
+            return GtkLayerShell.KeyboardMode.EXCLUSIVE
+        return GtkLayerShell.KeyboardMode.ON_DEMAND
+
+    def _quit_window(self, return_to_bar: bool = False) -> None:
+        if return_to_bar and self._kbd_launched and get_esc_returns_to_bar():
+            try:
+                sock_path = os.path.join(
+                    os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}",
+                    "nc-bar.sock",
+                )
+                if os.path.exists(sock_path):
+                    import socket as _sock
+                    with _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM) as cs:
+                        cs.settimeout(0.25)
+                        cs.connect(sock_path)
+                        cs.sendall(b'{"cmd": "focus-enter", "target": ""}\n')
+            except Exception:
+                pass
+        Gtk.main_quit()
 
     def _init_layer_shell(self) -> None:
         if not HAS_LAYER_SHELL or os.environ.get("NC_UI_OFFSCREEN") == "1":
@@ -868,7 +928,7 @@ class ShellWindow(Gtk.Window):
                 GtkLayerShell.set_anchor(self, edge, False)
             return
 
-        wb = self._read_waybar_layout()
+        wb = self._read_bar_layout()
         is_bottom = (wb.get("position") == "bottom")
         v_edge = GtkLayerShell.Edge.BOTTOM if is_bottom else GtkLayerShell.Edge.TOP
         GtkLayerShell.set_anchor(self, v_edge, True)
@@ -894,7 +954,7 @@ class ShellWindow(Gtk.Window):
             GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, clamped_left)
             return
 
-        wb = self._read_waybar_layout()
+        wb = self._read_bar_layout()
         panel_to_mod = wb["panel_to_mod"]
         target_mod = panel_to_mod.get(self.panel_id)
         box_spacing = float(wb.get("spacing", 6))
@@ -914,7 +974,7 @@ class ShellWindow(Gtk.Window):
             if target_mod in outer_right:
                 cursor_from_right = float(wb["margin_right"])
                 for mod in reversed(outer_right):
-                    w = self._estimate_wb_module_px(mod, wb, cached_pills)
+                    w = self._estimate_bar_module_px(mod, wb, cached_pills)
                     if mod == target_mod:
                         eff_w = w if w > 0 else 44.0
                         center_from_right = cursor_from_right + (eff_w / 2.0)
@@ -930,7 +990,7 @@ class ShellWindow(Gtk.Window):
             if target_mod in outer_left:
                 cursor_from_left = float(wb["margin_left"])
                 for mod in outer_left:
-                    w = self._estimate_wb_module_px(mod, wb, cached_pills)
+                    w = self._estimate_bar_module_px(mod, wb, cached_pills)
                     if mod == target_mod:
                         eff_w = w if w > 0 else 44.0
                         center_from_left = cursor_from_left + (eff_w / 2.0)
@@ -944,7 +1004,7 @@ class ShellWindow(Gtk.Window):
                         cursor_from_left += w + box_spacing
 
             if target_mod in center_left or target_mod in center_right:
-                cal_widths = [self._estimate_wb_module_px(m, wb, cached_pills) for m in wb_center]
+                cal_widths = [self._estimate_bar_module_px(m, wb, cached_pills) for m in wb_center]
                 cal_active = sum(1 for cw in cal_widths if cw > 0)
                 cal_w = (sum(cal_widths) + max(0, cal_active - 1) * box_spacing) if cal_active else 220.0
                 cal_left_x = (mon_w - cal_w) / 2.0
@@ -952,7 +1012,7 @@ class ShellWindow(Gtk.Window):
                 if target_mod in center_left:
                     cursor_x = cal_left_x - box_spacing
                     for mod in reversed(center_left):
-                        w = self._estimate_wb_module_px(mod, wb, cached_pills)
+                        w = self._estimate_bar_module_px(mod, wb, cached_pills)
                         if mod == target_mod:
                             eff_w = w if w > 0 else 44.0
                             center_x = cursor_x - (eff_w / 2.0)
@@ -967,7 +1027,7 @@ class ShellWindow(Gtk.Window):
                 if target_mod in center_right:
                     cursor_x = cal_right_x + box_spacing
                     for mod in center_right:
-                        w = self._estimate_wb_module_px(mod, wb, cached_pills)
+                        w = self._estimate_bar_module_px(mod, wb, cached_pills)
                         if mod == target_mod:
                             eff_w = w if w > 0 else 44.0
                             center_x = cursor_x + (eff_w / 2.0)
@@ -985,7 +1045,7 @@ class ShellWindow(Gtk.Window):
                     GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.LEFT, False)
                     GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.RIGHT, False)
                     return
-                widths = [self._estimate_wb_module_px(m, wb, cached_pills) for m in wb_center]
+                widths = [self._estimate_bar_module_px(m, wb, cached_pills) for m in wb_center]
                 active_count = sum(1 for w in widths if w > 0)
                 total_c_w = sum(widths) + max(0, active_count - 1) * box_spacing
                 start_x = (mon_w - total_c_w) / 2.0
@@ -1056,7 +1116,7 @@ class ShellWindow(Gtk.Window):
         if hasattr(self, "nav_canvas") and self.nav_canvas is not None:
             self.nav_canvas.sync_theme()
 
-        bg = get_effective_window_bg(self.wb_look.get("bg"))
+        bg = get_effective_window_bg(self.bar_look.get("bg"))
         rad = get_effective_window_radius()
         bw = self.geom["window_border_width"]
         bc = self.colors["window_border"]
@@ -1285,7 +1345,7 @@ class ShellWindow(Gtk.Window):
                 self.outer_vbox.set_margin_end(m_right)
             if getattr(self, "main_hbox", None) is not None:
                 self.main_hbox.set_spacing(hbox_gap)
-            self.wb_look = get_waybar_look()
+            self.bar_look = get_bar_look()
             if HAS_LAYER_SHELL and os.environ.get("NC_UI_OFFSCREEN") != "1":
                 _, outer_mar = get_layout_margins()
                 side = str(CONFIG.get("control_center", {}).get("side", "right")).strip().lower()
@@ -1340,7 +1400,7 @@ class ShellWindow(Gtk.Window):
 
     def on_display_geometry_changed(self) -> bool:
         self._niri_geom_cache = None
-        self._wb_layout_cache = None
+        self._bar_layout_cache = None
         self._allocated_cc_h = None
         self._ink_insets = None
         self._last_nav_height_px = -1
@@ -2570,7 +2630,9 @@ class ShellWindow(Gtk.Window):
 
         active_sec = getattr(self.panel, "section", self.panel_id)
         bs = str(THEME.get("ascii", {}).get("box_style", "rounded") or "rounded")
-        nav_state = (active_sec, avail_h_px, c_acc, c_brd, c_sec, bs, round(get_box_opacity(), 3), get_surface_bg_rgb())
+        inner_pad, _ = get_layout_margins()
+        win_rad = get_effective_window_radius()
+        nav_state = (active_sec, avail_h_px, c_acc, c_brd, c_sec, bs, inner_pad, win_rad, round(get_box_opacity(), 3), get_surface_bg_rgb())
         if getattr(self, "_last_nav_state", None) == nav_state and self.nav_listbox.get_children():
             self._last_nav_height_px = avail_h_px
             return
@@ -2621,10 +2683,13 @@ class ShellWindow(Gtk.Window):
             sr, sg, sb = get_surface_bg_rgb()
             cr.set_line_width(1.0)
             base_r = min(4.5, (x1 - x0) / 4.0, (y1 - y0) / 4.0)
+            r_conc = min(get_concentric_inner_radius(inner_pad), (x1 - x0) * 0.45, (y1 - y0) * 0.45)
+            outer_r = max(base_r, r_conc) if win_rad > 0 else (base_r if bs in ("rounded", "dashed") else 0.0)
             if bs in ("rounded", "dashed"):
-                rtl = rtr = rbr = rbl = base_r
+                rtl = rbl = outer_r
+                rtr = rbr = base_r
             elif bs == "hybrid":
-                rtl = rbl = base_r
+                rtl = rbl = outer_r
                 rtr = rbr = 0.0
             else:
                 rtl = rtr = rbr = rbl = 0.0
@@ -2665,6 +2730,7 @@ class ShellWindow(Gtk.Window):
         fixed.set_size_request(nav_w_px, grid_h_px)
 
         active_idx = 0
+        nav_cells = []
         span_h = y1 - y0
         ic_pt = 18500 if self._nav_cell_height_px >= 44.0 else max(12500, int(round(self._nav_cell_height_px * 400)))
         for idx, (sec_id, ic) in enumerate(nav_items):
@@ -2692,12 +2758,14 @@ class ShellWindow(Gtk.Window):
             ic_lbl.set_valign(Gtk.Align.CENTER)
             ic_lbl.set_markup(f"<span color='{col}' size='{ic_pt}'>{ic}</span>")
             eb.add(ic_lbl)
+            nav_cells.append((sec_id, ic_lbl, ic, is_cur, ic_pt))
 
             def _on_cell_press(_w, ev, target_sec=sec_id):
                 if ev.button == 1:
                     self._on_card_pointer_activity("click")
                     self._focused_target_idx = -1
                     self._focused_uri_memory = None
+                    self._nav_rail_focused = False
                     GLib.idle_add(lambda: self.dispatch_uri(f"cc:section:{target_sec}") or False)
                     return True
                 return False
@@ -2735,7 +2803,42 @@ class ShellWindow(Gtk.Window):
 
         self.nav_listbox.add(row)
         self.nav_listbox.show_all()
+        self._nav_cells = nav_cells
+        if not self._nav_rail_focused:
+            self._nav_rail_idx = active_idx
+        self._update_nav_rail_visual()
         GLib.idle_add(self._scroll_nav_to_active, active_idx, n_items)
+
+    def _update_nav_rail_visual(self) -> None:
+        if not getattr(self, "_nav_cells", None):
+            return
+        p = get_semantic_palette()
+        c_acc = p["vitality"]
+        c_sec = p["schema"]
+        c_foc = p["intent"]
+        c_bg = p["intent_bg"]
+        for idx, (_sec_id, lbl, glyph, is_cur, pt_sz) in enumerate(self._nav_cells):
+            if self._nav_rail_focused and idx == self._nav_rail_idx:
+                lbl.set_markup(f"<span background='{c_bg}' color='{c_foc}' size='{pt_sz}'> {glyph} </span>")
+            else:
+                col = c_acc if is_cur else c_sec
+                lbl.set_markup(f"<span color='{col}' size='{pt_sz}'>{glyph}</span>")
+
+    def refresh_tui_focus_visual(self) -> None:
+        if 0 <= self._focused_target_idx < len(self._focus_targets):
+            t = self._focus_targets[self._focused_target_idx]
+            if isinstance(t.get("card"), AsciiCard):
+                t["card"].set_focused_anchor(t["anchor_idx"], engaged=self._slider_engaged)
+                if t.get("tui_widget") is not None:
+                    t["tui_widget"].set_kbd_selected(not _get_active_tui_id())
+        if (
+            HAS_LAYER_SHELL
+            and os.environ.get("NC_UI_OFFSCREEN") != "1"
+            and not _get_active_tui_id()
+            and not get_active_inline_entry()
+            and not self.prompt_bar.get_visible()
+        ):
+            GtkLayerShell.set_keyboard_mode(self, self._default_keyboard_mode())
 
     # =====================================================================
     # MOTORE DI NAVIGAZIONE TASTIERA 2D (PUNTO 0)
@@ -2747,71 +2850,135 @@ class ShellWindow(Gtk.Window):
         for c_idx, child in enumerate(self._all_card_widgets()):
             if not isinstance(child, AsciiCard):
                 continue
+            n_card_lines = max(1, len((child._last_markup or "").splitlines()))
+            if callable(getattr(child, "on_row_click", None)) and not getattr(child.box_model, "is_divider", False):
+                targets.append({
+                    "card": child,
+                    "card_idx": c_idx,
+                    "anchor_idx": -1,
+                    "kind": "card_click",
+                    "uri": f"__card_click__:{c_idx}",
+                    "v_line": v_line_offset,
+                    "local_line": 0,
+                    "card_lines": n_card_lines,
+                    "col": 2,
+                    "is_slider": False,
+                    "dec_uri": "",
+                    "inc_uri": "",
+                    "action_prefix": "",
+                })
             links = child.get_focusable_links()
             for lk in links:
                 targets.append({
                     "card": child,
                     "card_idx": c_idx,
                     "anchor_idx": lk["anchor_idx"],
+                    "kind": "slider" if lk.get("is_slider") else "link",
                     "uri": lk["uri"],
                     "v_line": v_line_offset + lk["line"],
+                    "local_line": lk["line"],
+                    "card_lines": n_card_lines,
                     "col": lk["col"],
                     "is_slider": lk.get("is_slider", False),
                     "dec_uri": lk.get("dec_uri", ""),
                     "inc_uri": lk.get("inc_uri", ""),
+                    "action_prefix": lk.get("action_prefix", ""),
                 })
-            n_card_lines = max(1, len((child._last_markup or "").splitlines()))
+            emb = getattr(child, "embedded_widget", None)
+            if emb is not None and hasattr(emb, "tui_id"):
+                targets.append({
+                    "card": child,
+                    "card_idx": c_idx,
+                    "anchor_idx": -2,
+                    "kind": "tui",
+                    "tui_widget": emb,
+                    "uri": f"__tui__:{emb.tui_id}",
+                    "v_line": v_line_offset + n_card_lines,
+                    "local_line": n_card_lines,
+                    "card_lines": n_card_lines + 4,
+                    "col": 2,
+                    "is_slider": False,
+                    "dec_uri": "",
+                    "inc_uri": "",
+                    "action_prefix": "",
+                })
             v_line_offset += n_card_lines + 1
 
         self._focus_targets = targets
         if not targets:
             self._focused_target_idx = -1
+            self._slider_engaged = False
             return
 
         if self._focused_target_idx >= 0 or self._focused_uri_memory:
             if self._focused_uri_memory:
                 match_i = next((i for i, t in enumerate(targets) if t["uri"] == self._focused_uri_memory), -1)
                 if match_i >= 0:
+                    if not targets[match_i].get("is_slider"):
+                        self._slider_engaged = False
                     self._apply_focus_target(match_i, scroll=False)
                     return
                 if 0 <= self._focused_target_idx < len(targets):
                     mem_prefix = self._focused_uri_memory.rsplit(":", 1)[0]
                     cur_prefix = targets[self._focused_target_idx]["uri"].rsplit(":", 1)[0]
                     if mem_prefix == cur_prefix:
+                        if not targets[self._focused_target_idx].get("is_slider"):
+                            self._slider_engaged = False
                         self._apply_focus_target(self._focused_target_idx, scroll=False)
                         return
             if 0 <= self._focused_target_idx < len(targets):
+                if not targets[self._focused_target_idx].get("is_slider"):
+                    self._slider_engaged = False
                 self._apply_focus_target(self._focused_target_idx, scroll=False)
             else:
                 self._focused_target_idx = -1
+                self._slider_engaged = False
 
     def focus_link_by_index(self, idx: int) -> None:
         if not self._focus_targets:
             self._rebuild_focus_targets()
         if self._focus_targets:
             clamped = max(0, min(len(self._focus_targets) - 1, int(idx)))
+            self._slider_engaged = False
             self._apply_focus_target(clamped, scroll=True)
 
     def _apply_focus_target(self, target_idx: int, scroll: bool = True) -> None:
         if not self._focus_targets:
             self._focused_target_idx = -1
+            self._slider_engaged = False
             return
         clamped = target_idx % len(self._focus_targets)
+        if clamped != self._focused_target_idx:
+            self._slider_engaged = False
         self._focused_target_idx = clamped
         target = self._focus_targets[clamped]
         self._focused_uri_memory = target["uri"]
+        if not target.get("is_slider"):
+            self._slider_engaged = False
 
         for child in self._all_card_widgets():
             if isinstance(child, AsciiCard):
                 if child is target["card"]:
-                    child.set_focused_anchor(target["anchor_idx"])
+                    child.set_focused_anchor(
+                        target["anchor_idx"],
+                        engaged=bool(self._slider_engaged and target.get("is_slider")),
+                    )
                 else:
-                    child.set_focused_anchor(None)
+                    child.set_focused_anchor(None, engaged=False)
 
         if scroll:
-            self._scroll_card_into_view(target["card"])
+            self._scroll_card_into_view(
+                target["card"],
+                local_line=target.get("local_line"),
+                card_lines=target.get("card_lines"),
+            )
 
-    def _scroll_card_into_view(self, card_widget: Gtk.Widget) -> None:
+    def _scroll_card_into_view(
+        self,
+        card_widget: Gtk.Widget,
+        local_line: int | None = None,
+        card_lines: int | None = None,
+    ) -> None:
         if card_widget.get_parent() is not self.listbox:
             return
         vadj = self.scrolled_window.get_vadjustment()
@@ -2824,8 +2991,14 @@ class ShellWindow(Gtk.Window):
         page_h = vadj.get_page_size()
         if page_h <= 10:
             return
-        top_y = float(alloc.y)
-        bot_y = float(alloc.y + alloc.height)
+        line_h = float(getattr(self.content_canvas, "char_h", 18.0) or 18.0)
+        if local_line is not None and card_lines and card_lines > 0 and alloc.height > page_h * 0.6:
+            est_y = float(alloc.y) + min(float(alloc.height - line_h), max(0.0, float(local_line) * line_h))
+            top_y = est_y - 12.0
+            bot_y = est_y + line_h + 12.0
+        else:
+            top_y = float(alloc.y)
+            bot_y = float(alloc.y + alloc.height)
         margin = 24.0
         if top_y < cur_v + margin:
             vadj.set_value(max(vadj.get_lower(), top_y - margin))
@@ -2833,6 +3006,7 @@ class ShellWindow(Gtk.Window):
             vadj.set_value(min(vadj.get_upper() - page_h, bot_y - page_h + margin))
 
     def _move_focus_1d(self, delta: int) -> bool:
+        self._slider_engaged = False
         if not self._focus_targets:
             self._rebuild_focus_targets()
         if not self._focus_targets:
@@ -2845,6 +3019,7 @@ class ShellWindow(Gtk.Window):
         return True
 
     def _move_focus_2d_vertical(self, direction: int) -> bool:
+        self._slider_engaged = False
         if not self._focus_targets:
             self._rebuild_focus_targets()
         if not self._focus_targets:
@@ -2878,7 +3053,26 @@ class ShellWindow(Gtk.Window):
             return False
         target = self._focus_targets[self._focused_target_idx]
         if target.get("is_slider"):
+            self._slider_engaged = not self._slider_engaged
+            self._apply_focus_target(self._focused_target_idx, scroll=False)
             return True
+        if target.get("kind") == "card_click":
+            cb = getattr(target.get("card"), "on_row_click", None)
+            if callable(cb):
+                cb()
+                return True
+            return False
+        if target.get("kind") == "tui":
+            tui_w = target.get("tui_widget")
+            if tui_w is not None and hasattr(tui_w, "tui_id"):
+                from panels.cc_engine_resources import set_active_tui
+                set_active_tui(tui_w.tui_id, shell=self)
+                tui_w.set_kbd_selected(True)
+                tui_w.grab_focus()
+                if HAS_LAYER_SHELL and os.environ.get("NC_UI_OFFSCREEN") != "1":
+                    GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.EXCLUSIVE)
+                return True
+            return False
         uri = target["uri"]
         if uri:
             self.dispatch_uri(uri)
@@ -3142,15 +3336,11 @@ class ShellWindow(Gtk.Window):
         non_div_bms = [sp[1] for sp in specs if sp[0] == "ascii" and not sp[3] and isinstance(sp[1], Box)]
         bs_cur = str(THEME.get("ascii", {}).get("box_style", "rounded") or "rounded")
         for bm_item in non_div_bms:
-            if bs_cur == "hybrid":
-                is_first = (bm_item is non_div_bms[0])
-                is_last = (bm_item is non_div_bms[-1])
-                if self.mode == "settings":
-                    bm_item.corner_mask = (False, is_first, is_last, False)
-                else:
-                    bm_item.corner_mask = (is_first, is_first, is_last, is_last)
-            else:
-                bm_item.corner_mask = None
+            is_first = (bm_item is non_div_bms[0])
+            is_last = (bm_item is non_div_bms[-1])
+            outer_mask = (False, is_first, is_last, False) if self.mode == "settings" else (is_first, is_first, is_last, is_last)
+            bm_item.outer_corner_mask = outer_mask if bs_cur in ("rounded", "hybrid", "dashed") else None
+            bm_item.corner_mask = outer_mask if bs_cur == "hybrid" else None
 
         panel_hover = bool(getattr(self.panel, "hover_highlight", True))
         can_select_boxes = panel_hover and (selectable_count > 1)
@@ -3215,6 +3405,10 @@ class ShellWindow(Gtk.Window):
                 c.set_hovered_visual(idx == self._hovered_card_idx)
 
         self._rebuild_focus_targets()
+        if self._kbd_launched and not self._initial_kbd_focused:
+            self._initial_kbd_focused = True
+            if self._focus_targets and self._focused_target_idx < 0:
+                self._apply_focus_target(0, scroll=False)
         self._apply_dynamic_anchor()
         self._render_cc_global_search_overlay()
         self._sync_feedback_toasts(toast_metas)
@@ -3281,7 +3475,18 @@ class ShellWindow(Gtk.Window):
     def _on_key_press(self, _widget, event) -> bool:
         state = event.state
         is_ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
-        if is_ctrl and event.keyval in (Gdk.KEY_f, Gdk.KEY_F) and not _get_active_tui_id():
+        is_shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+        is_alt = bool(state & Gdk.ModifierType.MOD1_MASK)
+        kv = event.keyval
+
+        if _get_active_tui_id():
+            if (is_shift and kv == Gdk.KEY_Escape) or (is_ctrl and not is_shift and not is_alt and kv == Gdk.KEY_bracketright):
+                from panels.cc_engine_resources import set_active_tui
+                set_active_tui("", shell=self)
+                self.refresh_tui_focus_visual()
+                return True
+
+        if is_ctrl and kv in (Gdk.KEY_f, Gdk.KEY_F) and not _get_active_tui_id():
             if self.mode == "settings":
                 self.open_cc_global_search()
                 return True
@@ -3292,11 +3497,11 @@ class ShellWindow(Gtk.Window):
             return True
 
         if self.prompt_bar.get_visible():
-            if event.keyval == Gdk.KEY_Escape:
+            if kv == Gdk.KEY_Escape:
                 self.hide_prompt()
                 return True
-            if event.keyval in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab, Gdk.KEY_ISO_Left_Tab):
-                rev = bool(event.state & Gdk.ModifierType.SHIFT_MASK) or (event.keyval == Gdk.KEY_ISO_Left_Tab)
+            if kv in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab, Gdk.KEY_ISO_Left_Tab):
+                rev = is_shift or (kv == Gdk.KEY_ISO_Left_Tab)
                 if self.prompt_bar.handle_tab_complete(reverse=rev):
                     return True
             if not self.prompt_bar.entry.has_focus():
@@ -3315,7 +3520,7 @@ class ShellWindow(Gtk.Window):
         if hasattr(self.panel, "on_key_press") and self.panel.on_key_press(event):
             return True
 
-        if event.keyval == Gdk.KEY_F1:
+        if kv == Gdk.KEY_F1:
             if self._help_visible_uri and self.mode == "settings" and not self._help_expanded:
                 return self.show_hover_help(
                     self._help_visible_uri,
@@ -3326,36 +3531,101 @@ class ShellWindow(Gtk.Window):
             if self._help_pending_uri:
                 self._on_help_show_timeout()
                 return True
+            if 0 <= self._focused_target_idx < len(self._focus_targets):
+                ft = self._focus_targets[self._focused_target_idx]
+                t_uri = ft.get("action_prefix") or ft.get("uri") or ""
+                if t_uri and not t_uri.startswith(("__card_click__", "__tui__")):
+                    rect = None
+                    card = ft.get("card")
+                    if isinstance(card, AsciiCard) and self.root_overlay is not None:
+                        if ft.get("anchor_idx", -1) >= 0:
+                            rect = card.get_anchor_rect_in(self.root_overlay, ft["anchor_idx"])
+                        if rect is None:
+                            res = card.translate_coordinates(self.root_overlay, 0, 0)
+                            if res is not None:
+                                tx, ty = (res[1], res[2]) if len(res) >= 3 else (res[0], res[1])
+                                alloc = card.get_allocation()
+                                rect = (int(tx), int(ty), max(24, int(alloc.width)), max(20, int(alloc.height)))
+                    if self.show_hover_help(t_uri, rect, expanded=(self.mode == "settings")):
+                        return True
 
-        if event.keyval == Gdk.KEY_Escape:
+        if self._slider_engaged and 0 <= self._focused_target_idx < len(self._focus_targets):
+            f_target = self._focus_targets[self._focused_target_idx]
+            if f_target.get("is_slider"):
+                if kv in (Gdk.KEY_Escape, Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+                    self._slider_engaged = False
+                    self._apply_focus_target(self._focused_target_idx, scroll=False)
+                    return True
+                if kv in (Gdk.KEY_Left, Gdk.KEY_KP_Left, Gdk.KEY_Right, Gdk.KEY_KP_Right):
+                    direction = "up" if kv in (Gdk.KEY_Right, Gdk.KEY_KP_Right) else "down"
+                    steps = 3 if is_shift else 1
+                    for _ in range(steps):
+                        self._dispatch_slider_step(f_target, direction, continuous=(steps > 1))
+                    return True
+
+        if self._nav_rail_focused and self.mode == "settings" and getattr(self, "_nav_cells", None):
+            n_nav = len(self._nav_cells)
+            if kv == Gdk.KEY_Escape:
+                self._nav_rail_focused = False
+                self._update_nav_rail_visual()
+                return True
+            if (is_ctrl and kv in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab, Gdk.KEY_ISO_Left_Tab)):
+                self._nav_rail_focused = False
+                self._update_nav_rail_visual()
+                return True
+            if kv in (Gdk.KEY_Up, Gdk.KEY_KP_Up):
+                self._nav_rail_idx = (self._nav_rail_idx - 1) % n_nav
+                self._update_nav_rail_visual()
+                self._scroll_nav_to_active(self._nav_rail_idx, n_nav)
+                return True
+            if kv in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
+                self._nav_rail_idx = (self._nav_rail_idx + 1) % n_nav
+                self._update_nav_rail_visual()
+                self._scroll_nav_to_active(self._nav_rail_idx, n_nav)
+                return True
+            if kv in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space, Gdk.KEY_Right, Gdk.KEY_KP_Right):
+                target_sec = self._nav_cells[self._nav_rail_idx][0]
+                self._nav_rail_focused = False
+                self._focused_target_idx = 0
+                self._focused_uri_memory = None
+                self.panel.set_section(target_sec)
+                self.refresh_view()
+                if self._focus_targets:
+                    self._apply_focus_target(0, scroll=False)
+                return True
+            return True
+
+        if is_ctrl and kv in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab, Gdk.KEY_ISO_Left_Tab) and self.mode == "settings" and getattr(self, "_nav_cells", None):
+            self._slider_engaged = False
+            self._nav_rail_focused = True
+            self._update_nav_rail_visual()
+            return True
+
+        if kv == Gdk.KEY_Escape:
             if self._help_visible_uri:
                 self.dismiss_hover_help()
                 return True
-            Gtk.main_quit()
+            self._quit_window(return_to_bar=True)
             return True
 
-        state = event.state
-        is_shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
-        is_alt = bool(state & Gdk.ModifierType.MOD1_MASK)
-
         # ── 1. SHIFT + FRECCE / PAGE_UP / PAGE_DOWN (Sezioni, Subtab & Bar Surfing) ──
-        if is_shift and event.keyval in (Gdk.KEY_Left, Gdk.KEY_KP_Left):
+        if is_shift and kv in (Gdk.KEY_Left, Gdk.KEY_KP_Left):
             if self.mode == "settings":
                 return self._cycle_subtab(-1)
             if self._is_centered_overlay():
                 return True
-            self._surf_waybar_panel(-1)
+            self._surf_bar_panel(-1)
             return True
 
-        if is_shift and event.keyval in (Gdk.KEY_Right, Gdk.KEY_KP_Right):
+        if is_shift and kv in (Gdk.KEY_Right, Gdk.KEY_KP_Right):
             if self.mode == "settings":
                 return self._cycle_subtab(1)
             if self._is_centered_overlay():
                 return True
-            self._surf_waybar_panel(1)
+            self._surf_bar_panel(1)
             return True
 
-        if (is_shift and event.keyval in (Gdk.KEY_Up, Gdk.KEY_KP_Up)) or event.keyval == Gdk.KEY_Page_Up:
+        if (is_shift and kv in (Gdk.KEY_Up, Gdk.KEY_KP_Up)) or kv == Gdk.KEY_Page_Up:
             if self.mode == "settings":
                 sec_ids = [s[0] for s in _get_cc_sections()]
                 if sec_ids and hasattr(self.panel, "section"):
@@ -3364,6 +3634,7 @@ class ShellWindow(Gtk.Window):
                     new_idx = (cur_idx - 1) % len(sec_ids)
                     self._focused_target_idx = -1
                     self._focused_uri_memory = None
+                    self._slider_engaged = False
                     self.panel.set_section(sec_ids[new_idx])
                     self.refresh_view()
                     GLib.idle_add(self._scroll_nav_to_active, new_idx, len(sec_ids))
@@ -3372,7 +3643,7 @@ class ShellWindow(Gtk.Window):
                 self.dispatch_uri("ui:toggle_expand")
                 return True
 
-        if (is_shift and event.keyval in (Gdk.KEY_Down, Gdk.KEY_KP_Down)) or event.keyval == Gdk.KEY_Page_Down:
+        if (is_shift and kv in (Gdk.KEY_Down, Gdk.KEY_KP_Down)) or kv == Gdk.KEY_Page_Down:
             if self.mode == "settings":
                 sec_ids = [s[0] for s in _get_cc_sections()]
                 if sec_ids and hasattr(self.panel, "section"):
@@ -3381,6 +3652,7 @@ class ShellWindow(Gtk.Window):
                     new_idx = (cur_idx + 1) % len(sec_ids)
                     self._focused_target_idx = -1
                     self._focused_uri_memory = None
+                    self._slider_engaged = False
                     self.panel.set_section(sec_ids[new_idx])
                     self.refresh_view()
                     GLib.idle_add(self._scroll_nav_to_active, new_idx, len(sec_ids))
@@ -3389,11 +3661,11 @@ class ShellWindow(Gtk.Window):
                 self.dispatch_uri("ui:toggle_expand")
                 return True
 
-        if is_alt and event.keyval in (Gdk.KEY_Left, Gdk.KEY_Right):
-            return self._cycle_subtab(-1 if event.keyval == Gdk.KEY_Left else 1)
+        if is_alt and kv in (Gdk.KEY_Left, Gdk.KEY_Right):
+            return self._cycle_subtab(-1 if kv == Gdk.KEY_Left else 1)
 
         # ── 2. NAVIGAZIONE PULSANTI 1D / 2D (Tab / Frecce) ──
-        if event.keyval in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab) and not is_shift:
+        if kv in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab) and not is_shift:
             clear_pointer_move_flag()
             if self._focused_target_idx < 0:
                 hov_i, _ = self._resolve_hovered_focus_target()
@@ -3401,7 +3673,7 @@ class ShellWindow(Gtk.Window):
                     self._focused_target_idx = hov_i
             return self._move_focus_1d(1)
 
-        if event.keyval == Gdk.KEY_ISO_Left_Tab or (event.keyval in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab) and is_shift):
+        if kv == Gdk.KEY_ISO_Left_Tab or (kv in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab) and is_shift):
             clear_pointer_move_flag()
             if self._focused_target_idx < 0:
                 hov_i, _ = self._resolve_hovered_focus_target()
@@ -3409,27 +3681,32 @@ class ShellWindow(Gtk.Window):
                     self._focused_target_idx = hov_i
             return self._move_focus_1d(-1)
 
-        if event.keyval in (Gdk.KEY_Right, Gdk.KEY_KP_Right, Gdk.KEY_Left, Gdk.KEY_KP_Left):
-            is_right = event.keyval in (Gdk.KEY_Right, Gdk.KEY_KP_Right)
-            direction = "up" if is_right else "down"
-            if 0 <= self._focused_target_idx < len(self._focus_targets):
-                f_target = self._focus_targets[self._focused_target_idx]
-                if f_target.get("is_slider"):
-                    if self._dispatch_slider_step(f_target, direction):
-                        return True
-            else:
+        if kv in (Gdk.KEY_Right, Gdk.KEY_KP_Right, Gdk.KEY_Left, Gdk.KEY_KP_Left):
+            is_right = kv in (Gdk.KEY_Right, Gdk.KEY_KP_Right)
+            if self._focused_target_idx < 0:
                 hov_i, hov_target = self._resolve_hovered_focus_target()
                 if hov_target is not None:
-                    if hov_target.get("is_slider"):
-                        self._apply_focus_target(hov_i, scroll=False)
-                        if self._dispatch_slider_step(hov_target, direction):
-                            return True
                     self._focused_target_idx = hov_i
+            if (
+                not is_right
+                and self.mode == "settings"
+                and getattr(self, "_nav_cells", None)
+                and 0 <= self._focused_target_idx < len(self._focus_targets)
+            ):
+                cur_t = self._focus_targets[self._focused_target_idx]
+                same_line_left = [
+                    t for t in self._focus_targets
+                    if t["v_line"] == cur_t["v_line"] and t["col"] < cur_t["col"]
+                ]
+                if not same_line_left and cur_t.get("card") in self.listbox.get_children():
+                    self._nav_rail_focused = True
+                    self._update_nav_rail_visual()
+                    return True
             if self._move_focus_1d(1 if is_right else -1):
                 clear_pointer_move_flag()
                 return True
 
-        if event.keyval in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
+        if kv in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
             if self._focused_target_idx < 0:
                 hov_i, _ = self._resolve_hovered_focus_target()
                 if hov_i >= 0:
@@ -3438,7 +3715,7 @@ class ShellWindow(Gtk.Window):
                 clear_pointer_move_flag()
                 return True
 
-        if event.keyval in (Gdk.KEY_Up, Gdk.KEY_KP_Up):
+        if kv in (Gdk.KEY_Up, Gdk.KEY_KP_Up):
             if self._focused_target_idx < 0:
                 hov_i, _ = self._resolve_hovered_focus_target()
                 if hov_i >= 0:
@@ -3448,17 +3725,44 @@ class ShellWindow(Gtk.Window):
                 return True
 
         # ── 3. ATTIVAZIONE PULSANTE A FUOCO (Invio / Spazio) ──
-        if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
+        if kv in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
             if self._focused_target_idx < 0:
                 hov_i, _ = self._resolve_hovered_focus_target()
                 if hov_i >= 0:
                     self._apply_focus_target(hov_i, scroll=False)
             if self._activate_focused_target():
                 return True
+            if kv == Gdk.KEY_space and self._focused_target_idx >= 0:
+                return True
 
-        # ── 4. REGOLAZIONE RAPIDA SLIDER / VIEWPORT CON SCROLL_ACTION (+ / -) ──
-        if event.keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add, Gdk.KEY_minus, Gdk.KEY_KP_Subtract):
-            direction = "up" if event.keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add) else "down"
+        # ── 4. DIGITAZIONE DIRETTA SU INLINEFIELD A FUOCO ──
+        if not is_ctrl and not is_alt and 0 <= self._focused_target_idx < len(self._focus_targets):
+            ft = self._focus_targets[self._focused_target_idx]
+            uri = ft.get("uri", "")
+            ch_txt = str(getattr(event, "string", "") or "")
+            if is_inline_field_uri(uri) and (kv == Gdk.KEY_BackSpace or (len(ch_txt) == 1 and ch_txt.isprintable())):
+                self.dispatch_uri(uri)
+                if get_active_inline_entry():
+                    def _seed_inline(ch=ch_txt, is_bs=(kv == Gdk.KEY_BackSpace)):
+                        if not get_active_inline_entry():
+                            return False
+                        cur = get_inline_entry_buffer()
+                        nxt = cur[:-1] if is_bs else (cur + ch)
+                        sync_inline_from_gtk_entry(nxt, len(nxt), shell=self)
+                        if self._inline_entry is not None:
+                            self._suppress_inline_sync = True
+                            try:
+                                self._inline_entry.set_text(nxt)
+                                self._inline_entry.set_position(len(nxt))
+                            finally:
+                                self._suppress_inline_sync = False
+                        return False
+                    GLib.idle_add(_seed_inline)
+                return True
+
+        # ── 5. REGOLAZIONE RAPIDA SLIDER / VIEWPORT CON SCROLL_ACTION (+ / -) ──
+        if kv in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add, Gdk.KEY_minus, Gdk.KEY_KP_Subtract):
+            direction = "up" if kv in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add) else "down"
             if 0 <= self._focused_target_idx < len(self._focus_targets):
                 f_target = self._focus_targets[self._focused_target_idx]
                 if f_target.get("is_slider"):

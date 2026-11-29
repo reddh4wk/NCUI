@@ -1853,7 +1853,8 @@ do_restore() {
 
     if (( num_images > 0 )); then
         for i in "${!available_dirs[@]}"; do
-            local img_dir="${available_dirs[$i]}" m_file="${img_dir}/manifest.env" m_title m_desc m_date m_vg
+            local img_dir="${available_dirs[$i]}"
+            local m_file="${img_dir}/manifest.env" m_title m_desc m_date m_vg
             m_title=$(extract_manifest_field "$m_file" "IMAGE_TITLE"); [[ -z "$m_title" ]] && m_title="$(basename "$img_dir")"
             m_desc=$(extract_manifest_field "$m_file" "IMAGE_DESCRIPTION"); [[ -z "$m_desc" ]] && m_desc="Nessuna descrizione."
             m_date=$(extract_manifest_date "$m_file")

@@ -6,7 +6,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 
 from core import probe
 from core.cli_ui import (
@@ -14,7 +13,6 @@ from core.cli_ui import (
     c_focus,
     c_intent,
     c_ok,
-    c_val,
     c_warn,
     msg_err,
     msg_info,
@@ -25,7 +23,15 @@ from core.cli_ui import (
     ui_kv,
     ui_section,
 )
-from core.paths import find_package_file
+from core.config import (
+    _load_waybar_compat,
+    get_bar_backend,
+    get_bar_workspace_count,
+    reload_active_bar,
+    render_niri_workspaces_block,
+    set_bar_backend,
+)
+from core.paths import find_package_file, get_user_plugin_dir
 
 _NIRI_MARKER = "// managed-by: nc-ui"
 
@@ -42,23 +48,21 @@ def niri_dir() -> str:
     return os.path.join(_xdg_config_home(), "niri")
 
 
-def waybar_dir() -> str:
-    return os.path.join(_xdg_config_home(), "waybar")
-
-
 def ncui_cfg_dir() -> str:
     return os.path.join(_xdg_config_home(), "ncui")
+
+
+def bar_dir() -> str:
+    return os.path.join(ncui_cfg_dir(), "bar")
 
 
 def backup_root() -> str:
     return os.path.join(_xdg_data_home(), "ncui", "backups")
 
 
-def _is_waybar_ncui_managed(wb_dir: str) -> bool:
-    if os.path.lexists(os.path.join(wb_dir, "config")):
-        return False
-    cfg_p = os.path.join(wb_dir, "config.jsonc")
-    css_p = os.path.join(wb_dir, "style.css")
+def _is_bar_ncui_managed(bdir: str) -> bool:
+    cfg_p = os.path.join(bdir, "config.jsonc")
+    css_p = os.path.join(bdir, "style.css")
     if not os.path.isfile(cfg_p) or not os.path.isfile(css_p):
         return False
     try:
@@ -66,7 +70,7 @@ def _is_waybar_ncui_managed(wb_dir: str) -> bool:
         css_txt = open(css_p, "r", encoding="utf-8", errors="ignore").read()
     except OSError:
         return False
-    has_cfg = ('"nc-bar-agent' in cfg_txt) or ('"nc-ctl' in cfg_txt)
+    has_cfg = ('"panel"' in cfg_txt) or ('"nc-bar-agent' in cfg_txt) or ('"nc-ctl' in cfg_txt)
     has_css = (".module-nc" in css_txt) or ("nc-glow-pulse" in css_txt)
     return has_cfg and has_css
 
@@ -75,23 +79,10 @@ def _has_ncui_kdl_include(kdl_text: str) -> bool:
     return bool(re.search(r'(?m)^\s*include\b[^#\n]*"ncui\.kdl"', kdl_text or ""))
 
 
-def _reload_waybar_if_running(dry_run: bool = False) -> None:
+def _reload_bar_if_needed(dry_run: bool = False) -> None:
     if dry_run or os.environ.get("NC_SETUP_NO_RELOAD") == "1":
         return
-    if not probe.has_bin("pgrep"):
-        return
-    ok, _ = probe.run_cmd(["pgrep", "-u", str(os.getuid()), "-x", "waybar"], timeout=1.0)
-    if ok:
-        try:
-            subprocess.Popen(
-                ["pkill", "-SIGUSR2", "waybar"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-        except Exception:
-            pass
+    reload_active_bar()
 
 
 def _new_backup_session(dry_run: bool = False) -> dict:
@@ -138,7 +129,7 @@ def _write_manifest(sess: dict) -> bool:
     return True
 
 
-def _build_ncui_kdl(existing_kdl: str) -> str:
+def _build_ncui_kdl(existing_kdl: str, bar_bin: str = "nc-bar") -> str:
     txt = existing_kdl or ""
     lines = [
         _NIRI_MARKER,
@@ -152,9 +143,11 @@ def _build_ncui_kdl(existing_kdl: str) -> str:
     if not re.search(r'(?m)^\s*spawn-at-startup\b[^\n]*(?:"nc-ctl"[^\n]*"wallpaper"|"nc-desktop\.sh")', txt):
         spawns.append('spawn-at-startup "nc-ctl" "wallpaper" "restore"')
     if not re.search(r'(?m)^\s*spawn-at-startup\b[^\n]*"nc-ctl"[^\n]*"popup"[^\n]*"hotkeys"', txt):
-        spawns.append('spawn-at-startup "nc-ctl" "popup" "hotkeys"')
-    if not re.search(r'(?m)^\s*spawn-at-startup\s+"waybar"', txt):
-        spawns.append('spawn-at-startup "waybar"')
+        spawns.append('spawn-at-startup "nc-ctl" "popup" "hotkeys" "--startup"')
+    if not re.search(r'(?m)^\s*spawn-at-startup\b[^\n]*"nc-ctl"[^\n]*"vault"[^\n]*"automount"', txt):
+        spawns.append('spawn-at-startup "nc-ctl" "vault" "automount"')
+    if not re.search(r'(?m)^\s*spawn-at-startup\s+"(?:nc-bar|waybar)"', txt):
+        spawns.append(f'spawn-at-startup "{bar_bin}"')
     if not re.search(r'(?m)^\s*spawn-at-startup\s+"wl-paste"[^\n]*"text"', txt):
         spawns.append('spawn-at-startup "wl-paste" "--type" "text" "--watch" "cliphist" "store"')
     if not re.search(r'(?m)^\s*spawn-at-startup\s+"wl-paste"[^\n]*"image"', txt):
@@ -176,6 +169,10 @@ def _build_ncui_kdl(existing_kdl: str) -> str:
         binds.append('    Mod+Shift+Slash { spawn "nc-ctl" "popup" "hotkeys"; }')
     if not re.search(r'(?m)^\s*Mod\+I\b|"settings"', txt):
         binds.append('    Mod+I { spawn "nc-ctl" "popup" "settings"; }')
+    if not re.search(r'(?m)^\s*F13\b|"focus-toggle"', txt):
+        binds.append('    F13 { spawn "nc-ctl" "bar" "focus-toggle"; }')
+    if not re.search(r'(?m)^\s*Mod\+Space\b', txt):
+        binds.append('    Mod+Space { spawn "nc-ctl" "bar" "focus-toggle" "--force"; }')
     if not re.search(r'(?m)^\s*(?:Mod\+)?Print\b|"capture"', txt):
         binds.append('    Mod+Print { spawn "nc-ctl" "action" "capture" "repeat"; }')
     if binds:
@@ -183,6 +180,10 @@ def _build_ncui_kdl(existing_kdl: str) -> str:
         lines.extend(binds)
         lines.append("}")
         lines.append("")
+
+    ws_block = render_niri_workspaces_block(txt, get_bar_workspace_count())
+    lines.append(ws_block)
+    lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
 
@@ -206,9 +207,11 @@ def _setup_ncui_configs(sess: dict, force: bool = False) -> None:
             os.makedirs(dst_dir, exist_ok=True)
             shutil.copy2(tpl, dst)
         msg_ok(f"{'(dry-run) ' if dry else ''}Seeded {c_focus(dst)}")
+    if not dry:
+        os.makedirs(get_user_plugin_dir(), exist_ok=True)
 
 
-def _setup_niri(sess: dict, force: bool = False) -> tuple[bool, str]:
+def _setup_niri(sess: dict, force: bool = False, bar_bin: str = "nc-bar") -> tuple[bool, str]:
     ndir = niri_dir()
     cfg_p = os.path.join(ndir, "config.kdl")
     ncui_kdl_p = os.path.join(ndir, "ncui.kdl")
@@ -242,7 +245,7 @@ def _setup_niri(sess: dict, force: bool = False) -> tuple[bool, str]:
         _record_created(sess, ncui_kdl_p)
 
     if write_ncui_kdl:
-        kdl_body = _build_ncui_kdl(orig_cfg)
+        kdl_body = _build_ncui_kdl(orig_cfg, bar_bin=bar_bin)
         if not dry:
             os.makedirs(ndir, exist_ok=True)
             with open(ncui_kdl_p, "w", encoding="utf-8") as f:
@@ -276,43 +279,60 @@ def _setup_niri(sess: dict, force: bool = False) -> tuple[bool, str]:
     return True, ""
 
 
-def _setup_waybar(sess: dict, force: bool = False) -> tuple[bool, str]:
-    tpl_cfg = find_package_file("config", "waybar", "config.jsonc")
-    tpl_css = find_package_file("config", "waybar", "style.css")
+def _setup_bar(sess: dict, force: bool = False, sync_waybar: bool = False) -> tuple[bool, str]:
+    tpl_cfg = find_package_file("config", "bar", "config.jsonc")
+    tpl_css = find_package_file("config", "bar", "style.css")
     if not tpl_cfg or not tpl_css or not os.path.isfile(tpl_cfg) or not os.path.isfile(tpl_css):
-        msg_info("Waybar templates not found (nc-ui-waybar not installed); skipping Waybar setup.")
+        msg_info("Bar templates not found (nc-ui-bar not installed); skipping bar setup.")
         return True, ""
 
-    wb_dir = waybar_dir()
-    if _is_waybar_ncui_managed(wb_dir) and not force:
-        msg_ok(f"Waybar config already NC-UI managed: {c_focus(wb_dir)}")
-        return True, ""
-
+    bdir = bar_dir()
+    cfg_dst = os.path.join(bdir, "config.jsonc")
+    css_dst = os.path.join(bdir, "style.css")
     dry = sess["dry_run"]
-    extless = os.path.join(wb_dir, "config")
-    cfg_dst = os.path.join(wb_dir, "config.jsonc")
-    css_dst = os.path.join(wb_dir, "style.css")
 
-    if os.path.lexists(extless):
-        _backup_file(sess, extless, os.path.join("waybar", "config"))
+    if _is_bar_ncui_managed(bdir) and not force:
+        msg_ok(f"NC-Bar config already present: {c_focus(bdir)}")
+    else:
+        if os.path.lexists(cfg_dst):
+            _backup_file(sess, cfg_dst, os.path.join("bar", "config.jsonc"))
+        else:
+            _record_created(sess, cfg_dst)
+        if os.path.lexists(css_dst):
+            _backup_file(sess, css_dst, os.path.join("bar", "style.css"))
+        else:
+            _record_created(sess, css_dst)
+
         if not dry:
-            os.unlink(extless)
-    if os.path.lexists(cfg_dst):
-        _backup_file(sess, cfg_dst, os.path.join("waybar", "config.jsonc"))
-    else:
-        _record_created(sess, cfg_dst)
-    if os.path.lexists(css_dst):
-        _backup_file(sess, css_dst, os.path.join("waybar", "style.css"))
-    else:
-        _record_created(sess, css_dst)
+            os.makedirs(bdir, exist_ok=True)
+            wb = _load_waybar_compat()
+            imported = False
+            if wb is not None and wb.has_waybar_user_config() and not force:
+                imported, _ = wb.import_from_waybar(bdir)
+            if not imported or not os.path.isfile(cfg_dst):
+                shutil.copy2(tpl_cfg, cfg_dst)
+            if not imported or not os.path.isfile(css_dst):
+                shutil.copy2(tpl_css, css_dst)
+            _reload_bar_if_needed(dry_run=False)
+        msg_ok(f"{'(dry-run) ' if dry else ''}Installed NC-Bar config in {c_focus(bdir)}")
 
-    if not dry:
-        os.makedirs(wb_dir, exist_ok=True)
-        shutil.copy2(tpl_cfg, cfg_dst)
-        shutil.copy2(tpl_css, css_dst)
-        _reload_waybar_if_running(dry_run=False)
+    if sync_waybar or get_bar_backend() == "waybar":
+        wb = _load_waybar_compat()
+        if wb is not None:
+            wb_dir = wb.get_waybar_config_dir()
+            for fn in ("config", "config.jsonc", "style.css"):
+                p = os.path.join(wb_dir, fn)
+                if os.path.lexists(p):
+                    _backup_file(sess, p, os.path.join("waybar", fn))
+                elif fn != "config":
+                    _record_created(sess, p)
+            if not dry:
+                if os.path.lexists(os.path.join(wb_dir, "config")):
+                    os.unlink(os.path.join(wb_dir, "config"))
+                wb.sync_to_waybar(bdir)
+                wb.reload_waybar()
+            msg_ok(f"{'(dry-run) ' if dry else ''}Synced optional legacy Waybar config in {c_focus(wb_dir)}")
 
-    msg_ok(f"{'(dry-run) ' if dry else ''}Installed NC-UI Waybar config in {c_focus(wb_dir)}")
     return True, ""
 
 
@@ -335,8 +355,14 @@ def _setup_ncui_cursor() -> None:
         msg_warn(f"Cursor setup skipped: {e}")
 
 
-def run_setup(dry_run: bool = False, force: bool = False, do_niri: bool = True, do_waybar: bool = True) -> int:
-    """Provision NC-UI configs for Niri and Waybar with automatic timestamped backups."""
+def run_setup(
+    dry_run: bool = False,
+    force: bool = False,
+    do_niri: bool = True,
+    do_bar: bool = True,
+    sync_waybar: bool = False,
+) -> int:
+    """Provision NC-UI configs for Niri and NC-Bar with automatic timestamped backups."""
     if os.geteuid() == 0:
         msg_err("Run 'nc-ctl setup' as your normal user, not root.")
         return 1
@@ -346,18 +372,21 @@ def run_setup(dry_run: bool = False, force: bool = False, do_niri: bool = True, 
 
     ui_section("01", "NC-UI Configs")
     _setup_ncui_configs(sess, force=force)
+    if sync_waybar and not dry_run:
+        set_bar_backend("waybar")
 
+    bar_bin = "waybar" if sync_waybar else get_bar_backend()
     if do_niri:
         ui_section("02", "Niri Integration")
-        ok, err = _setup_niri(sess, force=force)
+        ok, err = _setup_niri(sess, force=force, bar_bin=bar_bin)
         if not ok:
             msg_err(err)
             return 1
         if not dry_run:
             _setup_ncui_cursor()
-    if do_waybar:
-        ui_section("03", "Waybar Integration")
-        ok, err = _setup_waybar(sess, force=force)
+    if do_bar:
+        ui_section("03", "Status Bar Integration (nc-bar)")
+        ok, err = _setup_bar(sess, force=force, sync_waybar=sync_waybar)
         if not ok:
             msg_err(err)
             return 1
@@ -416,7 +445,7 @@ def run_restore(backup_dir: str = "", dry_run: bool = False) -> int:
     ui_header("NC-CTL RESTORE", "Dry-Run Preview" if dry_run else "Configuration Rollback")
     ui_section("01", "Restoring Files")
     prefix = "(dry-run) " if dry_run else ""
-    restored_wb = False
+    restored_bar = False
     niri_cfg = os.path.join(niri_dir(), "config.kdl")
     restored_niri = False
 
@@ -430,8 +459,8 @@ def run_restore(backup_dir: str = "", dry_run: bool = False) -> int:
             os.makedirs(os.path.dirname(orig), exist_ok=True)
             shutil.copy2(src, orig)
         msg_step(f"{prefix}{c_intent(src)} {c_dim('->')} {c_focus(orig)}")
-        if rel.startswith("waybar" + os.sep) or rel.startswith("waybar/"):
-            restored_wb = True
+        if rel.startswith(("bar/", "bar" + os.sep, "waybar/", "waybar" + os.sep)):
+            restored_bar = True
         if orig == niri_cfg:
             restored_niri = True
 
@@ -440,16 +469,16 @@ def run_restore(backup_dir: str = "", dry_run: bool = False) -> int:
             if not dry_run:
                 os.unlink(created_p)
             msg_step(f"{prefix}Removed created file {c_focus(created_p)}")
-            if "waybar" in created_p:
-                restored_wb = True
+            if "bar" in created_p:
+                restored_bar = True
 
     if restored_niri and not dry_run and os.path.isfile(niri_cfg) and probe.has_bin("niri"):
         ok, _out, err = probe.run_cmd_full(["niri", "validate", "-c", niri_cfg], timeout=2.5)
         if not ok:
             msg_warn(f"niri validate reported: {err}")
 
-    if restored_wb:
-        _reload_waybar_if_running(dry_run=dry_run)
+    if restored_bar:
+        _reload_bar_if_needed(dry_run=dry_run)
 
     ui_section("SUMMARY")
     msg_ok(f"{prefix}Restore completed from {c_intent(target)}")
@@ -458,7 +487,7 @@ def run_restore(backup_dir: str = "", dry_run: bool = False) -> int:
 
 
 def run_status() -> int:
-    """Print provisioning status of Niri, Waybar, NC-UI configs, and backups."""
+    """Print provisioning status of Niri, NC-Bar, NC-UI configs, and backups."""
     ndir = niri_dir()
     cfg_p = os.path.join(ndir, "config.kdl")
     ncui_kdl_p = os.path.join(ndir, "ncui.kdl")
@@ -466,21 +495,23 @@ def run_status() -> int:
     has_inc = _has_ncui_kdl_include(kdl_txt)
     has_ncui_kdl = os.path.isfile(ncui_kdl_p)
 
-    wb_dir = waybar_dir()
-    wb_managed = _is_waybar_ncui_managed(wb_dir)
-    wb_has_files = any(os.path.lexists(os.path.join(wb_dir, f)) for f in ("config", "config.jsonc", "style.css"))
+    bdir = bar_dir()
+    b_managed = _is_bar_ncui_managed(bdir)
+    b_has_files = any(os.path.lexists(os.path.join(bdir, f)) for f in ("config.jsonc", "style.css"))
+    backend = get_bar_backend()
 
     ui_header("NC-CTL STATUS", "Provisioning State & Backups")
     ui_section("COMPONENTS")
     ui_kv("Niri config", cfg_p, f"[{c_ok('includes ncui.kdl') if has_inc else c_warn('no include')}]", key_w=18)
     ui_kv("Niri ncui.kdl", ncui_kdl_p, f"[{c_ok('present') if has_ncui_kdl else c_warn('missing')}]", key_w=18)
-    if wb_managed:
-        wb_badge = c_ok("NC-UI managed")
-    elif wb_has_files:
-        wb_badge = c_warn("custom")
+    if b_managed:
+        b_badge = c_ok("NC-UI managed")
+    elif b_has_files:
+        b_badge = c_warn("custom")
     else:
-        wb_badge = c_warn("missing")
-    ui_kv("Waybar dir", wb_dir, f"[{wb_badge}]", key_w=18)
+        b_badge = c_warn("missing")
+    ui_kv("NC-Bar dir", bdir, f"[{b_badge}]", key_w=18)
+    ui_kv("Bar backend", backend, f"[{c_ok('native') if backend == 'nc-bar' else c_warn('legacy waybar')}]", key_w=18)
     for fn in ("config.toml", "theme.toml"):
         p = os.path.join(ncui_cfg_dir(), fn)
         ui_kv(f"NC-UI {fn}", p, f"[{c_ok('present') if os.path.isfile(p) else c_warn('missing')}]", key_w=18)

@@ -34,6 +34,74 @@ from ui.kit import (
 )
 from ui.markup import format_bytes_short
 
+_BOOT_ID: str | None = None
+_GOLDEN_VERIFYING_IMG: str = ""
+
+
+def _current_boot_id() -> str:
+    global _BOOT_ID
+    if _BOOT_ID is None:
+        try:
+            with open("/proc/sys/kernel/random/boot_id", "r", encoding="utf-8", errors="ignore") as f:
+                _BOOT_ID = f.read().strip()
+        except OSError:
+            _BOOT_ID = ""
+    return _BOOT_ID
+
+
+def _get_golden_verified_map() -> dict[str, bool]:
+    boot_id = _current_boot_id()
+    stored_boot = str(STATE.get("system", "golden_verified_boot_id", "") or "")
+    raw = STATE.get("system", "golden_verified_map", {})
+    if not boot_id or stored_boot != boot_id or not isinstance(raw, dict):
+        return {}
+    return dict(raw)
+
+
+def _set_golden_verified(img_name: str, ok: bool) -> None:
+    vmap = _get_golden_verified_map()
+    vmap[img_name] = bool(ok)
+    STATE.set("system", "golden_verified_boot_id", _current_boot_id())
+    STATE.set("system", "golden_verified_map", vmap)
+
+
+def _start_golden_verify(cc_panel, img_d: str) -> None:
+    global _GOLDEN_VERIFYING_IMG
+    if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$", img_d) or ".." in img_d:
+        return
+    if _GOLDEN_VERIFYING_IMG:
+        return
+    STATE.set("system", "golden_busy", "")
+    _GOLDEN_VERIFYING_IMG = img_d
+
+    def _on_ver(opened: bool, rc: int, out: str, target_img=img_d):
+        global _GOLDEN_VERIFYING_IMG
+        _GOLDEN_VERIFYING_IMG = ""
+        if opened:
+            return
+        if rc == 0 and "VERIFY_OK|" in out:
+            parts = out.splitlines()[-1].split("|")
+            cnt = parts[2] if len(parts) > 2 else "?"
+            _set_golden_verified(target_img, True)
+            set_feedback("system", True, t("cc_system.rescue_fb_verified", p0=target_img, p1=cnt))
+        else:
+            _set_golden_verified(target_img, False)
+            set_feedback("system", False, t("cc_system.rescue_fb_verify_err", p0=target_img))
+
+    started = _run_helper_async(
+        cc_panel,
+        "golden_busy",
+        "SHA256",
+        "nc-golden",
+        "rescue_manage",
+        ["verify-stdin"],
+        stdin_data=f"{img_d}\n",
+        timeout=600.0,
+        on_done=_on_ver,
+    )
+    if not started:
+        _GOLDEN_VERIFYING_IMG = ""
+
 
 def _start_recovery_embedded_shell(cc_panel, title_key: str, cmd: list[str]) -> None:
     """Launch an interactive Recovery / Chroot / Golden CLI directly inside the Control Center."""
@@ -1103,7 +1171,8 @@ def _collect_backup_data() -> dict:
         "rescue_busy": str(STATE.get("system", "rescue_busy", "") or ""),
         "rescue_confirm_build": bool(STATE.get("system", "rescue_confirm_build", False)),
         "rescue_confirm_rb": bool(STATE.get("system", "rescue_confirm_rb", False)),
-        "golden_verified": STATE.get("system", "golden_verified_map", {}) or {},
+        "golden_verified": _get_golden_verified_map(),
+        "golden_verifying": _GOLDEN_VERIFYING_IMG,
         "chroot_active": os.path.ismount(chroot_mnt) or rescue_env.get("CHROOT_ACTIVE") == "1",
         "chroot_cands": STATE.get("system", "chroot_candidates", None),
         "hanoi_timer_on": os.path.exists("/etc/systemd/system/timers.target.wants/nc-nas-conf.timer"),
@@ -1699,34 +1768,7 @@ def handle_cc_system_link(cc_panel, uri: str) -> bool:
 
         _run_helper_async(cc_panel, "rescue_busy", "UMOUNT", "nc-chroot", "rescue_manage", ["-u"], timeout=20.0, on_done=_on_um)
     elif act.startswith("golden_verify:"):
-        img_d = act.split(":", 1)[1]
-        if re.match(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$", img_d) and ".." not in img_d:
-            def _on_ver(opened: bool, rc: int, out: str, target_img=img_d):
-                if opened:
-                    return
-                vmap = dict(STATE.get("system", "golden_verified_map", {}) or {})
-                if rc == 0 and "VERIFY_OK|" in out:
-                    parts = out.splitlines()[-1].split("|")
-                    cnt = parts[2] if len(parts) > 2 else "?"
-                    vmap[target_img] = True
-                    STATE.set("system", "golden_verified_map", vmap)
-                    set_feedback("system", True, t("cc_system.rescue_fb_verified", p0=target_img, p1=cnt))
-                else:
-                    vmap[target_img] = False
-                    STATE.set("system", "golden_verified_map", vmap)
-                    set_feedback("system", False, t("cc_system.rescue_fb_verify_err", p0=target_img))
-
-            _run_helper_async(
-                cc_panel,
-                "rescue_busy",
-                "SHA256",
-                "nc-golden",
-                "rescue_manage",
-                ["verify-stdin"],
-                stdin_data=f"{img_d}\n",
-                timeout=600.0,
-                on_done=_on_ver,
-            )
+        _start_golden_verify(cc_panel, act.split(":", 1)[1])
     elif act.startswith("rescue_cfg:") and ":" in act[len("rescue_cfg:"):]:
         k, v = act[len("rescue_cfg:"):].split(":", 1)
         if k == "sign_sbctl" and v in ("true", "false"):

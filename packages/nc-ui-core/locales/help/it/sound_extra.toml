@@ -1,5 +1,5 @@
 # NC-UI Catalogo Aiuto Azioni — Audio & PipeWire (Italiano)
-# Copre: cc_sound_devices.py, cc_sound_input.py, cc_sound_mixer.py, cc_sound_output.py, wp_audio.py
+# Copre: cc_sound_devices.py, cc_sound_input.py, cc_sound_mixer.py, cc_sound_output.py, plugin_audio.py
 
 # ==============================================================================
 # AUDIO -> USCITE, INGRESSI, MIXER & HARDWARE (`panels/cc_sound_*.py`)

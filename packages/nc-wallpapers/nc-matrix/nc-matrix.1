@@ -67,10 +67,14 @@ Show help summary and exit.
 .TP
 .B \-V, \-\-version
 Print version string and exit.
-.SS Preset & Rain Physics Options
+.SS Presets
+.TP
+.BI \-\-preset " NAME"
+Apply a calibrated visual preset: \fBminimal\fR (bare-bones ASCII), \fBclassic\fR (vintage \fBcmatrix\fR), \fBnightcity\fR (Katakana + CRT glow + parallax), or \fBmeteor\fR (Nightcity + atmospheric meteor burnout).
 .TP
 .B \-\-classic
-Reset rain defaults to vintage sparse ASCII \fBcmatrix\fR appearance.
+Alias for \fB\-\-preset classic\fR.
+.SS Core Rain Controls
 .TP
 .BI \-\-charset " MODE"
 One of \fBkatakana\fR (default), \fBascii\fR, \fBbinary\fR, \fBhex\fR, \fBlambda\fR.
@@ -78,38 +82,51 @@ One of \fBkatakana\fR (default), \fBascii\fR, \fBbinary\fR, \fBhex\fR, \fBlambda
 .BI \-\-color " COL"
 Named color, \fBrainbow\fR, or \fB#RRGGBB\fR hex code (default: \fBgreen\fR).
 .TP
-.BI \-\-head-color " MODE"
-Trail head color mode: \fBwhite\fR, \fBmatch\fR (shader color), or \fBblend\fR (random per-trail blend; default).
-.TP
 .BI \-\-speed " 1..10"
 Base fall cadence: \fB1\fR=520 ms .. \fB5\fR=200 ms (default) .. \fB10\fR=20 ms.
 .TP
 .BI \-\-spawn-rate " 0.0..3.0"
 Per-column trail spawn multiplier (default: \fB1.5\fR; \fB0.0\fR halts new spawns).
+.SS Depth & Speed Physics
 .TP
 .BI \-\-speed-variance " 0.0..10.0"
-Geometric per-trail speed spread around base speed (default: \fB5.0\fR; \fB0.0\fR uniform).
+Geometric per-trail speed spread around base speed (default: \fB5.0\fR; \fB\-\-no-variance\fR sets \fB0.0\fR).
+.TP
+.BI \-\-parallax " 0.0..1.0"
+Slowness-to-darkness luminescence & random head-blend range attenuation (default: \fB0.50\fR; \fB\-\-no-parallax\fR sets \fB0.0\fR).
 .TP
 .BI \-\-overlap " MODE"
 Rule when fast trails overtake slower ones: \fBhybrid\fR (default), \fBparallax\fR, or \fBadditive\fR.
+.SS Meteor Burnout (Atmospheric Fade)
 .TP
-.BI \-\-parallax " 0.0..1.0"
-Slowness-to-darkness luminescence & random head-blend range attenuation (default: \fB0.50\fR).
+.BI \-\-burn ", " \-\-burn-strength " 0.0..1.0"
+Atmospheric cooling/fade strength along descent (default: \fB0.0\fR disabled; \fB\-\-no-burn\fR sets \fB0.0\fR).
+.TP
+.BI \-\-burn-speed " -1.0..1.0"
+Bipolar speed impact on burnout: positive values burn fast trails out earlier (meteor entry), \fB0.0\fR is speed-neutral, negative values fade slow trails earlier.
+.TP
+.BI \-\-burn-random " 0.0..1.0"
+Per-trail randomization & immune-trail fraction (default: \fB0.45\fR).
+.SS CRT Optics & Tails
 .TP
 .BI \-\-glow " 0.0..1.0"
-CRT phosphor halo intensity (default: \fB0.60\fR).
+CRT phosphor halo intensity (default: \fB0.60\fR; \fB\-\-no-glow\fR sets \fB0.0\fR).
 .TP
 .BI \-\-decay " MODE"
 Tail falloff curve: \fBexponential\fR (default) or \fBlinear\fR.
 .TP
-.BI \-\-shimmer " MODE"
-Live tail glyph mutations per step: \fBoff\fR (0), \fBlow\fR (0.5/step), \fBmed\fR (1/step), \fBhigh\fR (2/step), or \fBinsane\fR (4/step; default).
-.TP
-.BI \-\-mirror " MODE"
-Horizontal glyph mirroring: \fBoff\fR, \fBon\fR, or \fBrandom\fR (default).
+.BI \-\-head-color " MODE"
+Trail head color mode: \fBwhite\fR, \fBmatch\fR (shader color), or \fBblend\fR (random per-trail blend; default).
 .TP
 .BI \-\-tail-length " MODE"
 Trail tail length scale: \fBshort\fR, \fBnormal\fR, or \fBlong\fR (default).
+.SS Glyph Effects & Grid
+.TP
+.BI \-\-shimmer " MODE"
+Live tail glyph mutations per step: \fBoff\fR (0), \fBlow\fR (0.5/step), \fBmed\fR (1/step), \fBhigh\fR (2/step), or \fBinsane\fR (4/step; default; \fB\-\-no-shimmer\fR disables).
+.TP
+.BI \-\-mirror " MODE"
+Horizontal glyph mirroring: \fBoff\fR, \fBon\fR, or \fBrandom\fR (default; \fB\-\-no-mirror\fR disables).
 .TP
 .BI \-\-dense " 0|1"
 Column grid density: \fB0\fR=classic alternate columns, \fB1\fR=every column (default: \fB1\fR).

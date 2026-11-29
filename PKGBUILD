@@ -1,10 +1,12 @@
 # Maintainer: NC-UI Contributors
+# Centralized dependency manifest (single source of truth shared with nc-rescue):
+#   dependencies.sh
 pkgbase=nc-ui
 pkgname=(
     'nc-ui'
     'nc-ui-core'
     'nc-ui-control-center'
-    'nc-ui-waybar'
+    'nc-ui-bar'
     'nc-ui-notification'
     'nc-ui-input-daemons'
     'nc-resilience'
@@ -18,12 +20,14 @@ pkgname=(
     'nc-matrix'
 )
 pkgver=1.0.0
-pkgrel=5
+pkgrel=6
 arch=('x86_64')
 url='https://github.com/reddh4wk/ncui'
 license=('MIT')
-makedepends=('python' 'gcc' 'pkgconf' 'gtk3' 'gtk-layer-shell' 'pango' 'cairo' 'libepoxy' 'ncurses' 'wayland' 'libglvnd')
 source=()
+
+source "${startdir:-.}/dependencies.sh"
+makedepends=("${NC_MAKEDEPENDS[@]}")
 
 _install_py_dir() {
     local src_dir="$1"
@@ -50,26 +54,8 @@ _compile_pkg_py() {
 
 package_nc-ui() {
     arch=('any')
-    pkgdesc='NC-UI complete desktop Control Center, Waybar popup and resilience suite (meta-package)'
-    depends=(
-        'nc-ui-core'
-        'nc-ui-control-center'
-        'nc-ui-waybar'
-        'nc-ui-notification'
-        'nc-ui-input-daemons'
-        'nc-resilience'
-        'nc-bootloader'
-        'nc-calendar'
-        'nc-nftables'
-        'nc-nut'
-        'nc-print'
-        'nc-asciifier'
-        'nc-video-wallpaper'
-        'nc-matrix'
-        'swaync'
-        'cpupower'
-        'alsa-utils'
-    )
+    pkgdesc='NC-UI complete desktop Control Center, native status bar, popups and resilience suite (meta-package)'
+    depends=("${NC_DEPS_META[@]}")
     :
 }
 
@@ -78,20 +64,16 @@ package_nc-ui-core() {
     groups=('ncui')
     pkgdesc='NC-UI core runtime, Cairo/Pango UI kit, locales and default schemas'
     install=nc-ui.install
-    depends=('python' 'python-gobject' 'python-cairo' 'gtk3' 'gtk-layer-shell' 'cairo' 'pango' 'gsfonts' 'ttf-nerd-fonts-symbols')
-    optdepends=(
-        'awww: static/animated Wayland wallpaper daemon'
-        'libvterm: embedded terminal TUI panel support'
-        'xdg-utils: open directories and external URLs'
-        'otf-font-awesome: extra icon glyph coverage'
-        'ttf-dejavu: fallback sans/mono coverage'
-    )
+    depends=("${NC_DEPS_CORE[@]}")
+    optdepends=("${NC_OPTDEPS_CORE[@]}")
 
     local _src="$startdir/packages"
 
     install -Dm755 "$_src/nc-ui-core/bin/nc-ctl" "$pkgdir/usr/bin/nc-ctl"
+    install -Dm644 "$startdir/dependencies.sh" "$pkgdir/usr/share/ncui/dependencies.sh"
 
     _install_py_dir "$_src/nc-ui-core/core" "core"
+    _install_py_dir "$_src/nc-ui-core/core/compositors" "core/compositors"
     _install_py_dir "$_src/nc-ui-core/ui" "ui"
     _install_py_dir "$_src/nc-ui-core/panels" "panels"
     _compile_pkg_py
@@ -107,6 +89,8 @@ package_nc-ui-core() {
     install -d "$pkgdir/usr/share/ncui/assets/cursors/ncui-cursor"
     install -m644 "$_src/nc-ui-core/assets/cursors/ncui-cursor"/* \
         "$pkgdir/usr/share/ncui/assets/cursors/ncui-cursor/"
+
+    install -d "$pkgdir/usr/share/ncui/plugins"
 
     install -d "$pkgdir/usr/share/ncui/config/ncui"
     install -m644 \
@@ -126,30 +110,8 @@ package_nc-ui-control-center() {
     arch=('any')
     groups=('ncui')
     pkgdesc='NC-UI desktop Control Center panels, engines and privileged helpers'
-    depends=('nc-ui-core')
-    optdepends=(
-        'niri: Wayland compositor integration'
-        'ghostty: default terminal emulator'
-        'pipewire: audio management'
-        'wireplumber: audio session management'
-        'networkmanager: network management'
-        'bluez-utils: Bluetooth management'
-        'brightnessctl: laptop display backlight'
-        'pacman-contrib: checkupdates and paccache'
-        'flatpak: Flatpak updates tab'
-        'usbguard: USBGuard policy management'
-        'sbctl: Secure Boot inspection'
-        'wireguard-tools: WireGuard VPN interface control'
-        'smartmontools: disk S.M.A.R.T. health telemetry'
-        'nvme-cli: NVMe drive health and temperature telemetry'
-        'lm_sensors: hardware thermal and fan sensors'
-        'btop: embedded system resource monitor TUI'
-        'nvtop: embedded GPU monitor TUI'
-        'yazi: embedded file browser for wallpaper and media selection'
-        'polkit-gnome: PolicyKit authentication agent'
-        'cpupower: CPU governor/EPP control'
-        'alsa-utils: speaker-test channel test'
-    )
+    depends=("${NC_DEPS_CONTROL_CENTER[@]}")
+    optdepends=("${NC_OPTDEPS_CONTROL_CENTER[@]}")
 
     local _src="$startdir/packages"
 
@@ -167,48 +129,42 @@ package_nc-ui-control-center() {
     _compile_pkg_py
 }
 
-package_nc-ui-waybar() {
+package_nc-ui-bar() {
     arch=('any')
     groups=('ncui')
-    pkgdesc='NC-UI Waybar bar agent, layer-shell popups and layout manager'
-    depends=('nc-ui-core' 'waybar')
-    optdepends=(
-        'wl-clipboard: clipboard popup'
-        'cliphist: clipboard history'
-        'grim: screenshot capture'
-        'slurp: region selection'
-        'satty: interactive screenshot annotation'
-        'playerctl: MPRIS media player metadata and controls'
-    )
+    pkgdesc='NC-UI native LayerShell status bar, micro-popups and layout manager'
+    depends=("${NC_DEPS_BAR[@]}")
+    optdepends=("${NC_OPTDEPS_BAR[@]}")
+    provides=('nc-ui-waybar')
+    conflicts=('nc-ui-waybar')
+    replaces=('nc-ui-waybar')
 
     local _src="$startdir/packages"
 
     install -d "$pkgdir/usr/bin"
     install -m755 \
-        "$_src/nc-ui-waybar/bin/nc-bar-agent" \
-        "$_src/nc-ui-waybar/bin/nc-telegram-status" \
+        "$_src/nc-ui-bar/bin/nc-bar" \
+        "$_src/nc-ui-bar/bin/nc-bar-agent" \
+        "$_src/nc-ui-bar/bin/nc-telegram-status" \
         "$pkgdir/usr/bin/"
 
-    _install_py_dir "$_src/nc-ui-waybar/panels" "panels"
+    _install_py_dir "$_src/nc-ui-bar/bar" "bar"
+    _install_py_dir "$_src/nc-ui-bar/panels" "panels"
     _compile_pkg_py
 
-    install -d "$pkgdir/usr/share/ncui/config/waybar"
+    install -d "$pkgdir/usr/share/ncui/config/bar"
     install -m644 \
-        "$_src/nc-ui-waybar/config/waybar/config.jsonc" \
-        "$_src/nc-ui-waybar/config/waybar/style.css" \
-        "$pkgdir/usr/share/ncui/config/waybar/"
+        "$_src/nc-ui-bar/config/bar/config.jsonc" \
+        "$_src/nc-ui-bar/config/bar/style.css" \
+        "$pkgdir/usr/share/ncui/config/bar/"
 }
 
 package_nc-ui-notification() {
     arch=('any')
     groups=('ncui')
     pkgdesc='NC-UI notification daemon helper, popup host and history panel'
-    depends=('nc-ui-core')
-    optdepends=(
-        'libnotify: desktop notifications via notify-send'
-        'jq: fast notification history updates'
-        'swaync: SwayNotificationCenter integration (swaync-client)'
-    )
+    depends=("${NC_DEPS_NOTIFICATION[@]}")
+    optdepends=("${NC_OPTDEPS_NOTIFICATION[@]}")
 
     local _src="$startdir/packages"
 
@@ -227,8 +183,8 @@ package_nc-ui-input-daemons() {
     arch=('any')
     groups=('ncui')
     pkgdesc='NC-UI uinput macro player, controller mapper daemon and input panels'
-    depends=('nc-ui-core')
-    optdepends=('evtest: input device event inspection')
+    depends=("${NC_DEPS_INPUT_DAEMONS[@]}")
+    optdepends=("${NC_OPTDEPS_INPUT_DAEMONS[@]}")
 
     local _src="$startdir/packages"
 
@@ -240,6 +196,8 @@ package_nc-ui-input-daemons() {
 
     _install_py_dir "$_src/nc-ui-input-daemons/core" "core"
     _install_py_dir "$_src/nc-ui-input-daemons/panels" "panels"
+    install -Dm755 "$_src/nc-ui-input-daemons/libexec/ncui/nc-keyd" \
+        "$pkgdir/usr/lib/ncui/sbin/nc-keyd"
     _compile_pkg_py
 }
 
@@ -247,20 +205,8 @@ package_nc-resilience() {
     arch=('any')
     groups=('ncui')
     pkgdesc='NC-UI system resilience suite: LVM snapshots, vault sync, golden images and recovery UKI'
-    depends=('nc-ui-core' 'bash')
-    optdepends=(
-        'lvm2: LVM snapshot and rollback engine'
-        'cryptsetup: LUKS2 encrypted root unlock and chroot'
-        'limine: recovery UKI boot registration'
-        'sbctl: Secure Boot UKI signing'
-        'rsync: vault backup synchronization'
-        'cifs-utils: SMB/CIFS NAS backup mounts'
-        'nfs-utils: NFS NAS backup mounts'
-        'squashfs-tools: Live RAM recovery SquashFS build and chroot edit'
-        'arch-install-scripts: Arch Live Recovery rootfs bootstrap (pacstrap/arch-chroot)'
-        'pv: progress metering for golden image capture/restore'
-        'zstd: high-ratio compression for golden images and recovery SquashFS'
-    )
+    depends=("${NC_DEPS_RESILIENCE[@]}")
+    optdepends=("${NC_OPTDEPS_RESILIENCE[@]}")
 
     local _src="$startdir/packages"
 
@@ -290,8 +236,8 @@ package_nc-bootloader() {
     arch=('any')
     groups=('ncui')
     pkgdesc='NC-UI bootloader, kernel cmdline and UKI management panels'
-    depends=('nc-ui-core')
-    optdepends=('limine: Limine bootloader management' 'sbctl: Secure Boot status')
+    depends=("${NC_DEPS_BOOTLOADER[@]}")
+    optdepends=("${NC_OPTDEPS_BOOTLOADER[@]}")
 
     local _src="$startdir/packages"
     _install_py_dir "$_src/nc-ui-tools/nc-bootloader/panels" "panels"
@@ -301,8 +247,8 @@ package_nc-bootloader() {
 package_nc-calendar() {
     arch=('any')
     groups=('ncui')
-    pkgdesc='NC-UI calendar panel and Waybar calendar popup'
-    depends=('nc-ui-core')
+    pkgdesc='NC-UI calendar panel and status bar calendar popup'
+    depends=("${NC_DEPS_CALENDAR[@]}")
 
     local _src="$startdir/packages"
     _install_py_dir "$_src/nc-ui-tools/nc-calendar/panels" "panels"
@@ -313,7 +259,7 @@ package_nc-nftables() {
     arch=('any')
     groups=('ncui')
     pkgdesc='NC-UI nftables firewall rules, chains and connections panels'
-    depends=('nc-ui-core' 'nftables')
+    depends=("${NC_DEPS_NFTABLES[@]}")
 
     local _src="$startdir/packages"
     _install_py_dir "$_src/nc-ui-tools/nc-nftables/panels" "panels"
@@ -324,8 +270,7 @@ package_nc-nut() {
     arch=('any')
     groups=('ncui')
     pkgdesc='NC-UI Network UPS Tools (NUT) monitoring panel and popup'
-    depends=('nc-ui-core')
-    optdepends=('nut: UPS monitoring via upsc')
+    depends=("${NC_DEPS_NUT[@]}")
 
     local _src="$startdir/packages"
     _install_py_dir "$_src/nc-ui-tools/nc-nut/panels" "panels"
@@ -336,11 +281,8 @@ package_nc-print() {
     arch=('any')
     groups=('ncui')
     pkgdesc='NC-UI CUPS printer discovery, queue and server panels'
-    depends=('nc-ui-core')
-    optdepends=(
-        'cups: CUPS print server and queues'
-        'cups-filters: printer driver filter chain'
-    )
+    depends=("${NC_DEPS_PRINT[@]}")
+    optdepends=("${NC_OPTDEPS_PRINT[@]}")
 
     local _src="$startdir/packages"
     _install_py_dir "$_src/nc-ui-tools/nc-print/panels" "panels"
@@ -351,7 +293,7 @@ package_nc-asciifier() {
     arch=('any')
     groups=('ncui')
     pkgdesc='NC-UI image/frame ASCII art wallpaper renderer'
-    depends=('nc-ui-core' 'python-pillow')
+    depends=("${NC_DEPS_ASCIIFIER[@]}")
 
     local _src="$startdir/packages"
     _install_py_dir "$_src/nc-wallpapers/nc-asciifier/core" "core"
@@ -362,11 +304,8 @@ package_nc-video-wallpaper() {
     arch=('any')
     groups=('ncui')
     pkgdesc='NC-UI Wayland animated video wallpaper daemon'
-    depends=('nc-ui-core' 'ffmpeg')
-    optdepends=(
-        'awww: static/animated Wayland wallpaper daemon'
-        'yt-dlp: YouTube wallpaper sources'
-    )
+    depends=("${NC_DEPS_VIDEO_WALLPAPER[@]}")
+    optdepends=("${NC_OPTDEPS_VIDEO_WALLPAPER[@]}")
 
     local _src="$startdir/packages"
     install -Dm755 "$_src/nc-wallpapers/nc-video-wallpaper/bin/nc-video-wallpaper" \
@@ -376,11 +315,8 @@ package_nc-video-wallpaper() {
 package_nc-matrix() {
     pkgdesc='High-performance C11/EGL/Wayland & TTY Matrix digital rain engine'
     groups=('ncui')
-    depends=('gtk3' 'gtk-layer-shell' 'pango' 'cairo' 'libepoxy' 'ncurses' 'wayland' 'libglvnd' 'gcc-libs')
-    optdepends=(
-        'otf-ipafont: Japanese Katakana glyph support (lightweight)'
-        'noto-fonts-cjk: full CJK and Katakana glyph support'
-    )
+    depends=("${NC_DEPS_MATRIX[@]}")
+    optdepends=("${NC_OPTDEPS_MATRIX[@]}")
     conflicts=('ncmatrix')
     replaces=('ncmatrix')
 

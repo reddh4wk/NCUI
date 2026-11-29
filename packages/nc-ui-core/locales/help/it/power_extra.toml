@@ -52,15 +52,15 @@ short = "Scrive `HandlePowerKey=` (`poweroff`, `suspend`, `hibernate` o `ignore`
 verbose = "Salva il drop-in tramite l'helper sudoers `power_logind` (o `pkexec`) e verifica su disco la direttiva `HandlePowerKey`."
 
 # ==============================================================================
-# ENERGIA -> UPS / NUT (`panels/cc_power_ups.py`, `panels/wp_ups.py`)
+# ENERGIA -> UPS / NUT (`panels/cc_power_ups.py`, `panels/plugin_ups.py`)
 # ==============================================================================
 ["cc_pwr:nut_en:1"]
 title = "Attiva Monitor UPS NUT"
-short = "Abilita il polling `upsc` per l'UPS configurato e invia `SIGUSR2` a Waybar per mostrare la pillola UPS."
+short = "Abilita il polling `upsc` per l'UPS configurato e ricarica la barra per mostrare la pillola UPS."
 
 ["cc_pwr:nut_en:0"]
 title = "Disattiva Monitor UPS NUT"
-short = "Disabilita il polling `upsc` e invia `SIGUSR2` a Waybar per nascondere il modulo UPS dalla barra."
+short = "Disabilita il polling `upsc` e ricarica la barra per nascondere il modulo UPS dalla barra."
 
 ["cc_pwr:inline_host"]
 title = "Modifica Host / IP Server NUT.."
@@ -81,19 +81,19 @@ verbose = "Esegue `upsc -l` sull'endpoint configurato, memorizza le unità trova
 
 ["cc_pwr:sel_ups:*"]
 title = "Seleziona Unità UPS Rilevata"
-short = "Imposta questo identificativo UPS NUT come target attivo di telemetria per Control Center e Waybar."
+short = "Imposta questo identificativo UPS NUT come target attivo di telemetria per Control Center e barra di stato."
 
 ["cc_pwr:poll:*"]
 title = "Imposta Intervallo Polling UPS"
-short = "Regola la frequenza con cui NC-UI e il modulo Waybar interrogano `upsc` (`2s`, `5s`, `10s`, `15s` o `30s`)."
+short = "Regola la frequenza con cui NC-UI e il modulo barra interrogano `upsc` (`2s`, `5s`, `10s`, `15s` o `30s`)."
 
 ["cc_pwr:inline_poll"]
 title = "Modifica Intervallo Polling Custom.."
 short = "Apre l'input numerico inline (`1..3600` secondi) per un intervallo di polling `upsc` personalizzato."
 
 ["cc_pwr:wb_fld:*"]
-title = "Attiva/Nascondi Riga Popup UPS Waybar"
-short = "Mostra o nasconde questo campo telemetrico (`status`, `charge`, `runtime`, `load`, `power`, `voltage`, `model`, `mfr`, `serial`, `temp`) nel popup Waybar."
+title = "Attiva/Nascondi Riga Popup UPS Barra"
+short = "Mostra o nasconde questo campo telemetrico (`status`, `charge`, `runtime`, `load`, `power`, `voltage`, `model`, `mfr`, `serial`, `temp`) nel popup UPS."
 
 ["cc_pwr:ups_low:*"]
 title = "Imposta Soglia Batteria Bassa UPS"
@@ -105,4 +105,4 @@ short = "Invia una notifica desktop di prova con `notify-send` per verificare gl
 
 ["ups:refresh"]
 title = "Aggiorna Telemetria UPS Ora"
-short = "Invalida la cache `upsc` ed esegue subito una nuova lettura nel popup UPS di Waybar."
+short = "Invalida la cache `upsc` ed esegue subito una nuova lettura nel popup UPS della barra."

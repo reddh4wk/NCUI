@@ -1113,6 +1113,8 @@ _generate_uki_image() {
     fi
 }
 
+DEFAULT_RECOVERY_CMDLINE="rw quiet loglevel=3 rd.udev.log_level=3 udev.log_level=3"
+
 build_uki_from_rootfs() {
     local root_dir="$1"
     [[ -n "$root_dir" && -d "$root_dir" ]] || { msg_err "Invalid rootfs for UKI build: ${root_dir}"; exit 1; }
@@ -1148,7 +1150,7 @@ build_uki_from_rootfs() {
     elif [[ -f /etc/kernel/cmdline-recovery ]]; then
         cp -f /etc/kernel/cmdline-recovery "${root_dir}${r_cmd}"
     else
-        printf 'rw loglevel=4\n' > "${root_dir}${r_cmd}"
+        printf '%s\n' "$DEFAULT_RECOVERY_CMDLINE" > "${root_dir}${r_cmd}"
     fi
 
     msg_step "Building Recovery UKI (${cur_uki}) from recovery rootfs (kernel ${r_kver})..."
@@ -1224,7 +1226,7 @@ build_uki_standalone() {
     elif [[ -d "$UPPER_DIR" && -f /etc/kernel/cmdline ]]; then
         cp -f /etc/kernel/cmdline "$tmp_cmd"
     else
-        printf 'rw loglevel=4\n' > "$tmp_cmd"
+        printf '%s\n' "$DEFAULT_RECOVERY_CMDLINE" > "$tmp_cmd"
     fi
 
     msg_step "Building Recovery UKI (${cur_uki}) for kernel ${INSTALLED_KVER}..."
@@ -1310,7 +1312,9 @@ do_live_commit() {
         TMP_FILES+=("$tmp_conf" "$tmp_cmd")
         cp -f "$MKINIT_CONF" "$tmp_conf"
         [[ -x "$ROLLBACK_BIN" ]] && printf '\nBINARIES+=(%s)\n' "$ROLLBACK_BIN" >> "$tmp_conf"
-        if [[ -f /etc/kernel/cmdline ]]; then
+        if [[ -f /etc/kernel/cmdline-recovery ]]; then
+            cp -f /etc/kernel/cmdline-recovery "$tmp_cmd"
+        elif [[ -f /etc/kernel/cmdline ]]; then
             cp -f /etc/kernel/cmdline "$tmp_cmd"
         else
             sed -E 's/(^|[[:space:]])(BOOT_IMAGE=[^[:space:]]+|initrd=[^[:space:]]+|recovery\.menu([^[:space:]]*)?)//g; s/^[[:space:]]+//; s/[[:space:]]+$//' /proc/cmdline > "$tmp_cmd"
@@ -1651,8 +1655,9 @@ _inject_ncui_into_rootfs() {
         fi
     done
     local -A _wb_bins=(
-        [nc-bar-agent]="/opt/ncui/packages/nc-ui-waybar/bin/nc-bar-agent"
-        [nc-telegram-status]="/opt/ncui/packages/nc-ui-waybar/bin/nc-telegram-status"
+        [nc-bar]="/opt/ncui/packages/nc-ui-bar/bin/nc-bar"
+        [nc-bar-agent]="/opt/ncui/packages/nc-ui-bar/bin/nc-bar-agent"
+        [nc-telegram-status]="/opt/ncui/packages/nc-ui-bar/bin/nc-telegram-status"
         [nc-record-notification]="/opt/ncui/packages/nc-ui-notification/bin/nc-record-notification"
     )
     local wb_name wb_tgt
@@ -1722,10 +1727,10 @@ _ncui_pkg_list() {
             printf '%s\n' nc-ui-core nc-resilience nc-bootloader
             ;;
         minimal_gui)
-            printf '%s\n' nc-ui-core nc-ui-control-center nc-ui-waybar nc-ui-notification nc-resilience nc-bootloader nc-nftables
+            printf '%s\n' nc-ui-core nc-ui-control-center nc-ui-bar nc-ui-notification nc-resilience nc-bootloader nc-nftables
             ;;
         full)
-            printf '%s\n' nc-ui-core nc-ui-control-center nc-ui-waybar nc-ui-notification nc-ui-input-daemons \
+            printf '%s\n' nc-ui-core nc-ui-control-center nc-ui-bar nc-ui-notification nc-ui-input-daemons \
                 nc-resilience nc-bootloader nc-calendar nc-nftables nc-nut nc-print nc-asciifier nc-video-wallpaper
             if _arch_pacman_si nc-matrix || _arch_host_pacman_q nc-matrix || [[ -n "$(_find_local_ncui_pkg nc-matrix)" ]]; then
                 printf '%s\n' nc-matrix
@@ -2141,6 +2146,31 @@ EOF_HID
     systemctl --root="$root_dir" enable ncui-hid-rebind.service >/dev/null 2>&1 || chroot "$root_dir" systemctl enable ncui-hid-rebind.service >/dev/null 2>&1 || true
 }
 
+_configure_recovery_console_quiet() {
+    local root_dir="$1"
+    install -d "${root_dir}/etc/kernel" "${root_dir}/etc/sysctl.d"
+    if [[ ! -f "${root_dir}/etc/kernel/cmdline-recovery" ]]; then
+        printf '%s\n' "$DEFAULT_RECOVERY_CMDLINE" > "${root_dir}/etc/kernel/cmdline-recovery"
+        chmod 0644 "${root_dir}/etc/kernel/cmdline-recovery"
+    fi
+    cat > "${root_dir}/etc/sysctl.d/99-ncui-quiet-console.conf" <<'EOF_QUIET'
+# Keep TTY login clean from asynchronous GPU/driver KERN_ERR & KERN_WARNING spam.
+# Full logs remain available via dmesg and journalctl.
+kernel.printk = 3 4 1 3
+EOF_QUIET
+    chmod 0644 "${root_dir}/etc/sysctl.d/99-ncui-quiet-console.conf"
+
+    if [[ -f "${root_dir}/usr/bin/nvidia-smi" ]] || compgen -G "${root_dir}/usr/lib/modules/*/extramodules/*nvidia*" >/dev/null 2>&1 || compgen -G "${root_dir}/usr/lib/modules/*/updates/*nvidia*" >/dev/null 2>&1; then
+        install -d "${root_dir}/etc/modprobe.d"
+        cat > "${root_dir}/etc/modprobe.d/ncui-nvidia.conf" <<'EOF_NV'
+blacklist nouveau
+options nouveau modeset=0
+options nvidia-drm modeset=1 fbdev=1
+EOF_NV
+        chmod 0644 "${root_dir}/etc/modprobe.d/ncui-nvidia.conf"
+    fi
+}
+
 _configure_recovery_accounts() {
     local root_dir="$1" pass_str="$2" want_desktop="${3:-1}" rec_user="${4:-rescue}" rec_kb="${5:-}"
     msg_step "Configuring '${rec_user}' & 'root' accounts, sudo/wheel groups and console locale..."
@@ -2390,10 +2420,10 @@ _import_host_settings_into_rootfs() {
 
     local r_home="/home/${rec_user}"
     local r_cfg="${root_dir}${r_home}/.config"
-    mkdir -p "${r_cfg}/ncui/zsh" "${r_cfg}/waybar" "${r_cfg}/niri" "${r_cfg}/ghostty"
+    mkdir -p "${r_cfg}/ncui/zsh" "${r_cfg}/ncui/bar" "${r_cfg}/niri" "${r_cfg}/ghostty"
 
     if (( import_ui == 1 )) && [[ -n "$host_home" && -d "$host_home" ]]; then
-        msg_step "Importing NC-UI, Waybar, Ghostty, Zsh & Niri settings from ${host_user}..."
+        msg_step "Importing NC-UI, NC-Bar, Ghostty, Zsh & Niri settings from ${host_user}..."
         local f
         for f in config.toml theme.toml ecosystem.toml zsh.toml niri-theme.kdl ghostty-theme.conf firewall_rules.json notifications_rules.json shortcuts_store.json; do
             [[ -f "${host_home}/.config/ncui/${f}" ]] && install -m 0644 "${host_home}/.config/ncui/${f}" "${r_cfg}/ncui/${f}"
@@ -2408,32 +2438,53 @@ with open(dst, "w", encoding="utf-8") as f:
 PY_GH
             chmod 0644 "${r_cfg}/ghostty/config"
         fi
-        if [[ -f "${host_home}/.config/waybar/config.jsonc" ]]; then
-            python3 - "${host_home}/.config/waybar/config.jsonc" "${r_cfg}/waybar/config.jsonc" <<'PY_WB' || install -m 0644 "${host_home}/.config/waybar/config.jsonc" "${r_cfg}/waybar/config.jsonc"
+        local _host_bar_cfg="" _host_bar_css=""
+        if [[ -f "${host_home}/.config/ncui/bar/config.jsonc" ]]; then
+            _host_bar_cfg="${host_home}/.config/ncui/bar/config.jsonc"
+        elif [[ -f "${host_home}/.config/waybar/config.jsonc" ]]; then
+            _host_bar_cfg="${host_home}/.config/waybar/config.jsonc"
+        fi
+        if [[ -f "${host_home}/.config/ncui/bar/style.css" ]]; then
+            _host_bar_css="${host_home}/.config/ncui/bar/style.css"
+        elif [[ -f "${host_home}/.config/waybar/style.css" ]]; then
+            _host_bar_css="${host_home}/.config/waybar/style.css"
+        fi
+        if [[ -n "$_host_bar_cfg" ]]; then
+            python3 - "$_host_bar_cfg" "${r_cfg}/ncui/bar/config.jsonc" <<'PY_BAR' || install -m 0644 "$_host_bar_cfg" "${r_cfg}/ncui/bar/config.jsonc"
 import json, re, sys
 src, dst = sys.argv[1:3]
 BUILTIN = {
-    "custom/nc-spacer-l", "custom/nc-spacer-r",
     "custom/media", "custom/settings", "custom/calendar", "custom/desktop",
     "custom/cliphist", "custom/screenshot", "custom/printers", "custom/audio",
     "custom/netcycle", "custom/cpu", "custom/ram", "custom/gpu", "custom/ups",
     "custom/kb_layout", "custom/telegram", "custom/notifications", "custom/session",
 }
+SPACERS = {"custom/nc-spacer-l", "custom/nc-spacer-r"}
 raw = open(src, "r", encoding="utf-8", errors="replace").read()
 clean = re.sub(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', lambda m: m.group(1) or "", raw, flags=re.S)
 data = json.loads(clean)
 for sec in ("modules-left", "modules-center", "modules-right"):
     if isinstance(data.get(sec), list):
-        data[sec] = [m for m in data[sec] if not (isinstance(m, str) and m.startswith("custom/") and m not in BUILTIN)]
-for k in [k for k in data if isinstance(k, str) and k.startswith("custom/") and k not in BUILTIN]:
+        data[sec] = [m for m in data[sec] if m not in SPACERS and not (isinstance(m, str) and m.startswith("custom/") and m not in BUILTIN)]
+for k in [k for k in data if k in SPACERS or (isinstance(k, str) and k.startswith("custom/") and k not in BUILTIN)]:
     data.pop(k, None)
 with open(dst, "w", encoding="utf-8") as f:
     json.dump(data, f, indent=4, ensure_ascii=False)
     f.write("\n")
-PY_WB
-            chmod 0644 "${r_cfg}/waybar/config.jsonc"
+PY_BAR
+            chmod 0644 "${r_cfg}/ncui/bar/config.jsonc"
         fi
-        [[ -f "${host_home}/.config/waybar/style.css" ]] && install -m 0644 "${host_home}/.config/waybar/style.css" "${r_cfg}/waybar/style.css"
+        if [[ -n "$_host_bar_css" ]]; then
+            python3 - "$_host_bar_css" "${r_cfg}/ncui/bar/style.css" <<'PY_BAR_CSS' || install -m 0644 "$_host_bar_css" "${r_cfg}/ncui/bar/style.css"
+import re, sys
+src, dst = sys.argv[1:3]
+txt = open(src, "r", encoding="utf-8", errors="replace").read()
+txt = re.sub(r"window#waybar\b", "window#nc-bar", txt)
+txt = re.sub(r"#waybar\b", "#nc-bar", txt)
+open(dst, "w", encoding="utf-8").write(txt)
+PY_BAR_CSS
+            chmod 0644 "${r_cfg}/ncui/bar/style.css"
+        fi
         if [[ -f "${host_home}/.config/niri/config.kdl" ]]; then
             python3 - "$host_home" "${host_home}/.config/niri/config.kdl" "${r_cfg}/niri/config.kdl" "$root_dir" "$r_home" <<'PY_NIRI'
 import os, re, shlex, sys
@@ -2463,6 +2514,9 @@ for ln in lines:
     if s.startswith("spawn-at-startup"):
         try:
             toks = shlex.split(s)
+            if len(toks) >= 2 and toks[1] == "waybar" and not bin_exists("waybar") and bin_exists("nc-bar"):
+                out.append('spawn-at-startup "nc-bar"\n')
+                continue
             if len(toks) >= 2 and not bin_exists(toks[1]):
                 out.append(f"// [recovery-skipped] {ln}")
                 continue
@@ -2481,7 +2535,7 @@ PY_NIRI
         fi
     fi
 
-    local seed_ncui="" seed_wb=""
+    local seed_ncui="" seed_bar=""
     for seed_ncui in "${root_dir}/usr/share/ncui/config/ncui" "${root_dir}/opt/ncui/packages/nc-ui-core/config/ncui"; do
         [[ -d "$seed_ncui" ]] && break
         seed_ncui=""
@@ -2493,14 +2547,14 @@ PY_NIRI
         done
     fi
 
-    for seed_wb in "${root_dir}/usr/share/ncui/config/waybar" "${root_dir}/opt/ncui/packages/nc-ui-waybar/config/waybar"; do
-        [[ -d "$seed_wb" ]] && break
-        seed_wb=""
+    for seed_bar in "${root_dir}/usr/share/ncui/config/bar" "${root_dir}/opt/ncui/packages/nc-ui-bar/config/bar"; do
+        [[ -d "$seed_bar" ]] && break
+        seed_bar=""
     done
-    if [[ -n "$seed_wb" ]]; then
+    if [[ -n "$seed_bar" ]]; then
         local f
         for f in config.jsonc style.css; do
-            [[ -f "${r_cfg}/waybar/${f}" || ! -f "${seed_wb}/${f}" ]] || install -m 0644 "${seed_wb}/${f}" "${r_cfg}/waybar/${f}"
+            [[ -f "${r_cfg}/ncui/bar/${f}" || ! -f "${seed_bar}/${f}" ]] || install -m 0644 "${seed_bar}/${f}" "${r_cfg}/ncui/bar/${f}"
         done
     fi
 
@@ -2513,9 +2567,9 @@ input {
         }
     }
 }
-spawn-at-startup "waybar"
+spawn-at-startup "nc-bar"
 spawn-at-startup "nc-ctl" "wallpaper" "restore"
-spawn-at-startup "nc-ctl" "popup" "hotkeys"
+spawn-at-startup "nc-ctl" "popup" "hotkeys" "--startup"
 binds {
     Mod+Return { spawn "ghostty"; }
     Mod+S { spawn "nc-ctl" "settings"; }
@@ -2646,13 +2700,20 @@ do_sync_ncui_squashfs() {
     _safe_rm_chroot_dir "$work_dir" || exit 1
     unsquashfs -d "$work_dir" "$cur_sq"
 
+    _load_ncui_dependencies_manifest "$src_dir"
     if ! chroot "$work_dir" python3 -c "import gi; gi.require_version('Gtk','3.0'); gi.require_version('GtkLayerShell','0.1'); import ctypes; ctypes.CDLL('libvterm.so.0')" >/dev/null 2>&1; then
         msg_step "Installing missing NC-UI GTK3/LayerShell/libvterm dependencies inside recovery rootfs..."
-        _arch_pacman_root_S "$work_dir" python python-gobject gtk3 gtk-layer-shell cairo pango gdk-pixbuf2 libvterm rsync || true
+        _arch_pacman_root_S "$work_dir" python python-gobject python-cairo gtk3 gtk-layer-shell cairo pango gdk-pixbuf2 libvterm tmux rsync || true
     fi
     _install_ncui_into_rootfs "$work_dir" "auto" "$src_dir"
+    local -a sync_candidates=(
+        libvterm tmux python-cairo cliphist wl-clipboard grim slurp playerctl jq libpulse
+        awww swaync libnotify pacman-contrib shared-mime-info cpupower alsa-utils
+        ttf-dejavu otf-font-awesome otf-ipafont zsh-autosuggestions zsh-syntax-highlighting
+    )
+    (( ${#NC_RECOVERY_SYNC_PKGS[@]} > 0 )) && sync_candidates=("${NC_RECOVERY_SYNC_PKGS[@]}")
     local -a sync_extra=()
-    mapfile -t sync_extra < <(_filter_repo_pkgs swaync cpupower alsa-utils ttf-dejavu otf-font-awesome otf-ipafont zsh-autosuggestions zsh-syntax-highlighting)
+    mapfile -t sync_extra < <(_filter_repo_pkgs "${sync_candidates[@]}")
     if (( ${#sync_extra[@]} > 0 )); then
         msg_step "Syncing optional/runtime dependencies inside recovery rootfs (${#sync_extra[@]} pkgs)..."
         _arch_pacman_root_S "$work_dir" "${sync_extra[@]}" || true
@@ -2683,6 +2744,23 @@ do_sync_ncui_squashfs() {
     _safe_rm_chroot_dir "$work_dir"
     msg_ok "Synced NC-UI into ${cur_sq} and rebuilt signed UKI."
     return 0
+}
+
+_load_ncui_dependencies_manifest() {
+    local src_dir="${1:-}"
+    local cand
+    for cand in \
+        "${NCUI_PKG_DIR:-}/dependencies.sh" \
+        "${src_dir}/dependencies.sh" \
+        "/usr/share/ncui/dependencies.sh"
+    do
+        if [[ -n "$cand" && -r "$cand" ]]; then
+            # shellcheck source=/dev/null
+            source "$cand"
+            return 0
+        fi
+    done
+    return 1
 }
 
 _filter_repo_pkgs() {
@@ -2834,7 +2912,7 @@ do_build_recovery_squashfs() {
     local profile_sel="1" ncui_profile="full" want_desktop=1
     ui_section "01" "Recovery Profile"
     ui_opt "1" "Full Wayland Desktop (all NC-UI packages + optional deps + desktop)" "Est. SquashFS: ~1.7-2.2 GiB | ESP needed: ~2.6 GiB | work dir: ~6 GiB"
-    ui_opt "2" "Minimal Wayland Desktop (niri + waybar + ghostty + core NC-UI)" "Est. SquashFS: ~1.1-1.5 GiB | ESP needed: ~1.9 GiB | work dir: ~4 GiB"
+    ui_opt "2" "Minimal Wayland Desktop (niri + nc-bar + ghostty + core NC-UI)" "Est. SquashFS: ~1.1-1.5 GiB | ESP needed: ~1.9 GiB | work dir: ~4 GiB"
     ui_opt "3" "Minimal Rescue Console (TTY only + core NC-UI CLI & resilience tools)" "Est. SquashFS: ~0.6-0.9 GiB | ESP needed: ~1.2 GiB | work dir: ~3 GiB"
     printf '\n'
     read -r -e -p "$(_rl_prompt "Select profile [1-3] (Enter=1, Ctrl+C to cancel):")" profile_sel </dev/tty || profile_sel="1"
@@ -2962,7 +3040,7 @@ do_build_recovery_squashfs() {
     host_user="$(_resolve_host_desktop_user 2>/dev/null || true)"
     if [[ -n "$host_user" ]]; then
         ui_section "05" "Host Settings Import"
-        ui_confirm "Import NC-UI, Waybar & Niri settings from '${host_user}'?" "y" && import_ui=1 || import_ui=0
+        ui_confirm "Import NC-UI, NC-Bar & Niri settings from '${host_user}'?" "y" && import_ui=1 || import_ui=0
         if [[ -d /etc/NetworkManager/system-connections ]]; then
             ui_confirm "Also import NetworkManager profiles? (ESP is UNENCRYPTED)" "n" && import_nm=1 || import_nm=0
         fi
@@ -3057,39 +3135,60 @@ do_build_recovery_squashfs() {
         fi
     fi
 
-    local pkgs=(
-        base "$kern_pkg" "${DETECTED_UCODE_PKGS[@]}" "${DETECTED_FW_PKGS[@]}" mkinitcpio
-        cryptsetup lvm2 btrfs-progs dosfstools e2fsprogs gptfdisk parted efibootmgr sbctl
+    _load_ncui_dependencies_manifest "$src_dir"
+    local -a core_extra=(
+        mkinitcpio cryptsetup lvm2 btrfs-progs dosfstools e2fsprogs gptfdisk parted efibootmgr sbctl
         arch-install-scripts squashfs-tools pv zstd rsync cifs-utils nfs-utils openssh
         smartmontools nvme-cli networkmanager sudo polkit zsh btop neovim
-        python python-gobject gtk3 gtk-layer-shell cairo pango gdk-pixbuf2 libvterm
+        python python-gobject python-cairo gtk3 gtk-layer-shell cairo pango gdk-pixbuf2 libvterm tmux
+        pciutils iproute2 iputils curl
     )
+    if (( ${#NC_RECOVERY_CORE_PKGS[@]} > 0 )); then
+        core_extra=()
+        local _cp
+        for _cp in "${NC_RECOVERY_CORE_PKGS[@]}"; do
+            [[ "$_cp" == "base" || "$_cp" == "mkinitcpio" ]] && continue
+            core_extra+=("$_cp")
+        done
+    fi
+    local pkgs=(
+        base "$kern_pkg" "${DETECTED_UCODE_PKGS[@]}" "${DETECTED_FW_PKGS[@]}" mkinitcpio
+        "${core_extra[@]}"
+    )
+
+    local -a opt_cands=(
+        zsh-autosuggestions zsh-syntax-highlighting limine
+        hdparm ddrescue testdisk iwd bind wget ethtool tcpdump
+        lsof usbutils strace vim less jq git nvtop
+        nftables pipewire wireplumber pipewire-pulse pipewire-audio libpulse
+        wl-clipboard cliphist grim slurp playerctl cpupower alsa-utils sshfs expac
+    )
+    (( ${#NC_RECOVERY_OPT_PKGS[@]} > 0 )) && opt_cands=("${NC_RECOVERY_OPT_PKGS[@]}")
     local -a opt_pkgs=()
-    mapfile -t opt_pkgs < <(_filter_repo_pkgs \
-        zsh-autosuggestions zsh-syntax-highlighting \
-        hdparm ddrescue testdisk iwd iproute2 iputils bind curl wget ethtool tcpdump \
-        lsof pciutils usbutils strace tmux vim less jq git nvtop \
-        nftables pipewire wireplumber pipewire-pulse wl-clipboard grim slurp cpupower alsa-utils \
-    )
+    mapfile -t opt_pkgs < <(_filter_repo_pkgs "${opt_cands[@]}")
     (( ${#opt_pkgs[@]} > 0 )) && pkgs+=("${opt_pkgs[@]}")
 
     if [[ "$ncui_profile" == "full" ]]; then
-        local -a full_opt_pkgs=()
-        mapfile -t full_opt_pkgs < <(_filter_repo_pkgs \
-            ffmpeg python-pillow libnotify satty playerctl wireguard-tools lm_sensors \
-            bluez-utils cups cups-filters nut evtest brightnessctl usbguard \
-            pacman-contrib flatpak awww yt-dlp yazi \
+        local -a full_cands=(
+            ffmpeg python-pillow libnotify swaync satty wireguard-tools lm_sensors
+            bluez-utils cups cups-filters avahi nut evtest brightnessctl usbguard
+            pacman-contrib flatpak awww yt-dlp yazi hyprlock swayidle wev
         )
+        (( ${#NC_RECOVERY_FULL_EXTRA_PKGS[@]} > 0 )) && full_cands=("${NC_RECOVERY_FULL_EXTRA_PKGS[@]}")
+        local -a full_opt_pkgs=()
+        mapfile -t full_opt_pkgs < <(_filter_repo_pkgs "${full_cands[@]}")
         (( ${#full_opt_pkgs[@]} > 0 )) && pkgs+=("${full_opt_pkgs[@]}")
     fi
 
     if (( want_desktop == 1 )); then
-        local -a desk_pkgs=()
-        mapfile -t desk_pkgs < <(_filter_repo_pkgs \
-            niri waybar ghostty fuzzel polkit-gnome ttf-jetbrains-mono-nerd noto-fonts xdg-utils \
-            swaync gsfonts ttf-dejavu otf-font-awesome ttf-nerd-fonts-symbols otf-ipafont \
-            "${DETECTED_GPU_PKGS[@]}" \
+        local -a desk_cands=(
+            niri ghostty fuzzel polkit-gnome ttf-jetbrains-mono-nerd noto-fonts
+            xdg-utils shared-mime-info swaync gsfonts ttf-dejavu otf-font-awesome
+            ttf-nerd-fonts-symbols otf-ipafont
         )
+        (( ${#NC_RECOVERY_DESKTOP_PKGS[@]} > 0 )) && desk_cands=("${NC_RECOVERY_DESKTOP_PKGS[@]}")
+        local -a desk_pkgs=()
+        mapfile -t desk_pkgs < <(_filter_repo_pkgs "${desk_cands[@]}" "${DETECTED_GPU_PKGS[@]}")
         (( ${#desk_pkgs[@]} > 0 )) && pkgs+=("${desk_pkgs[@]}")
         [[ -n "$browser_pkg" ]] && pkgs+=("$browser_pkg")
     fi
@@ -3121,6 +3220,7 @@ do_build_recovery_squashfs() {
     _configure_recovery_accounts "$build_dir" "$pw1" "$want_desktop" "$rec_user" "$rec_kb"
     unset pw1
     _write_recovery_issue "$build_dir" "$rec_user" "$want_desktop"
+    _configure_recovery_console_quiet "$build_dir"
     (( want_desktop == 1 )) && _write_recovery_hid_rebind "$build_dir"
     if [[ -n "$aur_helper" ]] && (( aur_in_repo == 0 )); then
         _install_aur_helper_into_rootfs "$build_dir" "$aur_helper" "$rec_user"

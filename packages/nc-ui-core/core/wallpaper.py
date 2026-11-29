@@ -849,6 +849,9 @@ def apply_ncmatrix(
     overlap_m = "parallax" if ov_raw in ("parallax", "overwrite", "cover", "1") else ("additive" if ov_raw in ("additive", "screen", "boost", "2") else "hybrid")
     parallax_m = _norm_cm_float(spec.get("depth_parallax", "0.40"), 0.0, 1.0, 0.40, 0.05)
     glow_v = _norm_cm_float(spec.get("glow", "0.80"), 0.0, 1.0, 0.80, 0.05)
+    burn_s = _norm_cm_float(spec.get("burn_strength", "0.00"), 0.0, 1.0, 0.0, 0.05)
+    burn_spd = _norm_cm_float(spec.get("burn_speed", "0.5"), -1.0, 1.0, 0.5, 0.1)
+    burn_rnd = _norm_cm_float(spec.get("burn_random", "0.45"), 0.0, 1.0, 0.45, 0.05)
     dec_raw = str(spec.get("decay_mode") or "exponential").strip().lower()
     decay_m = "linear" if dec_raw in ("linear", "classic", "1") else "exponential"
     shm_raw = str(spec.get("shimmer") or "insane").strip().lower()
@@ -867,7 +870,8 @@ def apply_ncmatrix(
                 f"charset={cs}\ncolor={resolved_col}\nspeed={spd}\nspawn_rate={sp_rate}\n"
                 f"head_color={head_col}\nspeed_variance={spd_var}\n"
                 f"overlap_mode={overlap_m}\ndepth_parallax={parallax_m}\n"
-                f"glow={glow_v}\ndecay_mode={decay_m}\nshimmer={shimmer_m}\n"
+                f"glow={glow_v}\nburn_strength={burn_s}\nburn_speed={burn_spd}\nburn_random={burn_rnd}\n"
+                f"decay_mode={decay_m}\nshimmer={shimmer_m}\n"
                 f"mirror={mirror_m}\ntail_length={tail_m}\ncol_density={density_m}\n"
                 f"font_size={sz}\n"
                 f"transition={cm_trans if cm_trans in ('drain', 'instant') else 'flow'}\nbold=2\nasync=1\nfade=1\n"
@@ -908,6 +912,7 @@ def apply_ncmatrix(
             "--spawn-rate", sp_rate, "--head-color", head_col,
             "--speed-variance", spd_var, "--overlap", overlap_m,
             "--parallax", parallax_m, "--glow", glow_v,
+            "--burn", burn_s, "--burn-speed", burn_spd, "--burn-random", burn_rnd,
             "--decay", decay_m, "--shimmer", shimmer_m,
             "--mirror", mirror_m, "--tail-length", tail_m,
             "--dense", density_m, "--font-size", sz,
@@ -942,6 +947,9 @@ def apply_ncmatrix(
         "overlap_mode": overlap_m,
         "depth_parallax": parallax_m,
         "glow": glow_v,
+        "burn_strength": burn_s,
+        "burn_speed": burn_spd,
+        "burn_random": burn_rnd,
         "decay_mode": decay_m,
         "shimmer": shimmer_m,
         "mirror": mirror_m,
@@ -1008,20 +1016,23 @@ def default_ncmatrix_state() -> dict:
         "mode": "ncmatrix",
         "charset": "katakana" if has_katakana_font() else "ascii",
         "color": "theme",
-        "speed": "3",
+        "speed": "2",
         "size": "6",
-        "spawn_rate": "0.7",
+        "spawn_rate": "0.5",
         "head_color": "blend",
-        "speed_variance": "6.0",
+        "speed_variance": "7.0",
         "overlap_mode": "hybrid",
-        "depth_parallax": "0.40",
-        "glow": "0.80",
+        "depth_parallax": "0.35",
+        "glow": "1.00",
+        "burn_strength": "0.30",
+        "burn_speed": "0.5",
+        "burn_random": "0.75",
         "decay_mode": "exponential",
-        "shimmer": "insane",
+        "shimmer": "high",
         "mirror": "random",
-        "tail_length": "normal",
+        "tail_length": "long",
         "col_density": "dense",
-        "cm_trans": "flow",
+        "cm_trans": "instant",
     }
 
 

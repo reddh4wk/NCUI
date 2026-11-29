@@ -201,4 +201,9 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
     g_box.add_row(" ")
     cards.append(g_box)
 
+    try:
+        from panels.cc_personalization_zsh import build_cards as _build_zsh_cards
+        cards.extend(_build_zsh_cards(cc_panel, canvas))
+    except ImportError:
+        pass
     return cards

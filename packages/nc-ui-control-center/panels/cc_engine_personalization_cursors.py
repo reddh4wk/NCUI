@@ -72,16 +72,12 @@ from core.config import (
     _theme_path,
     _unique_existing_paths,
     _update_toml_key_in_section,
-    apply_waybar_palette,
-    apply_waybar_transparency,
     derive_axis_companions,
     get_cache_dir,
     get_config_dir,
     get_layout_margins,
     get_surface_bg_hex,
     get_ui_transparency_pct,
-    get_waybar_sync_color,
-    get_waybar_sync_opacity,
     get_window_opacity,
     is_ncmatrix_available,
     resolve_ncmatrix_bin,
@@ -97,18 +93,10 @@ from core.config import (
     set_toast_opacity_pct,
     set_toast_style,
     set_ui_transparency_pct,
-    set_waybar_sync_color,
-    set_waybar_sync_opacity,
-    sync_waybar_colors_from_theme,
 )
 from core.i18n import get_active_language, t
 from core.state import STATE
 from panels.cc_engine_display import get_niri_outputs_data
-try:
-    from panels.cc_engine_waybar import handle_cc_waybar_link, handle_cc_waybar_prompt
-except ImportError:
-    handle_cc_waybar_link = lambda *_a, **_k: False
-    handle_cc_waybar_prompt = lambda *_a, **_k: False
 from ui.canvas import Canvas
 from ui.kit import (
     PALETTE,

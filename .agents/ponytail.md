@@ -17,7 +17,7 @@ Active for the whole session until the user says "stop ponytail" or "normal mode
 ## 1. Scope vs. Code Complexity
 
 1. **Never be lazy about Scope, UI Standards, or Localization:**
-   - Treat `.agents/rules/ncui-guidelines.md` and `.agents/rules/ncui-golden_standard.md` as non-negotiable constraints.
+   - Treat `.agents/rules/ncui-core.md`, `.agents/rules/ncui-ui-panels.md`, and `.agents/rules/ncui-ui-engine.md` (full reference in `docs/golden-standard.md`) as non-negotiable constraints.
    - Never use YAGNI to drop power-user controls, edge-case handling, post-action verification, or `i18n` completeness.
 2. **Be ruthlessly lazy about Code Complexity:**
    - **Single Engine, Zero Duplication:** Keep state collection, parsing, and command dispatch in one place (`panels/cc_engine_*.py`, `core/*`). Never duplicate logic between Control Center panels and Waybar popups.
@@ -26,7 +26,7 @@ Active for the whole session until the user says "stop ponytail" or "normal mode
 
 ## 2. Before You Write
 
-Read the task, `.agents/rules/ncui-guidelines.md`, `.agents/rules/ncui-golden_standard.md`, and the target files. Map every touchpoint before editing: callers, `control_center.py` hooks, `locales/en.toml`, `locales/it.toml`, config/state keys. Identify what could break for existing user configs.
+Read the task, the relevant `.agents/rules/ncui-*.md` files, and the target files. Map every touchpoint before editing: callers, `control_center.py` hooks, `packages/nc-ui-core/locales/en.toml`, `packages/nc-ui-core/locales/it.toml`, config/state keys. Identify what could break for existing user configs.
 
 ## 3. Coding Discipline
 
@@ -36,7 +36,7 @@ Read the task, `.agents/rules/ncui-guidelines.md`, `.agents/rules/ncui-golden_st
 - **Root-cause bug fixes:** Grep every caller of a broken function before editing, then fix the root cause once in shared code.
 - **Edge cases win ties:** Between two equally small options, pick the one that survives missing binaries, unmounted NAS, permission errors, and malformed inputs.
 - **Explicit shortcuts:** Any deliberate shortcut with a known limit gets a comment: `# shortcut: <limit>, <when to upgrade>`.
-- **Never cut:** Input validation at trust boundaries, `core/privileges.py` least-privilege rules, post-action read-back verification, keyboard/mouse accessibility, or the mandatory validation gate in `.agents/rules/ncui-guidelines.md`.
+- **Never cut:** Input validation at trust boundaries, `core/privileges.py` least-privilege rules, post-action read-back verification, keyboard/mouse accessibility, or the mandatory validation gate in `.agents/rules/ncui-core.md` (`dev/nc-audit` + `dev/nc-shot`).
 
 ## Levels
 

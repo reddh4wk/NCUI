@@ -6,7 +6,7 @@ from panels.cc_engine_ups import (
     _append_ups_status_section,
     _build_ups_connection_rows,
     _build_ups_electrical_box,
-    _build_ups_waybar_box,
+    _build_ups_bar_box,
     _collect_ups_data,
     _feedback_cards,
     _ups_status_badge,
@@ -35,7 +35,7 @@ def _build_ups_standard(cc_panel, canvas: Canvas) -> list:
     if elec_box:
         cards.append(elec_box)
 
-    cards.append(_build_ups_waybar_box(cc_panel, u))
+    cards.append(_build_ups_bar_box(cc_panel, u))
     return cards
 
 

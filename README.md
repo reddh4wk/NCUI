@@ -29,7 +29,7 @@
 
 ---
 
-**NC-UI** is a high-density, keyboard-first **Desktop Control Center** and **Waybar Layer-Shell Popup Suite** crafted in Python, C11, Cairo, and Pango.  
+**NC-UI** is a high-density, keyboard-first **Desktop Control Center**, **Native Status Bar (`nc-bar`)**, and **Layer-Shell Popup Suite** crafted in Python, C11, Cairo, and Pango.  
 It bridges the gap between raw Linux CLI control and tactile visual feedback — giving power users deterministic telemetry, sub-pixel monospace geometry, hardware-accelerated wallpaper shaders, and zero third-party Python or GNOME dependencies.
 
 ---
@@ -38,7 +38,7 @@ It bridges the gap between raw Linux CLI control and tactile visual feedback —
 
 > *"Most interfaces shout with color everywhere until nothing stands out. NC-UI whispers in graphite — so when Cyan, Emerald, or Crimson lights up, your eye lands on the truth in 50 milliseconds."*
 
-NC-UI is governed by an internal visual constitution ([`.agents/rules/ncui-golden_standard.md`](.agents/rules/ncui-golden_standard.md)) built on **Four Orthogonal Visual Channels**, ensuring every pixel answers a single question without visual noise:
+NC-UI is governed by an internal visual constitution ([`docs/golden-standard.md`](docs/golden-standard.md)) built on **Four Orthogonal Visual Channels**, ensuring every pixel answers a single question without visual noise:
 
 | Visual Channel | Cognitive Question | Technical Mechanism |
 | :--- | :--- | :--- |
@@ -61,18 +61,18 @@ NC-UI is governed by an internal visual constitution ([`.agents/rules/ncui-golde
 
 ---
 
-## 🧩 Control Center & Waybar Popups
+## 🧩 Control Center & Bar Micro-Popups
 
-### 🖥️ Control Center — **16 Domains × 51 Subtabs**
+### 🖥️ Control Center — **16 Domains**
 
 Launched as an independent floating layer-shell window (`nc-ctl settings`), cleanly split into declarative view builders (`panels/cc_*_*.py`) and deterministic system engines (`panels/cc_engine_*.py`):
 
 | Icon | Section | Subtabs & Capabilities |
 | :---: | :--- | :--- |
 | ℹ️ | **System Information** | `overview` — OS/kernel telemetry, hardware inventory, session & runtime summary |
-| 🖥️ | **Display** | `monitors`, `scaling` — Multi-monitor topology, modes, refresh rates, transforms & fractional scaling |
-| 🎨 | **Personalizations** | `theme`, `wallpaper` — Live theme sandbox, dual-layer transparency, 7-axis palette editor, Waybar sync, multi-monitor wallpaper scenes, slideshows, videos & `nc-matrix` shader controls |
-| ⊞ | **Waybar Plug-Ins** | `layout`, `options` — Live module placement across `left`/`center`/`right` bar zones, spacing & per-module behavior |
+| 🖥️ | **Display** | `monitors` — Multi-monitor topology, modes, refresh rates, transforms & fractional scaling |
+| 🎨 | **Personalizations** | `theme`, `wallpaper`, `zsh`, `ecosystem` — Live theme sandbox, dual-layer transparency, 7-axis palette editor, status bar sync, multi-monitor wallpaper scenes, slideshows, videos & `nc-matrix` shader controls |
+| ⊞ | **Status Bar** | `layout`, `options` — Live module placement across `left`/`center`/`right` zones of native `nc-bar`, plugin linking, optional legacy Waybar compatibility, spacing & per-module behavior |
 | 📦 | **Applications** | `floating`, `mime`, `autostart` — Compositor floating window rules, default apps/package-manager/MIME handlers & autostart entries |
 | ⌨️ | **Input Devices** | `mouse`, `keyboard`, `macros`, `shortcuts`, `controllers` — Pointer accel/scroll, XKB layouts, `/dev/uinput` hardware macro editor, compositor keybinding explorer & controllers |
 | 🖨️ | **Printers** | `devices`, `queue`, `discovery`, `server` — Automated TCP/IP & USB printer discovery, Smart Auto driver synthesis, AUR/distro package scoring (`paru`/`yay`/`pacman`/`apt`/`dnf`/`zypper`), CUPS pools & log controls |
@@ -86,11 +86,11 @@ Launched as an independent floating layer-shell window (`nc-ctl settings`), clea
 | 🔧 | **Telemetry & Power Tools** | `power_tools`, `resources`, `storage`, `backup`, `boot` — Embedded TUI launchers, live resource telemetry, disks/mounts, backup workflows & bootloader/kernel inspector |
 | ⚙️ | **UI Settings** | `interface`, `notifications`, `app_rules` — Side placement, dimensions, language switcher, notification DND/history & compositor rules |
 
-### ⚡ Tactile Waybar Popups — **13 Anchorable Micro-HUDs**
+### ⚡ Tactile Bar Micro-Popups — **13 Anchorable HUDs**
 
-Click any Waybar module powered by `bin/nc-bar-agent` to toggle a focused layer-shell popup (`panels/wp_*.py`):
+Click any `nc-bar` module to toggle a focused layer-shell popup (`panels/plugin_*.py`):
 
-> 🔊 `wp_audio` · 📅 `wp_calendar` · 📸 `wp_capture` · 📋 `wp_clipboard` · 🖥️ `wp_display` · ⌨️ `wp_kb_layout` · 🎵 `wp_media` · 📡 `wp_network` · 🔔 `wp_notifications` · 🖨️ `wp_printers` · ⏻ `wp_session` · 📊 `wp_system` (CPU/RAM) · 🔋 `wp_ups`
+> 🔊 `plugin_audio` · 📅 `plugin_calendar` · 📸 `plugin_capture` · 📋 `plugin_clipboard` · 🖥️ `plugin_display` · ⌨️ `plugin_kb_layout` · 🎵 `plugin_media` · 📡 `plugin_network` · 🔔 `plugin_notifications` · 🖨️ `plugin_printers` · ⏻ `plugin_session` · 📊 `plugin_system` (CPU/RAM) · 🔋 `plugin_ups`
 
 ---
 
@@ -102,7 +102,7 @@ NC-UI never guesses what you wanted to scroll or edit:
 - **2D Spatial Keyboard Navigation:** Navigate smoothly between visible controls with `Arrows` or `Tab`, activate with `Enter`/`Space`, and confirm inline fields deterministically with `Enter` (`Esc` cancels).
 - **Tab Completion Everywhere (`core/completion.py`):** Press `Tab` / `Shift+Tab` inside path, interface, timezone, XKB layout, or application inputs for instant candidate cycling.
 - **Global Floating Search (`Ctrl+F`):** Jump to any setting across all 51 subtabs in any active locale (`EN` / `IT`) without touching the mouse.
-- **Bar Surfing (`Shift + ←/→`):** Cycle subtabs inside Control Center or surf directly across neighboring Waybar popups.
+- **Bar Surfing (`Shift + ←/→`):** Cycle subtabs inside Control Center or surf directly across neighboring status bar micro-popups.
 
 ---
 
@@ -117,16 +117,14 @@ Built by the split [`PKGBUILD`](PKGBUILD) as the `nc-matrix` package (sources in
 ## 🚀 Quick Start
 
 ### Compatibility & Roadmap
-NC-UI is currently built and tested for **Arch Linux** (`makepkg` split packages) running on **Wayland** with **`niri`** and **`waybar`**, integrating natively with **PipeWire/WirePlumber**, **NetworkManager**, **`nftables`**, **CUPS**, **NUT (`upsc`)**, **Limine**, and **Ghostty** (optional domain backends stay modular).
-
-> In future releases I plan to broaden NC-UI's compatibility across more Linux distributions, Wayland compositors, status bars, and system backends.
+NC-UI is currently built and tested for **Arch Linux** (`makepkg` split packages) running on **Wayland** with **`niri`** and native **`nc-bar`** (multi-compositor IPC for Niri, Hyprland, Sway, i3, River, plus optional legacy Waybar compatibility), integrating natively with **PipeWire/WirePlumber**, **NetworkManager**, **`nftables`**, **CUPS**, **NUT (`upsc`)**, **Limine**, and **Ghostty**.
 
 ### Dependencies
 NC-UI requires **zero external PyPI packages** — only standard OS system libraries:
 - Python 3.11+ with `PyGObject` (`gi`)
 - `gtk3`, `gtk-layer-shell`, `cairo`, `pango`
-- Wayland compositor (`niri`) + `waybar`
-- Optional domain backends: `pipewire` / `wireplumber`, `nftables`, `cups`, `networkmanager`, `nut`, `pacman` / `paru` / `apt` / `dnf` / `zypper`
+- Wayland compositor (`niri`, `hyprland`, `sway`, `river`, or `i3`)
+- Optional domain backends: `pipewire` / `wireplumber`, `nftables`, `cups`, `networkmanager`, `nut`, `waybar` (optional legacy bar)
 
 ### Clone, Install & First-Run Setup (`nc-ctl`)
 ```bash
@@ -139,13 +137,13 @@ makepkg -sic
 ./install.sh
 ```
 
-Once installed, **`nc-ctl`** (`/usr/bin/nc-ctl`) acts as the unified CLI entrypoint for provisioning, launching Control Center / Waybar popups, triggering quick actions, and restoring desktop wallpapers:
+Once installed, **`nc-ctl`** (`/usr/bin/nc-ctl`) acts as the unified CLI entrypoint for provisioning, launching Control Center / bar micro-popups, triggering quick actions, and restoring desktop wallpapers:
 
 ```bash
 # First-run user provisioning (run as your normal user, never root):
 #   • Seeds default ~/.config/ncui/{config,theme}.toml
 #   • Generates ~/.config/niri/ncui.kdl and links it in config.kdl (validated via niri)
-#   • Installs synchronized Waybar config.jsonc & style.css
+#   • Installs native NC-Bar ~/.config/ncui/bar/{config.jsonc,style.css}
 #   • Automatically backs up any overwritten user files (reversible anytime)
 nc-ctl setup
 
@@ -159,7 +157,7 @@ nc-ctl settings
 nc-ctl settings personalization theme
 nc-ctl settings printers discovery
 
-# Toggle Waybar popups or trigger quick bar actions
+# Toggle bar popups or trigger quick bar actions
 nc-ctl popup network
 nc-ctl popup capture
 nc-ctl action audio vol-up
@@ -183,14 +181,14 @@ ncui/
 ├── bin/                   # nc-ctl, nc-bar-agent, nc-shot, macro & wallpaper daemons
 ├── config/
 │   ├── ncui/              # Runtime config.toml, theme.toml, rule schemas
-│   └── waybar/            # Waybar config.jsonc & synchronized style.css
+│   └── bar/               # NC-Bar config.jsonc & synchronized style.css
 ├── core/                  # Completion, i18n, privilege registry, probing & state
 ├── locales/               # Hot-reload EN & IT translation catalogs (TOML)
 ├── panels/
 │   ├── control_center.py  # Modular Control Center coordinator (16 sections)
 │   ├── cc_engine_*.py     # System inspection & async action engines
 │   ├── cc_*_*.py          # Declarative Control Center subtab views (51 tabs)
-│   └── wp_*.py            # Waybar layer-shell micro-popups (13 modules)
+│   └── plugin_*.py        # Bar layer-shell micro-popups & plugins (14 modules)
 ├── ui/                    # Sub-pixel Canvas, Box/Widget primitives & ShellWindow
 └── utils/
     ├── nc-matrix/         # Standalone C11 + OpenGL/EGL Wayland & TTY digital rain package
@@ -220,7 +218,7 @@ ncui/
       <img src="assets/screenshots/cc_personalization_wallpaper.png" alt="NC-UI Multi-Monitor Wallpaper Map and Native nc-matrix Engine" />
     </td>
     <td width="50%" align="center">
-      <b>🎛️ Waybar Layout Configurator</b><br/>
+      <b>🎛️ Status Bar Layout Configurator</b><br/>
       <img src="assets/screenshots/cc_waybar_layout.png" alt="NC-UI Waybar Layout Configurator" />
     </td>
   </tr>
@@ -288,16 +286,16 @@ ncui/
   <tr>
     <td width="50%" align="center">
       <b>📸 Quick Capture Mode</b><br/>
-      <img src="assets/screenshots/wp_capture_studio.png" width="380" alt="NC-UI Quick Capture Mode Waybar Popup" />
+      <img src="assets/screenshots/plugin_capture_studio.png" width="380" alt="NC-UI Quick Capture Mode Bar Popup" />
     </td>
     <td width="50%" align="center">
       <b>🔔 Notification Center</b><br/>
-      <img src="assets/screenshots/wp_notifications.png" width="380" alt="NC-UI Notification Center Waybar Popup" />
+      <img src="assets/screenshots/plugin_notifications.png" width="380" alt="NC-UI Notification Center Bar Popup" />
     </td>
   </tr>
 </table>
 
-<sub>▲ **Waybar Layer-Shell Popups (`wp_capture` &amp; `wp_notifications`):** anchored directly beneath the bar with instant capture targets, live alert management, and keyboard/wheel focus.</sub>
+<sub>▲ **Bar Layer-Shell Popups (`plugin_capture` &amp; `plugin_notifications`):** anchored directly beneath the bar with instant capture targets, live alert management, and keyboard/wheel focus.</sub>
 
 </div>
 

@@ -365,7 +365,7 @@ title = "Confirm Delete Printer Class"
 short = "Deletes the CUPS Printer Class via `lpadmin -x` without removing its individual member printers."
 
 # ==============================================================================
-# PRINT QUEUE & JOBS (`cc_printers_queue.py`, `wp_printers.py`)
+# PRINT QUEUE & JOBS (`cc_printers_queue.py`, `plugin_printers.py`)
 # ==============================================================================
 ["cc_prn:q_mode:not-completed"]
 title = "View Active Spooler Jobs"

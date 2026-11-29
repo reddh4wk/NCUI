@@ -73,16 +73,12 @@ from core.config import (
     _theme_path,
     _unique_existing_paths,
     _update_toml_key_in_section,
-    apply_waybar_palette,
-    apply_waybar_transparency,
     derive_axis_companions,
     get_cache_dir,
     get_config_dir,
     get_layout_margins,
     get_surface_bg_hex,
     get_ui_transparency_pct,
-    get_waybar_sync_color,
-    get_waybar_sync_opacity,
     get_window_opacity,
     is_ncmatrix_available,
     resolve_ncmatrix_bin,
@@ -98,18 +94,10 @@ from core.config import (
     set_toast_opacity_pct,
     set_toast_style,
     set_ui_transparency_pct,
-    set_waybar_sync_color,
-    set_waybar_sync_opacity,
-    sync_waybar_colors_from_theme,
 )
 from core.i18n import get_active_language, t
 from core.state import STATE
 from panels.cc_engine_display import get_niri_outputs_data
-try:
-    from panels.cc_engine_waybar import handle_cc_waybar_link, handle_cc_waybar_prompt
-except ImportError:
-    handle_cc_waybar_link = lambda *_a, **_k: False
-    handle_cc_waybar_prompt = lambda *_a, **_k: False
 from ui.canvas import Canvas
 from ui.kit import (
     PALETTE,
@@ -829,6 +817,10 @@ def _get_editor_draft_spec() -> dict:
             "hex": hex_col,
             "bgcolor": hex_col.lstrip("#").lower(),
         }
+    mod_depth = bool(STATE.get("desktop", "cm_mod_depth", True))
+    mod_burn = bool(STATE.get("desktop", "cm_mod_burn", False))
+    mod_optics = bool(STATE.get("desktop", "cm_mod_optics", True))
+    mod_glyphs = bool(STATE.get("desktop", "cm_mod_glyphs", True))
     return {
         "mode": "ncmatrix",
         "charset": str(STATE.get("desktop", "cm_charset", "katakana") or "katakana"),
@@ -836,17 +828,20 @@ def _get_editor_draft_spec() -> dict:
         "speed": str(STATE.get("desktop", "cm_speed", "3") or "3"),
         "size": str(STATE.get("desktop", "cm_size", "6") or "6"),
         "spawn_rate": _base()._fmt_cm_spawn(STATE.get("desktop", "cm_spawn_rate", "0.7")),
-        "head_color": _base()._norm_cm_head(STATE.get("desktop", "cm_head_color", "blend")),
-        "speed_variance": _base()._fmt_cm_var(STATE.get("desktop", "cm_speed_variance", "6.0")),
-        "overlap_mode": _base()._norm_cm_overlap(STATE.get("desktop", "cm_overlap", "hybrid")),
-        "depth_parallax": _base()._fmt_cm_parallax(STATE.get("desktop", "cm_parallax", "0.40")),
-        "glow": _base()._fmt_cm_glow(STATE.get("desktop", "cm_glow", "0.80")),
-        "decay_mode": _base()._norm_cm_decay(STATE.get("desktop", "cm_decay", "exponential")),
-        "shimmer": _base()._norm_cm_shimmer(STATE.get("desktop", "cm_shimmer", "insane")),
-        "mirror": _base()._norm_cm_mirror(STATE.get("desktop", "cm_mirror", "random")),
-        "tail_length": _base()._norm_cm_tail(STATE.get("desktop", "cm_tail_len", "normal")),
-        "col_density": _base()._norm_cm_density(STATE.get("desktop", "cm_col_density", "dense")),
-        "cm_trans": str(STATE.get("desktop", "cm_trans", "flow") or "flow"),
+        "speed_variance": _base()._fmt_cm_var(STATE.get("desktop", "cm_speed_variance", "6.0")) if mod_depth else "0.0",
+        "overlap_mode": _base()._norm_cm_overlap(STATE.get("desktop", "cm_overlap", "hybrid")) if mod_depth else "hybrid",
+        "depth_parallax": _base()._fmt_cm_parallax(STATE.get("desktop", "cm_parallax", "0.40")) if mod_depth else "0.00",
+        "burn_strength": _base()._fmt_cm_burn(STATE.get("desktop", "cm_burn_strength", "0.55")) if mod_burn else "0.00",
+        "burn_speed": _base()._fmt_cm_burn_speed(STATE.get("desktop", "cm_burn_speed", "0.5")) if mod_burn else "0.0",
+        "burn_random": _base()._fmt_cm_burn_random(STATE.get("desktop", "cm_burn_random", "0.45")) if mod_burn else "0.00",
+        "glow": _base()._fmt_cm_glow(STATE.get("desktop", "cm_glow", "0.80")) if mod_optics else "0.00",
+        "decay_mode": _base()._norm_cm_decay(STATE.get("desktop", "cm_decay", "exponential")) if mod_optics else "linear",
+        "head_color": _base()._norm_cm_head(STATE.get("desktop", "cm_head_color", "blend")) if mod_optics else "white",
+        "tail_length": _base()._norm_cm_tail(STATE.get("desktop", "cm_tail_len", "normal")) if mod_optics else "normal",
+        "shimmer": _base()._norm_cm_shimmer(STATE.get("desktop", "cm_shimmer", "insane")) if mod_glyphs else "off",
+        "mirror": _base()._norm_cm_mirror(STATE.get("desktop", "cm_mirror", "random")) if mod_glyphs else "off",
+        "col_density": _base()._norm_cm_density(STATE.get("desktop", "cm_col_density", "dense")) if mod_glyphs else "classic",
+        "cm_trans": str(STATE.get("desktop", "cm_trans", "flow") or "flow") if mod_glyphs else "flow",
     }
 
 
@@ -908,6 +903,9 @@ def _norm_spec_for_diff(src: dict) -> tuple:
             _base()._fmt_cm_var(src.get("speed_variance", "6.0")),
             _base()._norm_cm_overlap(src.get("overlap_mode", "hybrid")),
             _base()._fmt_cm_parallax(src.get("depth_parallax", "0.40")),
+            _base()._fmt_cm_burn(src.get("burn_strength", "0.00")),
+            _base()._fmt_cm_burn_speed(src.get("burn_speed", "0.5")),
+            _base()._fmt_cm_burn_random(src.get("burn_random", "0.45")),
             _base()._fmt_cm_glow(src.get("glow", "0.80")),
             _base()._norm_cm_decay(src.get("decay_mode", "exponential")),
             _base()._norm_cm_shimmer(src.get("shimmer", "insane")),
@@ -1079,6 +1077,9 @@ def get_desktop_preview_state(outputs_data: dict, cc_panel=None) -> dict:
             "speed_variance": _base()._fmt_cm_var(src.get("speed_variance", "6.0")),
             "overlap_mode": _base()._norm_cm_overlap(src.get("overlap_mode", "hybrid")),
             "depth_parallax": _base()._fmt_cm_parallax(src.get("depth_parallax", "0.40")),
+            "burn_strength": _base()._fmt_cm_burn(src.get("burn_strength", "0.00")),
+            "burn_speed": _base()._fmt_cm_burn_speed(src.get("burn_speed", "0.5")),
+            "burn_random": _base()._fmt_cm_burn_random(src.get("burn_random", "0.45")),
             "glow": _base()._fmt_cm_glow(src.get("glow", "0.80")),
             "decay_mode": _base()._norm_cm_decay(src.get("decay_mode", "exponential")),
             "shimmer": _base()._norm_cm_shimmer(src.get("shimmer", "insane")),
@@ -1148,17 +1149,50 @@ def sync_editor_from_live_monitors(outputs_data: dict = None) -> None:
         updates["cm_speed"] = str(st.get("speed") or "3")
         updates["cm_size"] = str(st.get("size") or "6")
         updates["cm_spawn_rate"] = _base()._fmt_cm_spawn(st.get("spawn_rate", "0.7"))
-        updates["cm_head_color"] = _base()._norm_cm_head(st.get("head_color", "blend"))
-        updates["cm_speed_variance"] = _base()._fmt_cm_var(st.get("speed_variance", "6.0"))
-        updates["cm_overlap"] = _base()._norm_cm_overlap(st.get("overlap_mode", "hybrid"))
-        updates["cm_parallax"] = _base()._fmt_cm_parallax(st.get("depth_parallax", "0.40"))
-        updates["cm_glow"] = _base()._fmt_cm_glow(st.get("glow", "0.80"))
-        updates["cm_decay"] = _base()._norm_cm_decay(st.get("decay_mode", "exponential"))
-        updates["cm_shimmer"] = _base()._norm_cm_shimmer(st.get("shimmer", "insane"))
-        updates["cm_mirror"] = _base()._norm_cm_mirror(st.get("mirror", "random"))
-        updates["cm_tail_len"] = _base()._norm_cm_tail(st.get("tail_length", "normal"))
-        updates["cm_col_density"] = _base()._norm_cm_density(st.get("col_density", "dense"))
-        updates["cm_trans"] = str(st.get("cm_trans") or "flow")
+
+        sv_v = _base()._fmt_cm_var(st.get("speed_variance", "6.0"))
+        dp_v = _base()._fmt_cm_parallax(st.get("depth_parallax", "0.40"))
+        ov_v = _base()._norm_cm_overlap(st.get("overlap_mode", "hybrid"))
+        depth_on = (float(sv_v) > 0.01 or float(dp_v) > 0.01 or ov_v != "hybrid")
+        updates["cm_mod_depth"] = depth_on
+        if depth_on:
+            updates["cm_speed_variance"] = sv_v
+            updates["cm_parallax"] = dp_v
+            updates["cm_overlap"] = ov_v
+
+        bs_v = _base()._fmt_cm_burn(st.get("burn_strength", "0.00"))
+        bsp_v = _base()._fmt_cm_burn_speed(st.get("burn_speed", "0.5"))
+        br_v = _base()._fmt_cm_burn_random(st.get("burn_random", "0.45"))
+        burn_on = float(bs_v) > 0.01
+        updates["cm_mod_burn"] = burn_on
+        if burn_on:
+            updates["cm_burn_strength"] = bs_v
+            updates["cm_burn_speed"] = bsp_v
+            updates["cm_burn_random"] = br_v
+
+        gl_v = _base()._fmt_cm_glow(st.get("glow", "0.80"))
+        dec_v = _base()._norm_cm_decay(st.get("decay_mode", "exponential"))
+        hd_v = _base()._norm_cm_head(st.get("head_color", "blend"))
+        tl_v = _base()._norm_cm_tail(st.get("tail_length", "normal"))
+        optics_on = (float(gl_v) > 0.01 or dec_v != "linear" or hd_v != "white" or tl_v != "normal")
+        updates["cm_mod_optics"] = optics_on
+        if optics_on:
+            updates["cm_glow"] = gl_v
+            updates["cm_decay"] = dec_v
+            updates["cm_head_color"] = hd_v
+            updates["cm_tail_len"] = tl_v
+
+        sh_v = _base()._norm_cm_shimmer(st.get("shimmer", "insane"))
+        mi_v = _base()._norm_cm_mirror(st.get("mirror", "random"))
+        dn_v = _base()._norm_cm_density(st.get("col_density", "dense"))
+        tr_v = str(st.get("cm_trans") or "flow")
+        glyphs_on = (sh_v != "off" or mi_v != "off" or dn_v != "classic" or tr_v != "flow")
+        updates["cm_mod_glyphs"] = glyphs_on
+        if glyphs_on:
+            updates["cm_shimmer"] = sh_v
+            updates["cm_mirror"] = mi_v
+            updates["cm_col_density"] = dn_v
+            updates["cm_trans"] = tr_v
 
     ns = STATE.get_namespace("desktop")
     for k, v in updates.items():

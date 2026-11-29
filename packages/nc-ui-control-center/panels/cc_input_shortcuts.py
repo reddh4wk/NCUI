@@ -828,7 +828,7 @@ def _build_shortcuts_standard(cc_panel, canvas: Canvas, st: dict) -> list:
             widths=[22, "flex"],
             rows=[
                 [Txt(t("cc_keyboard.arrows_tab"), role="focus"), Txt(t("cc_keyboard.2d_spatial_focus_across_buttons_sl"), role="val")],
-                [Txt(t("cc_keyboard.shift_left_right"), role="focus"), Txt(t("cc_keyboard.cycle_subtabs_waybar_bar_surfing"), role="val")],
+                [Txt(t("cc_keyboard.shift_left_right"), role="focus"), Txt(t("cc_keyboard.cycle_subtabs_bar_surfing"), role="val")],
                 [Txt(t("cc_keyboard.shift_up_down"), role="focus"), Txt(t("cc_keyboard.switch_control_center_section_expa"), role="val")],
                 [Txt(t("cc_keyboard.enter_space"), role="focus"), Txt(t("cc_keyboard.trigger_focused_control_or_prompt"), role="val")],
             ],

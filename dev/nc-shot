@@ -358,7 +358,7 @@ def main() -> int:
             surface.set_device_scale(float(dev_scale), float(dev_scale))
         cr = cairo.Context(surface)
 
-        bg_col = get_effective_window_bg(win.wb_look.get("bg"))
+        bg_col = get_effective_window_bg(win.bar_look.get("bg"))
         brd_col = THEME["colors"].get("window_border", "rgba(255, 255, 255, 0.12)")
         rad = get_effective_window_radius()
         _draw_rounded_frame(cr, final_w, final_h, rad, bg_col, brd_col)

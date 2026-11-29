@@ -11,7 +11,7 @@ import sys
 import time
 from core import probe
 from core.completion import catalog_xkb_layouts, rank_candidates
-from core.config import CONFIG, get_config_dir
+from core.config import CONFIG, get_config_dir, sync_niri_workspaces_config
 from core.i18n import get_active_language, set_language, t
 from core.paths import find_bin
 from core.privileges import (
@@ -140,6 +140,10 @@ def _build_default_niri_shortcuts() -> list[dict]:
         {"id": "win_center", "cat": "window", "combo": "Mod+C", "action": "center-column"},
         {"id": "win_float", "cat": "window", "combo": "Mod+V", "action": "toggle-window-floating"},
         {"id": "win_shot", "cat": "window", "combo": "Print", "action": "screenshot"},
+        *[
+            {"id": f"ws_{i}", "cat": "window", "combo": f"Mod+{i % 10}", "action": f"focus-workspace {i}"}
+            for i in range(1, 11)
+        ],
         # System & Layout defaults
         {"id": "sys_kbd_next", "cat": "system", "combo": "Mod+Space", "action": 'switch-layout "next"'},
         {"id": "sys_nc_cc", "cat": "system", "combo": "Mod+I", "action": f'spawn "{nc_ctl}" "popup" "settings"'},
@@ -302,6 +306,9 @@ def _write_niri_kdl(new_text: str, auto_reload: bool = False) -> tuple[bool, str
         with open(cfg, "r", encoding="utf-8") as f:
             if f.read() != new_text:
                 return False, t("cc_keyboard.niri_readback_err")
+        ncui_p = os.path.join(os.path.dirname(cfg), "ncui.kdl")
+        if os.path.isfile(ncui_p):
+            sync_niri_workspaces_config(niri_dir_override=os.path.dirname(cfg))
         if auto_reload and probe.has_bin("niri"):
             probe.run_cmd(["niri", "msg", "action", "load-config-file"], timeout=1.5)
         return True, t("cc_keyboard.niri_applied_reloaded") if auto_reload else t("cc_keyboard.niri_applied_saved")
@@ -381,6 +388,24 @@ def _action_label(action: str, is_it: bool = False) -> str:
     return norm
 
 
+def _extract_niri_binds(text: str) -> list[dict]:
+    out: list[dict] = []
+    pos = 0
+    while True:
+        span = _find_block_span(text, "binds", pos)
+        if not span:
+            break
+        blk = text[span[0]:span[1]]
+        for line in blk.splitlines():
+            m_b = re.match(r"^\s*([A-Za-z0-9_+]+)(?:\s+[^\{]*)?\{\s*([^;\}]+?);?\s*\}\s*$", line)
+            if m_b:
+                combo = m_b.group(1).strip()
+                action = _norm_action_str(m_b.group(2))
+                out.append({"combo": combo, "action": action, "cat": _action_cat(action)})
+        pos = span[1]
+    return out
+
+
 def _collect_keyboard_state() -> dict:
     content = _read_niri_kdl()
     state = {
@@ -416,15 +441,22 @@ def _collect_keyboard_state() -> dict:
                     if mk:
                         state[k] = mk.group(1).strip()
 
-    binds_span = _find_block_span(content, "binds")
-    if binds_span:
-        binds_blk = content[binds_span[0]:binds_span[1]]
-        for line in binds_blk.splitlines():
-            m_b = re.match(r"^\s*([A-Za-z0-9_+]+)(?:\s+[^\{]*)?\{\s*([^;\}]+?);?\s*\}\s*$", line)
-            if m_b:
-                combo = m_b.group(1).strip()
-                action = _norm_action_str(m_b.group(2))
-                state["binds"].append({"combo": combo, "action": action, "cat": _action_cat(action)})
+    binds = _extract_niri_binds(content)
+    seen_combos = {b["combo"] for b in binds}
+    seen_actions = {_norm_action_str(b["action"]) for b in binds}
+    if re.search(r'(?m)^\s*include\b[^#\n]*"ncui\.kdl"', content):
+        ncui_p = os.path.join(os.path.dirname(_niri_config_file()), "ncui.kdl")
+        if os.path.isfile(ncui_p):
+            try:
+                ncui_txt = open(ncui_p, "r", encoding="utf-8").read()
+            except OSError:
+                ncui_txt = ""
+            for b in _extract_niri_binds(ncui_txt):
+                if b["combo"] not in seen_combos and _norm_action_str(b["action"]) not in seen_actions:
+                    binds.append(b)
+                    seen_combos.add(b["combo"])
+                    seen_actions.add(_norm_action_str(b["action"]))
+    state["binds"].extend(binds)
     now = time.monotonic()
     for sk in ("repeat_rate", "repeat_delay"):
         ov = _OPT_KBD.get(sk)

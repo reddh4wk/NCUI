@@ -52,15 +52,15 @@ short = "Sets `HandlePowerKey=` (`poweroff`, `suspend`, `hibernate`, or `ignore`
 verbose = "Writes the drop-in override via the `power_logind` sudoers helper (or `pkexec`) and verifies the stored `HandlePowerKey` directive on disk."
 
 # ==============================================================================
-# POWER -> UPS / NUT (`panels/cc_power_ups.py`, `panels/wp_ups.py`)
+# POWER -> UPS / NUT (`panels/cc_power_ups.py`, `panels/plugin_ups.py`)
 # ==============================================================================
 ["cc_pwr:nut_en:1"]
 title = "Enable NUT UPS Monitor"
-short = "Enables `upsc` polling for the configured UPS target and signals Waybar (`SIGUSR2`) to show the UPS bar pill."
+short = "Enables `upsc` polling for the configured UPS target and reloads the status bar to show the UPS bar pill."
 
 ["cc_pwr:nut_en:0"]
 title = "Disable NUT UPS Monitor"
-short = "Disables `upsc` polling and signals Waybar (`SIGUSR2`) to hide the UPS bar module."
+short = "Disables `upsc` polling and reloads the status bar to hide the UPS bar module."
 
 ["cc_pwr:inline_host"]
 title = "Edit NUT Server Host / IP.."
@@ -81,19 +81,19 @@ verbose = "Runs `upsc -l` against the configured NUT endpoint, caches discovered
 
 ["cc_pwr:sel_ups:*"]
 title = "Select Discovered UPS Unit"
-short = "Sets this discovered NUT UPS identifier as the active telemetry target for Control Center and Waybar."
+short = "Sets this discovered NUT UPS identifier as the active telemetry target for Control Center and the status bar."
 
 ["cc_pwr:poll:*"]
 title = "Set UPS Polling Interval"
-short = "Sets how often NC-UI and the Waybar UPS pill poll `upsc` (`2s`, `5s`, `10s`, `15s`, or `30s`)."
+short = "Sets how often NC-UI and the status bar UPS pill poll `upsc` (`2s`, `5s`, `10s`, `15s`, or `30s`)."
 
 ["cc_pwr:inline_poll"]
 title = "Edit Custom Polling Interval.."
 short = "Opens inline numeric entry (`1..3600` seconds) for a custom `upsc` polling interval."
 
 ["cc_pwr:wb_fld:*"]
-title = "Toggle Waybar UPS Popup Row"
-short = "Shows or hides this telemetry field (`status`, `charge`, `runtime`, `load`, `power`, `voltage`, `model`, `mfr`, `serial`, `temp`) in the Waybar UPS popup."
+title = "Toggle Bar UPS Popup Row"
+short = "Shows or hides this telemetry field (`status`, `charge`, `runtime`, `load`, `power`, `voltage`, `model`, `mfr`, `serial`, `temp`) in the UPS bar popup."
 
 ["cc_pwr:ups_low:*"]
 title = "Set Low Battery Alert Threshold"
@@ -105,4 +105,4 @@ short = "Triggers a test desktop notification via `notify-send` to verify UPS cr
 
 ["ups:refresh"]
 title = "Refresh UPS Telemetry Now"
-short = "Invalidates the cached `upsc` readout and triggers an immediate fresh query in the Waybar UPS popup."
+short = "Invalidates the cached `upsc` readout and triggers an immediate fresh query in the UPS bar popup."

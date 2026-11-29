@@ -41,8 +41,554 @@ def get_cache_dir() -> str:
     return os.path.join(_xdg_base("XDG_CACHE_HOME", "~/.cache"), "ncui")
 
 
-def get_waybar_config_dir() -> str:
-    return os.path.join(_xdg_base("XDG_CONFIG_HOME", "~/.config"), "waybar")
+def _load_waybar_compat():
+    """Load optional legacy Waybar compatibility module, or None if unavailable."""
+    try:
+        from core import waybar_compat
+        return waybar_compat
+    except ImportError:
+        return None
+
+
+def get_bar_config_dir() -> str:
+    """Return native NC-Bar configuration directory (`~/.config/ncui/bar`)."""
+    return os.path.join(get_config_dir(), "bar")
+
+
+def is_waybar_compat_available() -> bool:
+    """Return True if the optional `core.waybar_compat` module is present."""
+    return _load_waybar_compat() is not None
+
+
+def get_waybar_compat_enabled() -> bool:
+    """Return True if Waybar `custom/*`/CSS compatibility is available and enabled."""
+    if not is_waybar_compat_available():
+        return False
+    return bool((CONFIG.get("bar") or {}).get("waybar_compat", True))
+
+
+def set_waybar_compat_enabled(enabled: bool) -> bool:
+    """Enable or disable optional Waybar module/CSS compatibility."""
+    val = bool(enabled) and is_waybar_compat_available()
+    CONFIG.setdefault("bar", {})["waybar_compat"] = val
+    _update_toml_key_in_section("bar", "waybar_compat", "true" if val else "false")
+    return val
+
+
+def get_bar_backend() -> str:
+    """Return active status bar backend (`nc-bar` native default or `waybar` legacy)."""
+    raw = str((CONFIG.get("bar") or {}).get("backend", "nc-bar") or "nc-bar").strip().lower()
+    if raw == "waybar" and is_waybar_compat_available():
+        return "waybar"
+    return "nc-bar"
+
+
+def set_bar_backend(backend: str) -> str:
+    """Persist active status bar backend (`nc-bar` or `waybar` when compat available)."""
+    clean = str(backend or "nc-bar").strip().lower()
+    if clean != "waybar" or not is_waybar_compat_available():
+        clean = "nc-bar"
+    CONFIG.setdefault("bar", {})["backend"] = clean
+    _update_toml_key_in_section("bar", "backend", f'"{clean}"')
+    return clean
+
+
+def get_bar_center_mode() -> str:
+    """Return center alignment mode: `'calendar'` (calendar dead-center) or `'block'`."""
+    from core.state import STATE
+    st_val = STATE.get("bar", "center_mode", None)
+    raw = st_val if st_val is not None else (CONFIG.get("bar") or {}).get("center_mode", "calendar")
+    return "block" if str(raw or "").strip().lower() == "block" else "calendar"
+
+
+def set_bar_center_mode(mode: str) -> str:
+    """Persist bar center alignment mode (`'calendar'` or `'block'`)."""
+    from core.state import STATE
+    clean = "block" if str(mode or "").strip().lower() == "block" else "calendar"
+    STATE.set("bar", "center_mode", clean)
+    CONFIG.setdefault("bar", {})["center_mode"] = clean
+    _update_toml_key_in_section("bar", "center_mode", f'"{clean}"')
+    return clean
+
+
+def get_bar_workspace_count() -> int:
+    """Return configured virtual desktop selector count clamped to `1..10` (default `2`)."""
+    from core.state import STATE
+    st_val = STATE.get("bar", "workspace_count", None)
+    raw = st_val if st_val is not None else (CONFIG.get("bar") or {}).get("workspace_count", 2)
+    try:
+        return max(1, min(10, int(raw)))
+    except Exception:
+        return 2
+
+
+def set_bar_workspace_count(count: int) -> int:
+    """Persist virtual desktop selector count (`1..10`)."""
+    from core.state import STATE
+    try:
+        clamped = max(1, min(10, int(count)))
+    except Exception:
+        clamped = 2
+    STATE.set("bar", "workspace_count", clamped)
+    CONFIG.setdefault("bar", {})["workspace_count"] = clamped
+    _update_toml_key_in_section("bar", "workspace_count", str(clamped))
+    return clamped
+
+
+def get_bar_workspace_style() -> str:
+    """Return workspace selector style: `'multi'` (1 per desktop) or `'single'` (LMB/RMB)."""
+    from core.state import STATE
+    st_val = STATE.get("bar", "workspace_style", None)
+    raw = st_val if st_val is not None else (CONFIG.get("bar") or {}).get("workspace_style", "multi")
+    return "single" if str(raw or "").strip().lower() == "single" else "multi"
+
+
+def set_bar_workspace_style(style: str) -> str:
+    """Persist workspace selector style (`'multi'` or `'single'`)."""
+    from core.state import STATE
+    clean = "single" if str(style or "").strip().lower() == "single" else "multi"
+    STATE.set("bar", "workspace_style", clean)
+    CONFIG.setdefault("bar", {})["workspace_style"] = clean
+    _update_toml_key_in_section("bar", "workspace_style", f'"{clean}"')
+    return clean
+
+
+def get_bar_style_opt(key: str, default=None):
+    """Read a persisted bar aesthetic option from state, falling back to `CONFIG['bar']`."""
+    from core.state import STATE
+    st_val = STATE.get("bar", key, None)
+    if st_val is not None:
+        return st_val
+    return (CONFIG.get("bar") or {}).get(key, default)
+
+
+def set_bar_style_opt(key: str, value):
+    """Persist a bar aesthetic option to `STATE`, `CONFIG['bar']`, and `config.toml`."""
+    from core.state import STATE
+    STATE.set("bar", key, value)
+    CONFIG.setdefault("bar", {})[key] = value
+    if isinstance(value, bool):
+        raw_toml = "true" if value else "false"
+    elif isinstance(value, int):
+        raw_toml = str(value)
+    else:
+        raw_toml = f'"{value}"'
+    _update_toml_key_in_section("bar", key, raw_toml)
+    return value
+
+
+def get_bar_layout_style() -> str:
+    return "docked" if str(get_bar_style_opt("layout_style", "floating") or "").strip().lower() == "docked" else "floating"
+
+
+def set_bar_layout_style(val: str) -> str:
+    clean = "docked" if str(val or "").strip().lower() == "docked" else "floating"
+    return str(set_bar_style_opt("layout_style", clean))
+
+
+def get_bar_pill_style() -> str:
+    raw = str(get_bar_style_opt("pill_style", "pill") or "").strip().lower()
+    return raw if raw in ("pill", "rounded", "sharp", "flat") else "pill"
+
+
+def set_bar_pill_style(val: str) -> str:
+    raw = str(val or "").strip().lower()
+    return str(set_bar_style_opt("pill_style", raw if raw in ("pill", "rounded", "sharp", "flat") else "pill"))
+
+
+def get_bar_bg_opacity_pct() -> int:
+    try:
+        return max(5, min(100, int(get_bar_style_opt("bar_bg_opacity", 80))))
+    except Exception:
+        return 80
+
+
+def set_bar_bg_opacity_pct(pct: int) -> int:
+    return int(set_bar_style_opt("bar_bg_opacity", max(5, min(100, int(pct)))))
+
+
+def get_bar_pill_opacity_pct() -> int:
+    try:
+        return max(0, min(100, int(get_bar_style_opt("bar_pill_opacity", 62))))
+    except Exception:
+        return 62
+
+
+def set_bar_pill_opacity_pct(pct: int) -> int:
+    return int(set_bar_style_opt("bar_pill_opacity", max(0, min(100, int(pct)))))
+
+
+def get_bar_window_bg_opacity_pct() -> int:
+    try:
+        return max(0, min(100, int(get_bar_style_opt("window_bg_opacity", 0))))
+    except Exception:
+        return 0
+
+
+def set_bar_window_bg_opacity_pct(pct: int) -> int:
+    return int(set_bar_style_opt("window_bg_opacity", max(0, min(100, int(pct)))))
+
+
+def get_bar_media_bg_opacity_pct() -> int:
+    try:
+        return max(0, min(100, int(get_bar_style_opt("media_bg_opacity", 0))))
+    except Exception:
+        return 0
+
+
+def set_bar_media_bg_opacity_pct(pct: int) -> int:
+    return int(set_bar_style_opt("media_bg_opacity", max(0, min(100, int(pct)))))
+
+
+def get_bar_font_sync_ui() -> bool:
+    return bool(get_bar_style_opt("font_sync_ui", True))
+
+
+def set_bar_font_sync_ui(val: bool) -> bool:
+    return bool(set_bar_style_opt("font_sync_ui", bool(val)))
+
+
+def get_bar_font_size_px() -> int:
+    try:
+        return max(10, min(18, int(get_bar_style_opt("font_size_px", 13))))
+    except Exception:
+        return 13
+
+
+def set_bar_font_size_px(px: int) -> int:
+    return int(set_bar_style_opt("font_size_px", max(10, min(18, int(px)))))
+
+
+def get_bar_focus_ring_style() -> str:
+    raw = str(get_bar_style_opt("focus_ring_style", "glow") or "").strip().lower()
+    return raw if raw in ("glow", "border", "solid") else "glow"
+
+
+def set_bar_focus_ring_style(val: str) -> str:
+    raw = str(val or "").strip().lower()
+    return str(set_bar_style_opt("focus_ring_style", raw if raw in ("glow", "border", "solid") else "glow"))
+
+
+def get_bar_animations_enabled() -> bool:
+    return bool(get_bar_style_opt("animations", True))
+
+
+def set_bar_animations_enabled(val: bool) -> bool:
+    return bool(set_bar_style_opt("animations", bool(val)))
+
+
+def get_bar_workspace_icon_style() -> str:
+    raw = str(get_bar_style_opt("workspace_icon_style", "dots") or "").strip().lower()
+    return raw if raw in ("dots", "numbers", "bars") else "dots"
+
+
+def set_bar_workspace_icon_style(val: str) -> str:
+    raw = str(val or "").strip().lower()
+    return str(set_bar_style_opt("workspace_icon_style", raw if raw in ("dots", "numbers", "bars") else "dots"))
+
+
+_WS_BLOCK_BEGIN = "// ncui-workspaces:begin"
+_WS_BLOCK_END = "// ncui-workspaces:end"
+
+
+def render_niri_workspaces_block(existing_config_kdl: str, count: int) -> str:
+    """Build delimited `workspace` & `Mod+1..0` KDL block skipping user overrides."""
+    n = max(1, min(10, int(count)))
+    src = str(existing_config_kdl or "")
+    lines = [_WS_BLOCK_BEGIN]
+    for i in range(1, n + 1):
+        if not re.search(rf'(?m)^\s*workspace\s+"{i}"\b', src):
+            lines.append(f'workspace "{i}"')
+    binds: list[str] = []
+    for i in range(1, n + 1):
+        key = str(i % 10)
+        has_combo = bool(re.search(rf"(?m)^\s*(?:Mod|Super)\+{key}\b", src))
+        has_act = bool(re.search(rf'\bfocus-workspace\s+(?:{i}|"{i}")\b', src))
+        if not has_combo and not has_act:
+            binds.append(f"    Mod+{key} {{ focus-workspace {i}; }}")
+    if binds:
+        lines.append("binds {")
+        lines.extend(binds)
+        lines.append("}")
+    lines.append(_WS_BLOCK_END)
+    return "\n".join(lines)
+
+
+def sync_niri_workspaces_config(count: int | None = None, niri_dir_override: str | None = None) -> bool:
+    """Update `ncui.kdl` workspace declarations & `Mod+1..0` binds safely with rollback."""
+    if os.environ.get("NC_UI_OFFSCREEN") == "1" and niri_dir_override is None:
+        return False
+    ndir = os.path.expanduser(niri_dir_override) if niri_dir_override else os.path.join(_xdg_base("XDG_CONFIG_HOME", "~/.config"), "niri")
+    cfg_p = os.path.join(ndir, "config.kdl")
+    ncui_p = os.path.join(ndir, "ncui.kdl")
+    if not os.path.isfile(cfg_p) and not os.path.isfile(ncui_p):
+        return False
+
+    ws_cnt = get_bar_workspace_count() if count is None else max(1, min(10, int(count)))
+    cfg_txt = ""
+    if os.path.isfile(cfg_p):
+        try:
+            cfg_txt = open(cfg_p, "r", encoding="utf-8").read()
+        except OSError:
+            cfg_txt = ""
+
+    ncui_existed = os.path.isfile(ncui_p)
+    ncui_txt = ""
+    if ncui_existed:
+        try:
+            ncui_txt = open(ncui_p, "r", encoding="utf-8").read()
+        except OSError:
+            return False
+        if not ncui_txt.lstrip().startswith("// managed-by: nc-ui"):
+            return False
+    else:
+        ncui_txt = "// managed-by: nc-ui\n// Generated by 'nc-ctl setup'. Safe to regenerate with '--force'.\n"
+
+    block = render_niri_workspaces_block(cfg_txt, ws_cnt)
+    blk_re = re.compile(rf"(?ms)^{re.escape(_WS_BLOCK_BEGIN)}\b.*?^{re.escape(_WS_BLOCK_END)}[ \t]*\n?")
+    if blk_re.search(ncui_txt):
+        new_txt = blk_re.sub(block + "\n", ncui_txt, count=1)
+    else:
+        new_txt = ncui_txt.rstrip() + "\n\n" + block + "\n"
+
+    if new_txt == ncui_txt and ncui_existed:
+        return True
+
+    bak = f"{ncui_p}.ws_bak.{os.getpid()}"
+    try:
+        os.makedirs(ndir, exist_ok=True)
+        if ncui_existed:
+            shutil.copy2(ncui_p, bak)
+        with open(ncui_p, "w", encoding="utf-8") as f:
+            f.write(new_txt)
+        if os.path.isfile(cfg_p) and shutil.which("niri"):
+            res = subprocess.run(["niri", "validate", "-c", cfg_p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.5, check=False)
+            if res.returncode != 0:
+                if ncui_existed and os.path.exists(bak):
+                    shutil.copy2(bak, ncui_p)
+                elif not ncui_existed and os.path.exists(ncui_p):
+                    os.unlink(ncui_p)
+                return False
+        if niri_dir_override is None and shutil.which("niri"):
+            subprocess.run(["niri", "msg", "action", "load-config-file"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.5, check=False)
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            if os.path.exists(bak):
+                os.unlink(bak)
+        except OSError:
+            pass
+
+
+def ensure_bar_config_seeded() -> str:
+    """Ensure native `~/.config/ncui/bar/{config.jsonc,style.css}` exist and return the dir."""
+    bar_dir = get_bar_config_dir()
+    cfg_dst = os.path.join(bar_dir, "config.jsonc")
+    css_dst = os.path.join(bar_dir, "style.css")
+    if os.path.isfile(cfg_dst) and os.path.isfile(css_dst):
+        return bar_dir
+
+    wb = _load_waybar_compat() if get_waybar_compat_enabled() else None
+    if wb is not None and wb.has_waybar_user_config() and not os.path.exists(cfg_dst):
+        wb.import_from_waybar(bar_dir)
+
+    for fname, dst in (("config.jsonc", cfg_dst), ("style.css", css_dst)):
+        if not os.path.isfile(dst):
+            tpl = find_package_file("config", "bar", fname)
+            if tpl and os.path.isfile(tpl):
+                try:
+                    os.makedirs(bar_dir, exist_ok=True)
+                    shutil.copy2(tpl, dst)
+                except OSError:
+                    pass
+    return bar_dir
+
+
+def resolve_bar_file(filename: str) -> str:
+    """Locate a bar file across `~/.config/ncui/bar`, optional legacy Waybar dir, and defaults."""
+    primary = os.path.join(get_bar_config_dir(), filename)
+    if os.path.isfile(primary):
+        return primary
+    if get_waybar_compat_enabled():
+        wb = _load_waybar_compat()
+        if wb is not None:
+            legacy = os.path.join(wb.get_waybar_config_dir(), filename)
+            if os.path.isfile(legacy):
+                return legacy
+    tpl = find_package_file("config", "bar", filename)
+    return tpl if (tpl and os.path.isfile(tpl)) else ""
+
+
+def is_live_bar_backend() -> bool:
+    """Return True when active bar (`nc-bar`) supports real-time IPC updates without restarts."""
+    return get_bar_backend() == "nc-bar"
+
+
+def reload_config_in_place() -> dict:
+    """Reload `CONFIG` in-place from disk so existing module references see fresh values."""
+    fresh = load_config()
+    CONFIG.clear()
+    CONFIG.update(fresh)
+    return CONFIG
+
+
+def reload_theme_in_place() -> dict:
+    """Reload `THEME` in-place from disk so existing module references see fresh values."""
+    fresh = load_theme()
+    THEME.clear()
+    THEME.update(fresh)
+    in_pad, out_mar = get_layout_margins()
+    THEME.setdefault("geometry", {})["panel_padding"] = in_pad
+    THEME["geometry"]["screen_margin"] = out_mar
+    THEME["geometry"]["popup_gap_top"] = out_mar
+    return THEME
+
+
+def reload_active_bar(css_only: bool = False) -> bool:
+    """Reload whichever bar backend (`nc-bar` or legacy `waybar`) is active."""
+    if os.environ.get("NC_UI_OFFSCREEN") == "1":
+        return True
+    if get_bar_backend() == "waybar":
+        wb = _load_waybar_compat()
+        if wb is not None:
+            wb.sync_to_waybar(get_bar_config_dir())
+            return wb.reload_waybar()
+        return False
+    try:
+        from bar.ipc import send_bar_ipc
+        resp = send_bar_ipc({"cmd": "reload-css" if css_only else "reload"}, timeout=0.35)
+        return bool(resp and resp.get("ok"))
+    except Exception:
+        return False
+
+
+def refresh_bar_modules(mod_ids: list[str] | None = None) -> bool:
+    """Immediately wake matching `nc-bar` modules in-place (no-op on legacy Waybar/offscreen)."""
+    if os.environ.get("NC_UI_OFFSCREEN") == "1" or not is_live_bar_backend():
+        return False
+    try:
+        from bar.ipc import send_bar_ipc
+        resp = send_bar_ipc({"cmd": "refresh", "modules": list(mod_ids or [])}, timeout=0.25)
+        return bool(resp and resp.get("ok"))
+    except Exception:
+        return False
+
+
+def schedule_live_bar_css(force_palette: bool = False, sync_radius: bool = False, debounce_ms: int = 0) -> None:
+    """Apply bar CSS updates immediately or debounced when `nc-bar` live mode is active."""
+    if os.environ.get("NC_UI_OFFSCREEN") == "1" or not is_live_bar_backend():
+        return
+    if debounce_ms > 0:
+        from core import probe
+        probe.enqueue_latest(
+            "ncbar_live_css",
+            lambda fp=force_palette, sr=sync_radius: apply_bar_palette(force_palette=fp, sync_radius=sr),
+            debounce_ms=debounce_ms,
+        )
+    else:
+        apply_bar_palette(force_palette=force_palette, sync_radius=sync_radius)
+
+
+def _update_niri_bar_spawn(path: str, target_bin: str, validate: bool = False) -> None:
+    if not os.path.isfile(path):
+        return
+    try:
+        orig = open(path, "r", encoding="utf-8").read()
+    except OSError:
+        return
+    pat = re.compile(r'(?m)^(\s*spawn-at-startup\s+)"(?:nc-bar|waybar)"')
+    if not pat.search(orig):
+        return
+    new_txt = pat.sub(lambda m: f'{m.group(1)}"{target_bin}"', orig)
+    if new_txt == orig:
+        return
+    bak = f"{path}.bar_bak.{os.getpid()}"
+    try:
+        shutil.copy2(path, bak)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(new_txt)
+        if validate and shutil.which("niri"):
+            res = subprocess.run(["niri", "validate", "-c", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2.5, check=False)
+            if res.returncode != 0:
+                shutil.copy2(bak, path)
+    except OSError:
+        pass
+    finally:
+        try:
+            if os.path.exists(bak):
+                os.unlink(bak)
+        except OSError:
+            pass
+
+
+def _stop_ncbar_processes() -> None:
+    """Stop all running user-owned `nc-bar` instances (matching both `comm` and script path)."""
+    import signal
+    import time
+    from core import probe
+
+    uid = str(os.getuid())
+    my_pid = os.getpid()
+
+    def _find_pids() -> list[int]:
+        pids: set[int] = set()
+        for pat in (["-u", uid, "-x", "nc-bar"], ["-u", uid, "-f", r"(^|/)nc-bar([[:space:]]|$)"]):
+            ok, out = probe.run_cmd(["pgrep", *pat], timeout=1.0)
+            if ok and out:
+                for tok in out.split():
+                    if tok.isdigit() and int(tok) != my_pid:
+                        pids.add(int(tok))
+        return sorted(pids)
+
+    targets = _find_pids()
+    if not targets:
+        return
+    for pid in targets:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.monotonic() + 0.6
+    while time.monotonic() < deadline and _find_pids():
+        time.sleep(0.05)
+
+
+def switch_bar_backend(target: str) -> tuple[bool, str]:
+    """Switch active bar backend (`nc-bar` or `waybar`), update Niri autostart, and restart daemon."""
+    clean = str(target or "").strip().lower()
+    if clean not in ("nc-bar", "waybar"):
+        return False, f"Unsupported bar backend: {target}"
+    wb = _load_waybar_compat()
+    if clean == "waybar":
+        if wb is None:
+            return False, "Waybar compatibility module is not installed."
+        if not wb.is_waybar_installed():
+            return False, "waybar binary not found in PATH."
+
+    set_bar_backend(clean)
+    bar_dir = ensure_bar_config_seeded()
+    niri_dir_p = os.path.join(_xdg_base("XDG_CONFIG_HOME", "~/.config"), "niri")
+    _update_niri_bar_spawn(os.path.join(niri_dir_p, "ncui.kdl"), clean, validate=False)
+    _update_niri_bar_spawn(os.path.join(niri_dir_p, "config.kdl"), clean, validate=True)
+
+    if os.environ.get("NC_UI_OFFSCREEN") == "1":
+        return True, clean
+
+    from core import probe
+    if clean == "waybar":
+        _stop_ncbar_processes()
+        wb.sync_to_waybar(bar_dir)
+        wb.start_waybar()
+    else:
+        if wb is not None:
+            wb.stop_waybar()
+        _stop_ncbar_processes()
+        ncbar_bin = find_bin("nc-bar")
+        if ncbar_bin:
+            probe.spawn_bg([ncbar_bin])
+    return True, clean
 
 
 def _config_path() -> str:
@@ -123,23 +669,23 @@ def _norm_notif_style(val, default: str = "tactical") -> str:
 DEFAULT_THEME = {
     "typography": {
         "font_family": "Courier",
-        "font_size": 11,
+        "font_size": 12,
         "font_weight": "bold",
         "cursor_theme": "NCUI Cursor",
-        "cursor_size": 24,
+        "cursor_size": 16,
         "cursor_archive": "",
     },
     "geometry": {
         "compact_cols": 44,
         "expanded_cols": 96,
         "sidebar_nav_cols": 24,
-        "popup_gap_top": 8,
+        "popup_gap_top": 4,
         "popup_max_height": 900,
         "window_border_width": 1,
         "window_border_radius": 16,
         "panel_padding": 10,
         "card_spacing": 6,
-        "screen_margin": 8,
+        "screen_margin": 4,
         "default_key_width": 20,
         "row_gap": 2,
     },
@@ -148,93 +694,93 @@ DEFAULT_THEME = {
         "title_brackets": ["[ ", " ]"],
         # INVARIANTE ASSOLUTO (§2.1): i controlli cliccabili discreti usano SEMPRE '[' e ']'.
         "button_brackets": ["[", "]"],
-        "slider_brackets": ["[", "]"],
-        "slider_fill": "#",
-        "slider_empty": "-",
+        "slider_brackets": ["▐", "▌"],
+        "slider_fill": "█",
+        "slider_empty": "░",
         "sparkline_chars": "\u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588",
-        "pill_dots": ["\u25cf", "\u25cb"],
+        "pill_dots": ["◆", "◇"],
         "tab_caps": ["\u258f", "\u2595"],
         "collapsible_icons": ["\u25bc", "\u25b6"],
         "table_rule": "\u2500",
         "kv_separator": ":",
-        "search_prefix": "\uf002 >",
+        "search_prefix": "/ >",
         "search_brackets": ["\u258f", "\u2595"],
         "search_cursor": "\u2502",
-        "sys_notif_style": "clean",
-        "toast_style": "tactical",
+        "sys_notif_style": "tactical",
+        "toast_style": "clean",
         "hover_help_style": "cyberpunk",
         "volume_overdrive_style": "reverse_sweep",
     },
     "colors": {
-        "surface_bg": "#080a0f",
-        "window_opacity": 0.86,
-        "box_opacity": 0.72,
-        "toast_opacity": 0.95,
-        "sys_notif_opacity": 0.95,
-        "hover_help_opacity": 0.96,
-        "waybar_sync_opacity": True,
-        "waybar_sync_color": True,
-        "window_bg": "rgba(8, 10, 15, 0.86)",
-        "window_border": "rgba(255, 255, 255, 0.14)",
+        "surface_bg": "#080a09",
+        "window_opacity": 0.6,
+        "box_opacity": 0.8,
+        "toast_opacity": 0.8,
+        "sys_notif_opacity": 0.8,
+        "hover_help_opacity": 1.0,
+        "bar_sync_opacity": True,
+        "bar_sync_color": True,
+        "window_bg": "rgba(8, 10, 9, 0.60)",
+        "window_border": "#3c4540",
         "background": "#06080c",
-        # Asse 1 — Structure (Grafite Titanio: cornici, griglie, parentesi a riposo)
-        "structure": "#3e465c",
-        "structure_bg": "#141824",
-        # Asse 3 — Inactive (Grafite Spento: opzioni non scelte, standby, hint)
-        "inactive": "#596278",
-        # Asse 2 — Schema (Grigio Ardesia Acciaio: chiavi KV, header tabelle, azioni neutre)
-        "schema": "#8b9bb8",
-        # Asse 4 — Focus & Readout (Bianco Puro titoli / Bianco Ghiaccio valori di lettura)
-        "focus": "#ffffff",
-        "focus_val": "#dce6f7",
-        # Asse 5 — Intent (Ciano Laser: ESCLUSIVO per selezione/navigazione/focus)
-        "intent": "#00f0ff",
-        "intent_soft": "#3ec8d6",
-        "intent_bg": "#002b36",
-        # Asse 6 — Vitality (Smeraldo Bio-Monitor: salute attiva OS e comandi costruttivi)
-        "vitality": "#00f57a",
-        "vitality_soft": "#3ebd7c",
-        "vitality_bg": "#002915",
-        # Asse 7a — Attention (Giallo Cyber: modifiche staged/dirty, warning, cautela/reset)
-        "attention": "#ffe619",
-        "attention_soft": "#c7b438",
-        "attention_bg": "#332b00",
-        # Asse 7b — Interrupt (Rosa-Magenta Cyberpunk: stop, disabilita, rimuovi, [x])
-        "interrupt": "#ff2a9d",
-        "interrupt_rest": "#c45b8c",
-        "interrupt_bg": "#36081e",
-        # Asse 7c — Fault (Cremisi Arasaka: errore critico, offline, timeout, DROP)
-        "fault": "#ff2442",
-        "fault_soft": "#c9495b",
-        "fault_bg": "#38060e",
-        # Waybar Color Palette (sincronizzata su style.css)
-        "wb_bg": "#080a0f",
-        "wb_pill_bg": "#141824",
-        "wb_fg": "#dce6f7",
-        "wb_accent": "#00f0ff",
-        "wb_active": "#00f57a",
-        "wb_warn": "#ffe619",
-        "wb_crit": "#ff2442",
+        # Asse 1 — Structure (cornici, griglie, parentesi a riposo)
+        "structure": "#3c4540",
+        "structure_bg": "#131715",
+        # Asse 3 — Inactive (opzioni non scelte, standby, hint)
+        "inactive": "#59665f",
+        # Asse 2 — Schema (chiavi KV, header tabelle, azioni neutre)
+        "schema": "#8f9e96",
+        # Asse 4 — Focus & Readout (titoli e valori di lettura)
+        "focus": "#f5f7f6",
+        "focus_val": "#dce3df",
+        # Asse 5 — Intent (selezione/navigazione/focus)
+        "intent": "#00ff73",
+        "intent_soft": "#24c96e",
+        "intent_bg": "#002611",
+        # Asse 6 — Vitality (salute attiva OS e comandi costruttivi)
+        "vitality": "#00e5c3",
+        "vitality_soft": "#26b39e",
+        "vitality_bg": "#002b26",
+        # Asse 7a — Attention (modifiche staged/dirty, warning, cautela/reset)
+        "attention": "#ffd026",
+        "attention_soft": "#c7a324",
+        "attention_bg": "#332800",
+        # Asse 7b — Interrupt (stop, disabilita, rimuovi, [x])
+        "interrupt": "#ff3355",
+        "interrupt_rest": "#c9495b",
+        "interrupt_bg": "#38060e",
+        # Asse 7c — Fault (errore critico, offline, timeout, DROP)
+        "fault": "#ff1e38",
+        "fault_soft": "#c73849",
+        "fault_bg": "#3b050c",
+        # Status Bar Color Palette (sincronizzata su bar/style.css)
+        "bar_bg": "#080a09",
+        "bar_pill_bg": "#131715",
+        "bar_fg": "#dce3df",
+        "bar_accent": "#00ff73",
+        "bar_active": "#00e5c3",
+        "bar_warn": "#ffd026",
+        "bar_crit": "#ff1e38",
         # Alias legacy sincronizzati automaticamente da sanitize_theme_dict()
-        "primary": "#ffffff",
-        "secondary": "#8b9bb8",
-        "muted": "#596278",
-        "accent": "#00f0ff",
-        "info": "#00f0ff",
-        "box_inactive": "#3e465c",
-        "box_elected": "#3e465c",
-        "box_highlight": "#ffffff",
-        "box_selected": "#ffffff",
+        "primary": "#f5f7f6",
+        "secondary": "#8f9e96",
+        "muted": "#59665f",
+        "accent": "#00ff73",
+        "info": "#00ff73",
+        "box_inactive": "#3c4540",
+        "box_elected": "#3c4540",
+        "box_highlight": "#f5f7f6",
+        "box_selected": "#f5f7f6",
         "input_bg": "#0b0e15",
         "input_fg": "#ffffff",
         "input_placeholder": "#596278",
-        "input_border": "#3e465c",
-        "input_border_focus": "#00f0ff",
+        "input_border": "#3c4540",
+        "input_border_focus": "#00ff73",
         "thresholds": {
-            "normal": "#00f57a",
-            "warning": "#ffe619",
-            "alert": "#ff2a9d",
-            "critical": "#ff2442",
+            "normal": "#00e5c3",
+            "warning": "#ffd026",
+            "alert": "#ff3355",
+            "critical": "#ff1e38",
         },
     },
 }
@@ -246,6 +792,10 @@ DEFAULT_CONFIG = {
         "log_level": 3,
         "enable_hover_tooltips": True,
         "hover_tooltip_delay": 0.7,
+        "show_hotkeys_at_startup": True,
+        "super_bar_focus_enabled": True,
+        "super_focus_target": "custom/settings",
+        "esc_returns_to_bar": False,
         "terminal": "auto",
         "pkg_manager": "auto",
     },
@@ -255,14 +805,30 @@ DEFAULT_CONFIG = {
         "panel_style": "standard",
         "hide_unavailable_settings": False,
         "inner_padding": 10,
-        "outer_margin": 8,
+        "outer_margin": 4,
     },
     "capture": {
-        "action": "clipboard_satty",
+        "action": "clipboard",
     },
-    "waybar_plugins": {
-        "window_width_pct": 45,
-        "media_width_pct": 35,
+    "bar": {
+        "backend": "nc-bar",
+        "center_mode": "calendar",
+        "workspace_count": 2,
+        "workspace_style": "multi",
+        "layout_style": "floating",
+        "pill_style": "pill",
+        "bar_bg_opacity": 80,
+        "bar_pill_opacity": 62,
+        "window_bg_opacity": 0,
+        "media_bg_opacity": 0,
+        "font_sync_ui": True,
+        "font_size_px": 13,
+        "focus_ring_style": "glow",
+        "animations": True,
+        "workspace_icon_style": "dots",
+        "waybar_compat": True,
+        "window_width_pct": 40,
+        "media_width_pct": 60,
         "lock_cmd": "",
     },
     "wallpaper": {
@@ -482,8 +1048,8 @@ def sanitize_theme_dict(theme_dict: dict) -> dict:
     except Exception:
         hover_op = def_c["hover_help_opacity"]
     colors["hover_help_opacity"] = hover_op
-    colors["waybar_sync_opacity"] = bool(colors.get("waybar_sync_opacity", True))
-    colors["waybar_sync_color"] = bool(colors.get("waybar_sync_color", True))
+    colors["bar_sync_opacity"] = bool(colors.get("bar_sync_opacity", colors.get("waybar_sync_opacity", True)))
+    colors["bar_sync_color"] = bool(colors.get("bar_sync_color", colors.get("waybar_sync_color", True)))
 
     for ck in (
         "structure", "structure_bg", "inactive", "schema", "focus", "focus_val",
@@ -493,17 +1059,17 @@ def sanitize_theme_dict(theme_dict: dict) -> dict:
     ):
         colors[ck] = _norm_hex_color(colors.get(ck), def_c[ck])
 
-    wb_fallbacks = {
-        "wb_bg": surf_hex,
-        "wb_pill_bg": colors["structure_bg"],
-        "wb_fg": colors["focus_val"],
-        "wb_accent": colors["intent"],
-        "wb_active": colors["vitality"],
-        "wb_warn": colors["attention"],
-        "wb_crit": colors["fault"],
+    bar_fallbacks = {
+        "bar_bg": ("wb_bg", surf_hex),
+        "bar_pill_bg": ("wb_pill_bg", colors["structure_bg"]),
+        "bar_fg": ("wb_fg", colors["focus_val"]),
+        "bar_accent": ("wb_accent", colors["intent"]),
+        "bar_active": ("wb_active", colors["vitality"]),
+        "bar_warn": ("wb_warn", colors["attention"]),
+        "bar_crit": ("wb_crit", colors["fault"]),
     }
-    for wk, wdef in wb_fallbacks.items():
-        colors[wk] = _norm_hex_color(colors.get(wk), wdef)
+    for bk, (legacy_wk, bdef) in bar_fallbacks.items():
+        colors[bk] = _norm_hex_color(colors.get(bk) or colors.get(legacy_wk), bdef)
 
     r, g, b = int(surf_hex[1:3], 16), int(surf_hex[3:5], 16), int(surf_hex[5:7], 16)
     colors["window_bg"] = f"rgba({r}, {g}, {b}, {win_op:.2f})"
@@ -527,7 +1093,16 @@ def sanitize_theme_dict(theme_dict: dict) -> dict:
     th["critical"] = colors["fault"]
 
     geom = theme_dict.setdefault("geometry", {})
-    geom["window_border_radius"] = 16 if st_name in ("rounded", "hybrid", "dashed") else 0
+    default_rad = 16 if st_name in ("rounded", "hybrid", "dashed") else 0
+    try:
+        raw_rad = geom.get("window_border_radius")
+        geom["window_border_radius"] = max(0, min(32, int(raw_rad))) if raw_rad is not None else default_rad
+    except Exception:
+        geom["window_border_radius"] = default_rad
+    try:
+        geom["window_border_width"] = max(0, min(3, int(geom.get("window_border_width", 1))))
+    except Exception:
+        geom["window_border_width"] = 1
     try:
         geom["row_gap"] = max(0, min(6, int(geom.get("row_gap", 2))))
     except Exception:
@@ -544,30 +1119,55 @@ def strip_jsonc_comments(text: str, strip_trailing_commas: bool = True) -> str:
     return _TRAILING_COMMA_RE.sub(r"\1", cleaned) if strip_trailing_commas else cleaned
 
 
+_LEGACY_THEME_BAR_KEYS = {
+    "waybar_sync_opacity": "bar_sync_opacity",
+    "waybar_sync_color": "bar_sync_color",
+    "wb_bg": "bar_bg",
+    "wb_pill_bg": "bar_pill_bg",
+    "wb_fg": "bar_fg",
+    "wb_accent": "bar_accent",
+    "wb_active": "bar_active",
+    "wb_warn": "bar_warn",
+    "wb_crit": "bar_crit",
+}
+
+
 def load_theme() -> dict:
     repo_theme = find_package_file("config", "ncui", "theme.toml")
+    user_raw = _load_toml(_theme_path())
     merged = _deep_merge(DEFAULT_THEME, _load_toml(repo_theme) if repo_theme else {})
-    merged = _deep_merge(merged, _load_toml(_theme_path()))
+    merged = _deep_merge(merged, user_raw)
+    u_cols = user_raw.get("colors") if isinstance(user_raw.get("colors"), dict) else {}
+    m_cols = merged.setdefault("colors", {})
+    for old_k, new_k in _LEGACY_THEME_BAR_KEYS.items():
+        if old_k in u_cols and new_k not in u_cols:
+            m_cols[new_k] = u_cols[old_k]
     return sanitize_theme_dict(merged)
 
 
 def load_config() -> dict:
     repo_cfg = find_package_file("config", "ncui", "config.toml")
+    user_raw = _load_toml(_config_path())
     merged = _deep_merge(DEFAULT_CONFIG, _load_toml(repo_cfg) if repo_cfg else {})
-    merged = _deep_merge(merged, _load_toml(_config_path()))
-    if isinstance(merged.get("waybar_widgets"), dict):
-        merged["waybar_plugins"] = _deep_merge(merged.get("waybar_plugins", {}), merged.pop("waybar_widgets"))
+    merged = _deep_merge(merged, user_raw)
+    u_bar = user_raw.get("bar") if isinstance(user_raw.get("bar"), dict) else {}
+    bar_sec = merged.setdefault("bar", {})
+    for leg_sec in ("waybar_widgets", "waybar_plugins"):
+        leg_d = merged.pop(leg_sec, None)
+        if isinstance(leg_d, dict):
+            for k, v in leg_d.items():
+                if k not in u_bar:
+                    bar_sec[k] = v
     return merged
 
 
-def get_waybar_look() -> dict:
+def get_bar_look() -> dict:
     res = {"top": 34, "bg": None, "rad": None}
     h = 30
-    wb_dir = get_waybar_config_dir()
-    wb_conf = os.path.join(wb_dir, "config.jsonc")
-    if os.path.exists(wb_conf):
+    bar_conf = resolve_bar_file("config.jsonc")
+    if bar_conf and os.path.exists(bar_conf):
         try:
-            with open(wb_conf, "r", encoding="utf-8") as f:
+            with open(bar_conf, "r", encoding="utf-8") as f:
                 c = f.read()
                 m_h = re.search(r'"height"\s*:\s*(\d+)', c)
                 if m_h:
@@ -578,18 +1178,18 @@ def get_waybar_look() -> dict:
         except Exception:
             pass
 
-    wb_css = os.path.join(wb_dir, "style.css")
-    if os.path.exists(wb_css):
+    bar_css = resolve_bar_file("style.css")
+    if bar_css and os.path.exists(bar_css):
         try:
-            with open(wb_css, "r", encoding="utf-8") as f:
+            with open(bar_css, "r", encoding="utf-8") as f:
                 c = f.read()
-                m_blk = re.search(r'window#waybar\s*\{([^}]+)\}', c)
+                m_blk = re.search(r"window#(?:nc-bar|waybar)\s*\{([^}]+)\}", c)
                 if m_blk:
                     blk = m_blk.group(1)
-                    m_bg = re.search(r'background-color\s*:\s*([^;]+);', blk)
+                    m_bg = re.search(r"background-color\s*:\s*([^;]+);", blk)
                     if m_bg:
                         res["bg"] = m_bg.group(1).strip()
-                    m_rad = re.search(r'border-radius\s*:\s*(\d+)', blk)
+                    m_rad = re.search(r"border-radius\s*:\s*(\d+)", blk)
                     if m_rad:
                         res["rad"] = min(int(m_rad.group(1)), h // 2)
         except Exception:
@@ -601,7 +1201,7 @@ def get_layout_margins() -> tuple[int, int]:
     ctrl = CONFIG.get("control_center", {})
     geom = THEME.get("geometry", {})
     inner_raw = ctrl.get("inner_padding", geom.get("panel_padding", 10))
-    outer_raw = ctrl.get("outer_margin", geom.get("screen_margin", 8))
+    outer_raw = ctrl.get("outer_margin", geom.get("screen_margin", 4))
     try:
         inner_i = max(2, min(64, int(inner_raw)))
     except Exception:
@@ -609,23 +1209,37 @@ def get_layout_margins() -> tuple[int, int]:
     try:
         outer_i = max(0, min(64, int(outer_raw)))
     except Exception:
-        outer_i = 8
+        outer_i = 4
     return inner_i, outer_i
 
 
-def sync_waybar_outer_margin(outer_margin: int, reload_bar: bool = False) -> None:
-    val = max(0, min(64, int(outer_margin)))
-    wb_conf = os.path.join(get_waybar_config_dir(), "config.jsonc")
+def sync_bar_outer_margin(outer_margin: int, reload_bar: bool = False) -> None:
+    val = 0 if get_bar_layout_style() == "docked" else max(0, min(64, int(outer_margin)))
+    bar_dir = ensure_bar_config_seeded()
+    bar_conf = os.path.join(bar_dir, "config.jsonc")
     changed = False
-    for rp in _unique_existing_paths(wb_conf):
+    for rp in _unique_existing_paths(bar_conf):
         try:
             with open(rp, "r", encoding="utf-8") as f:
                 content = f.read()
-            new_c = re.sub(
-                r'("margin-(?:top|left|right)"\s*:\s*)\d+',
-                lambda m: f"{m.group(1)}{val}",
-                content,
-            )
+            new_c = content
+            try:
+                parsed = json.loads(strip_jsonc_comments(content))
+            except Exception:
+                parsed = None
+            if isinstance(parsed, dict):
+                pos = str(parsed.get("position") or "top").strip().lower()
+                parsed["margin-top"] = 0 if pos == "bottom" else val
+                parsed["margin-bottom"] = val if pos == "bottom" else 0
+                parsed["margin-left"] = val
+                parsed["margin-right"] = val
+                new_c = json.dumps(parsed, indent=4, ensure_ascii=False) + "\n"
+            else:
+                new_c = re.sub(
+                    r'("margin-(?:top|left|right)"\s*:\s*)\d+',
+                    lambda m: f"{m.group(1)}{val}",
+                    content,
+                )
             if new_c != content:
                 with open(rp, "w", encoding="utf-8") as f:
                     f.write(new_c)
@@ -633,16 +1247,7 @@ def sync_waybar_outer_margin(outer_margin: int, reload_bar: bool = False) -> Non
         except Exception:
             pass
     if reload_bar and changed:
-        try:
-            subprocess.Popen(
-                ["pkill", "-SIGUSR2", "waybar"],
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-        except Exception:
-            pass
+        reload_active_bar()
 
 
 def set_layout_margins(
@@ -680,7 +1285,7 @@ def set_layout_margins(
             target_files=theme_targets, create_fallback=True,
         )
         if sync_bar:
-            sync_waybar_outer_margin(new_outer, reload_bar=reload_bar)
+            sync_bar_outer_margin(new_outer, reload_bar=reload_bar)
             try:
                 from panels.cc_engine_ecosystem import sync_ecosystem_themes_if_enabled
                 sync_ecosystem_themes_if_enabled(force_niri=True)
@@ -772,6 +1377,76 @@ def set_hover_tooltips_enabled(val: bool) -> bool:
     return b
 
 
+def get_show_hotkeys_at_startup() -> bool:
+    from core.state import STATE
+    st_val = STATE.get("general", "show_hotkeys_at_startup", None)
+    if st_val is not None:
+        return bool(st_val)
+    return bool(CONFIG.get("general", {}).get("show_hotkeys_at_startup", True))
+
+
+def set_show_hotkeys_at_startup(val: bool) -> bool:
+    from core.state import STATE
+    b = bool(val)
+    STATE.set("general", "show_hotkeys_at_startup", b)
+    CONFIG.setdefault("general", {})["show_hotkeys_at_startup"] = b
+    _update_toml_key_in_section("general", "show_hotkeys_at_startup", "true" if b else "false")
+    return b
+
+
+def get_super_bar_focus_enabled() -> bool:
+    from core.state import STATE
+    st_val = STATE.get("general", "super_bar_focus_enabled", None)
+    if st_val is not None:
+        return bool(st_val)
+    return bool(CONFIG.get("general", {}).get("super_bar_focus_enabled", True))
+
+
+def set_super_bar_focus_enabled(val: bool) -> bool:
+    from core.state import STATE
+    b = bool(val)
+    STATE.set("general", "super_bar_focus_enabled", b)
+    CONFIG.setdefault("general", {})["super_bar_focus_enabled"] = b
+    _update_toml_key_in_section("general", "super_bar_focus_enabled", "true" if b else "false")
+    return b
+
+
+def get_super_focus_target() -> str:
+    from core.state import STATE
+    st_val = STATE.get("general", "super_focus_target", None)
+    if st_val is not None:
+        s = str(st_val).strip()
+        if s:
+            return s
+    return str(CONFIG.get("general", {}).get("super_focus_target", "custom/settings") or "custom/settings").strip()
+
+
+def set_super_focus_target(val: str) -> str:
+    from core.state import STATE
+    s = str(val or "custom/settings").strip() or "custom/settings"
+    STATE.set("general", "super_focus_target", s)
+    CONFIG.setdefault("general", {})["super_focus_target"] = s
+    _update_toml_key_in_section("general", "super_focus_target", f'"{s}"')
+    return s
+
+
+def get_esc_returns_to_bar() -> bool:
+    from core.state import STATE
+    st_val = STATE.get("general", "esc_returns_to_bar", None)
+    if st_val is not None:
+        return bool(st_val)
+    return bool(CONFIG.get("general", {}).get("esc_returns_to_bar", False))
+
+
+def set_esc_returns_to_bar(val: bool) -> bool:
+    from core.state import STATE
+    b = bool(val)
+    STATE.set("general", "esc_returns_to_bar", b)
+    CONFIG.setdefault("general", {})["esc_returns_to_bar"] = b
+    _update_toml_key_in_section("general", "esc_returns_to_bar", "true" if b else "false")
+    return b
+
+
 def get_hover_tooltip_delay() -> float:
     from core.state import STATE
     st_val = STATE.get("general", "hover_tooltip_delay", None)
@@ -808,19 +1483,19 @@ def _set_notif_style(key: str, style: str, default: str) -> str:
 
 
 def get_sys_notif_style() -> str:
-    return _get_notif_style("sys_notif_style", "clean")
+    return _get_notif_style("sys_notif_style", "tactical")
 
 
 def set_sys_notif_style(style: str) -> str:
-    return _set_notif_style("sys_notif_style", style, "clean")
+    return _set_notif_style("sys_notif_style", style, "tactical")
 
 
 def get_toast_style() -> str:
-    return _get_notif_style("toast_style", "tactical")
+    return _get_notif_style("toast_style", "clean")
 
 
 def set_toast_style(style: str) -> str:
-    return _set_notif_style("toast_style", style, "tactical")
+    return _set_notif_style("toast_style", style, "clean")
 
 
 def get_hover_help_style() -> str:
@@ -846,14 +1521,14 @@ def set_volume_overdrive_style(style: str) -> str:
 
 
 def get_capture_action() -> str:
-    act = str(CONFIG.get("capture", {}).get("action", "clipboard_satty")).strip().lower()
-    return act if act in VALID_CAPTURE_ACTIONS else "clipboard_satty"
+    act = str(CONFIG.get("capture", {}).get("action", "clipboard")).strip().lower()
+    return act if act in VALID_CAPTURE_ACTIONS else "clipboard"
 
 
 def set_capture_action(action: str) -> str:
     clean = str(action or "").strip().lower()
     if clean not in VALID_CAPTURE_ACTIONS:
-        clean = "clipboard_satty"
+        clean = "clipboard"
     CONFIG.setdefault("capture", {})["action"] = clean
     _update_toml_key_in_section("capture", "action", f'"{clean}"')
     return clean
@@ -876,25 +1551,25 @@ def set_network_show_bar_speed(enabled: bool) -> bool:
     return val
 
 
-def get_waybar_width_pcts() -> tuple[int, int]:
+def get_bar_width_pcts() -> tuple[int, int]:
     from core.state import STATE
-    w_cfg = CONFIG.get("waybar_plugins", {})
-    win_pct = STATE.get("waybar_plugins", "window_width_pct", STATE.get("waybar_widgets", "window_width_pct", w_cfg.get("window_width_pct", 45)))
-    med_pct = STATE.get("waybar_plugins", "media_width_pct", STATE.get("waybar_widgets", "media_width_pct", w_cfg.get("media_width_pct", 35)))
+    b_cfg = CONFIG.get("bar", {})
+    win_pct = STATE.get("bar", "window_width_pct", STATE.get("waybar_plugins", "window_width_pct", STATE.get("waybar_widgets", "window_width_pct", b_cfg.get("window_width_pct", 40))))
+    med_pct = STATE.get("bar", "media_width_pct", STATE.get("waybar_plugins", "media_width_pct", STATE.get("waybar_widgets", "media_width_pct", b_cfg.get("media_width_pct", 60))))
     try:
         win_i = max(5, min(100, int(win_pct)))
     except Exception:
-        win_i = 45
+        win_i = 40
     try:
         med_i = max(5, min(100, int(med_pct)))
     except Exception:
-        med_i = 35
+        med_i = 60
     return win_i, med_i
 
 
-def set_waybar_width_pct(target: str, pct: int, both_active_on_bar: bool = True) -> tuple[int, int]:
+def set_bar_width_pct(target: str, pct: int, both_active_on_bar: bool = True) -> tuple[int, int]:
     from core.state import STATE
-    win_i, med_i = get_waybar_width_pcts()
+    win_i, med_i = get_bar_width_pcts()
     clamped = max(5, min(100, int(pct)))
     if target == "window":
         win_i = clamped
@@ -905,36 +1580,38 @@ def set_waybar_width_pct(target: str, pct: int, both_active_on_bar: bool = True)
         if both_active_on_bar and (win_i + med_i > 100):
             win_i = max(5, 100 - med_i)
 
-    STATE.set("waybar_plugins", "window_width_pct", win_i)
-    STATE.set("waybar_plugins", "media_width_pct", med_i)
-    CONFIG.setdefault("waybar_plugins", {})["window_width_pct"] = win_i
-    CONFIG.setdefault("waybar_plugins", {})["media_width_pct"] = med_i
-    _update_toml_key_in_section("waybar_plugins", "window_width_pct", str(win_i))
-    _update_toml_key_in_section("waybar_plugins", "media_width_pct", str(med_i))
+    STATE.set("bar", "window_width_pct", win_i)
+    STATE.set("bar", "media_width_pct", med_i)
+    CONFIG.setdefault("bar", {})["window_width_pct"] = win_i
+    CONFIG.setdefault("bar", {})["media_width_pct"] = med_i
+    _update_toml_key_in_section("bar", "window_width_pct", str(win_i))
+    _update_toml_key_in_section("bar", "media_width_pct", str(med_i))
     return win_i, med_i
 
 
 def get_screen_lock_cmd() -> str:
     from core.state import STATE
-    st_val = STATE.get("waybar_plugins", "lock_cmd", None)
+    st_val = STATE.get("bar", "lock_cmd", None)
+    if st_val is None:
+        st_val = STATE.get("waybar_plugins", "lock_cmd", None)
     if st_val is None:
         st_val = STATE.get("waybar_widgets", "lock_cmd", None)
     if st_val is not None:
         return str(st_val).strip()
-    return str(CONFIG.get("waybar_plugins", {}).get("lock_cmd", "")).strip()
+    return str(CONFIG.get("bar", {}).get("lock_cmd", "")).strip()
 
 
 def set_screen_lock_cmd(cmd_str: str) -> str:
     from core.state import STATE
     clean = str(cmd_str or "").strip()
-    STATE.set("waybar_plugins", "lock_cmd", clean)
-    CONFIG.setdefault("waybar_plugins", {})["lock_cmd"] = clean
+    STATE.set("bar", "lock_cmd", clean)
+    CONFIG.setdefault("bar", {})["lock_cmd"] = clean
     escaped = clean.replace("\\", "\\\\").replace('"', '\\"')
-    _update_toml_key_in_section("waybar_plugins", "lock_cmd", f'"{escaped}"')
+    _update_toml_key_in_section("bar", "lock_cmd", f'"{escaped}"')
     return clean
 
 
-def estimate_waybar_free_chars_budget() -> dict:
+def estimate_bar_free_chars_budget() -> dict:
     mon_w = 1920
     try:
         res = subprocess.run(
@@ -952,11 +1629,11 @@ def estimate_waybar_free_chars_budget() -> dict:
     except Exception:
         pass
 
-    wb_conf = os.path.join(get_waybar_config_dir(), "config.jsonc")
+    bar_conf = resolve_bar_file("config.jsonc")
     active_mods = []
-    if os.path.exists(wb_conf):
+    if bar_conf and os.path.exists(bar_conf):
         try:
-            with open(wb_conf, "r", encoding="utf-8") as f:
+            with open(bar_conf, "r", encoding="utf-8") as f:
                 d = json.loads(strip_jsonc_comments(f.read()))
             if isinstance(d, dict):
                 active_mods = (
@@ -977,6 +1654,7 @@ def estimate_waybar_free_chars_budget() -> dict:
     from core.state import STATE
     fixed_px = 40
     show_spd = get_network_show_bar_speed()
+    prn_mode = STATE.get("bar", "printers_bar_mode", STATE.get("waybar", "printers_bar_mode", "auto"))
     mod_px_estimates = {
         "niri/workspaces": 135,
         "custom/settings": 52,
@@ -990,7 +1668,7 @@ def estimate_waybar_free_chars_budget() -> dict:
         "custom/ram": 88,
         "custom/gpu": 88,
         "custom/notifications": 54,
-        "custom/printers": 76 if STATE.get("waybar", "printers_bar_mode", "auto") == "always" else 0,
+        "custom/printers": 76 if prn_mode == "always" else 0,
         "custom/ups": 115,
         "custom/kb_layout": 68,
         "custom/telegram": 52,
@@ -1011,7 +1689,7 @@ def estimate_waybar_free_chars_budget() -> dict:
 
     has_window = ("niri/window" in active_mods)
     has_media = ("custom/media" in active_mods)
-    win_pct, med_pct = get_waybar_width_pcts()
+    win_pct, med_pct = get_bar_width_pcts()
 
     if has_window and has_media and (win_pct + med_pct > 100):
         tot_p = float(win_pct + med_pct)
@@ -1081,63 +1759,63 @@ def _get_theme_opacity_pct(key: str, default: float, lo_pct: int = 0) -> int:
 
 
 def get_window_opacity() -> float:
-    return _get_theme_opacity("window_opacity", 0.86)
+    return _get_theme_opacity("window_opacity", 0.60)
 
 
 def get_ui_transparency_pct() -> int:
-    return _get_theme_opacity_pct("window_opacity", 0.86, lo_pct=5)
+    return _get_theme_opacity_pct("window_opacity", 0.60, lo_pct=5)
 
 
 def get_box_opacity() -> float:
-    return _get_theme_opacity("box_opacity", 0.72)
+    return _get_theme_opacity("box_opacity", 0.80)
 
 
 def get_box_opacity_pct() -> int:
-    return _get_theme_opacity_pct("box_opacity", 0.72)
+    return _get_theme_opacity_pct("box_opacity", 0.80)
 
 
 def get_toast_opacity() -> float:
-    return _get_theme_opacity("toast_opacity", 0.95)
+    return _get_theme_opacity("toast_opacity", 0.80)
 
 
 def get_toast_opacity_pct() -> int:
-    return _get_theme_opacity_pct("toast_opacity", 0.95)
+    return _get_theme_opacity_pct("toast_opacity", 0.80)
 
 
 def get_sys_notif_opacity() -> float:
-    return _get_theme_opacity("sys_notif_opacity", 0.95)
+    return _get_theme_opacity("sys_notif_opacity", 0.80)
 
 
 def get_sys_notif_opacity_pct() -> int:
-    return _get_theme_opacity_pct("sys_notif_opacity", 0.95)
+    return _get_theme_opacity_pct("sys_notif_opacity", 0.80)
 
 
 def get_hover_help_opacity() -> float:
-    return _get_theme_opacity("hover_help_opacity", 0.96)
+    return _get_theme_opacity("hover_help_opacity", 1.0)
 
 
 def get_hover_help_opacity_pct() -> int:
-    return _get_theme_opacity_pct("hover_help_opacity", 0.96)
+    return _get_theme_opacity_pct("hover_help_opacity", 1.0)
 
 
-def get_waybar_sync_opacity() -> bool:
-    return bool(THEME.get("colors", {}).get("waybar_sync_opacity", True))
+def get_bar_sync_opacity() -> bool:
+    return bool(THEME.get("colors", {}).get("bar_sync_opacity", True))
 
 
-def get_waybar_sync_color() -> bool:
-    return bool(THEME.get("colors", {}).get("waybar_sync_color", True))
+def get_bar_sync_color() -> bool:
+    return bool(THEME.get("colors", {}).get("bar_sync_color", True))
 
 
-def sync_waybar_colors_from_theme(colors_dict: dict = None) -> dict:
-    """Deriva i 7 canali cromatici Waybar dalla palette corrente del tema NC-UI."""
+def sync_bar_colors_from_theme(colors_dict: dict = None) -> dict:
+    """Deriva i 7 canali cromatici della barra dalla palette corrente del tema NC-UI."""
     c = colors_dict if isinstance(colors_dict, dict) else THEME.setdefault("colors", {})
-    c["wb_bg"] = _norm_hex_color(c.get("surface_bg"), "#080a0f")
-    c["wb_pill_bg"] = _norm_hex_color(c.get("structure_bg"), "#141824")
-    c["wb_fg"] = _norm_hex_color(c.get("focus_val"), "#dce6f7")
-    c["wb_accent"] = _norm_hex_color(c.get("intent"), "#00f0ff")
-    c["wb_active"] = _norm_hex_color(c.get("vitality"), "#00f57a")
-    c["wb_warn"] = _norm_hex_color(c.get("attention"), "#ffe619")
-    c["wb_crit"] = _norm_hex_color(c.get("fault"), "#ff2442")
+    c["bar_bg"] = _norm_hex_color(c.get("surface_bg"), "#080a09")
+    c["bar_pill_bg"] = _norm_hex_color(c.get("structure_bg"), "#131715")
+    c["bar_fg"] = _norm_hex_color(c.get("focus_val"), "#dce3df")
+    c["bar_accent"] = _norm_hex_color(c.get("intent"), "#00ff73")
+    c["bar_active"] = _norm_hex_color(c.get("vitality"), "#00e5c3")
+    c["bar_warn"] = _norm_hex_color(c.get("attention"), "#ffd026")
+    c["bar_crit"] = _norm_hex_color(c.get("fault"), "#ff1e38")
     return c
 
 
@@ -1163,37 +1841,39 @@ def _hex_to_rgb(hx: str) -> tuple[int, int, int]:
     return int(clean[1:3], 16), int(clean[3:5], 16), int(clean[5:7], 16)
 
 
-def apply_waybar_palette(
+def apply_bar_palette(
     sync_opacity: bool = None,
     sync_color: bool = None,
     force_palette: bool = False,
     css_targets: tuple = None,
+    sync_radius: bool = False,
+    reload_bar: bool = True,
 ) -> bool:
     if sync_opacity is None:
-        sync_opacity = get_waybar_sync_opacity()
+        sync_opacity = get_bar_sync_opacity()
     if sync_color is None:
-        sync_color = get_waybar_sync_color()
-    if not force_palette and not sync_opacity and not sync_color:
+        sync_color = get_bar_sync_color()
+    if not force_palette and not sync_opacity and not sync_color and not sync_radius:
         return False
 
     c = THEME.get("colors", {})
     surf_hex = get_surface_bg_hex()
-    wb_bg = _norm_hex_color(c.get("wb_bg"), surf_hex) if force_palette else surf_hex
-    wb_pill = _norm_hex_color(c.get("wb_pill_bg"), c.get("structure_bg", "#141824"))
-    wb_fg = _norm_hex_color(c.get("wb_fg"), c.get("focus_val", "#dce6f7"))
-    wb_acc = _norm_hex_color(c.get("wb_accent"), c.get("intent", "#00f0ff"))
-    wb_act = _norm_hex_color(c.get("wb_active"), c.get("vitality", "#00f57a"))
-    wb_warn = _norm_hex_color(c.get("wb_warn"), c.get("attention", "#ffe619"))
-    wb_crit = _norm_hex_color(c.get("wb_crit"), c.get("fault", "#ff2442"))
+    bar_bg = _norm_hex_color(c.get("bar_bg"), surf_hex) if force_palette else surf_hex
+    bar_pill = _norm_hex_color(c.get("bar_pill_bg"), c.get("structure_bg", "#141824"))
+    bar_fg = _norm_hex_color(c.get("bar_fg"), c.get("focus_val", "#dce6f7"))
+    bar_acc = _norm_hex_color(c.get("bar_accent"), c.get("intent", "#00f0ff"))
+    bar_act = _norm_hex_color(c.get("bar_active"), c.get("vitality", "#00f57a"))
+    bar_warn = _norm_hex_color(c.get("bar_warn"), c.get("attention", "#ffe619"))
+    bar_crit = _norm_hex_color(c.get("bar_crit"), c.get("fault", "#ff2442"))
     focus_hex = _norm_hex_color(c.get("focus"), "#ffffff")
     schema_hex = _norm_hex_color(c.get("schema"), "#8b9bb8")
 
-    bg_r, bg_g, bg_b = _hex_to_rgb(wb_bg)
-    pr, pg, pb = _hex_to_rgb(wb_pill)
-    ar, ag, ab = _hex_to_rgb(wb_acc)
-    vr, vg, vb = _hex_to_rgb(wb_act)
-    wr, wg, wb_c = _hex_to_rgb(wb_warn)
-    cr, cg, cb = _hex_to_rgb(wb_crit)
+    bg_r, bg_g, bg_b = _hex_to_rgb(bar_bg)
+    pr, pg, pb = _hex_to_rgb(bar_pill)
+    ar, ag, ab = _hex_to_rgb(bar_acc)
+    vr, vg, vb = _hex_to_rgb(bar_act)
+    wr, wg, wb_c = _hex_to_rgb(bar_warn)
+    cr, cg, cb = _hex_to_rgb(bar_crit)
     tw_r = round(255 * 0.70 + ar * 0.30)
     tw_g = round(255 * 0.70 + ag * 0.30)
     tw_b = round(255 * 0.70 + ab * 0.30)
@@ -1223,18 +1903,19 @@ def apply_waybar_palette(
     if css_targets is not None:
         paths = _unique_existing_paths(*css_targets)
     else:
-        paths = _unique_existing_paths(os.path.join(get_waybar_config_dir(), "style.css"))
+        bar_dir = ensure_bar_config_seeded()
+        paths = _unique_existing_paths(os.path.join(bar_dir, "style.css"))
 
     for rp in paths:
         try:
             with open(rp, "r", encoding="utf-8") as f:
                 css_content = f.read()
 
-            wb_is_rnd = is_rounded_box_style()
-            wb_pill_rad = "50px" if wb_is_rnd else "0px"
-            wb_ws_rad = "999px" if wb_is_rnd else "0px"
+            bar_is_rnd = is_rounded_box_style()
+            bar_pill_rad = "50px" if bar_is_rnd else "0px"
+            bar_ws_rad = "999px" if bar_is_rnd else "0px"
 
-            def _repl_wb(m):
+            def _repl_bar(m):
                 block = m.group(0)
                 m_bg = re.search(r"background-color\s*:\s*([^;]+);", block)
                 cur_r, cur_g, cur_b, cur_a = _parse_rgba_components(m_bg.group(1)) if m_bg else (11, 11, 14, 0.88)
@@ -1243,17 +1924,17 @@ def apply_waybar_palette(
                 b = bg_b if (force_palette or sync_color) else cur_b
                 a = win_alpha if (force_palette or sync_opacity) else cur_a
                 out = _set_css_prop(block, "background-color", f"rgba({r}, {g}, {b}, {a:.2f})")
-                out = _set_css_prop(out, "border-radius", wb_pill_rad)
+                out = _set_css_prop(out, "border-radius", bar_pill_rad)
                 if force_palette:
-                    out = _set_css_prop(out, "color", wb_fg)
+                    out = _set_css_prop(out, "color", bar_fg)
                 return out
 
-            new_css = re.sub(r"window#waybar\s*\{[^}]+\}", _repl_wb, css_content, count=1)
+            new_css = re.sub(r"window#(?:nc-bar|waybar)\s*\{[^}]+\}", _repl_bar, css_content, count=1)
             for rad_pat, rad_val in (
-                (r"#workspaces", wb_ws_rad),
-                (r"#workspaces\s+button", wb_ws_rad),
-                (r"#clock,[\s\S]*?\.module-nc", wb_pill_rad),
-                (r"#window", wb_pill_rad),
+                (r"#workspaces", bar_ws_rad),
+                (r"#workspaces\s+button", bar_ws_rad),
+                (r"#clock,[\s\S]*?\.module-nc", bar_pill_rad),
+                (r"#window", bar_pill_rad),
             ):
                 new_css = _sub_block(new_css, rad_pat, {"border-radius": rad_val})
             if force_palette:
@@ -1309,15 +1990,15 @@ def apply_waybar_palette(
                         "color": focus_hex,
                         "box-shadow": f"inset 0 0 0 1px rgba({tw_r}, {tw_g}, {tw_b}, 0.11)",
                     }),
-                    (r"#clock,[\s\S]*?\.module-nc", {"color": wb_fg, "background-color": f"rgba({pr}, {pg}, {pb}, 0.62)"}),
+                    (r"#clock,[\s\S]*?\.module-nc", {"color": bar_fg, "background-color": f"rgba({pr}, {pg}, {pb}, 0.62)"}),
                     (r"#clock:hover,[\s\S]*?(?:eventbox|widget|box):hover\s*>\s*\.module-nc", {
                         "background-color": f"rgba({hr}, {hg}, {hb}, 0.71)",
                         "color": focus_hex,
                         "box-shadow": f"inset 0 0 0 1px rgba({tw_r}, {tw_g}, {tw_b}, 0.11)",
                     }),
-                    (r"#window", {"color": wb_fg}),
-                    (r"#custom-media", {"color": wb_fg}),
-                    (r"#wireplumber\.muted", {"color": wb_crit, "background-color": f"rgba({cr}, {cg}, {cb}, 0.15)"}),
+                    (r"#window", {"color": bar_fg}),
+                    (r"#custom-media", {"color": bar_fg}),
+                    (r"#wireplumber\.muted", {"color": bar_crit, "background-color": f"rgba({cr}, {cg}, {cb}, 0.15)"}),
                     (r"#workspaces\s+button\.active,\s*#workspaces\s+button\.focused", {
                         "color": focus_hex,
                         "background-color": f"rgba({ar}, {ag}, {ab}, 0.58)",
@@ -1334,7 +2015,7 @@ def apply_waybar_palette(
                     }),
                     (r"#custom-ups\.online", {"color": "#00e65c"}),
                     (r"#custom-ups\.on-battery", {
-                        "color": wb_warn,
+                        "color": bar_warn,
                         "background-color": f"rgba({wr}, {wg}, {wb_c}, 0.18)",
                         "box-shadow": f"inset 0 0 4px rgba({wr}, {wg}, {wb_c}, 0.45)",
                     }),
@@ -1345,15 +2026,15 @@ def apply_waybar_palette(
                         "box-shadow": f"0 0 2.5px 0 rgba({cr}, {cg}, {cb}, 0.45), inset 0 0 5px 0 rgba({cr}, {cg}, {cb}, 0.45)",
                         "text-shadow": f"0 0 6px rgba({cr}, {cg}, {cb}, 0.85)",
                     }),
-                    (r"#custom-ups\.offline", {"color": wb_crit, "background-color": f"rgba({cr}, {cg}, {cb}, 0.14)"}),
-                    (r"#custom-printers\.printing", {"color": wb_acc}),
+                    (r"#custom-ups\.offline", {"color": bar_crit, "background-color": f"rgba({cr}, {cg}, {cb}, 0.14)"}),
+                    (r"#custom-printers\.printing", {"color": bar_acc}),
                     (r"#custom-printers\.warn", {
-                        "color": wb_warn,
+                        "color": bar_warn,
                         "background-color": f"rgba({wr}, {wg}, {wb_c}, 0.18)",
                         "box-shadow": f"inset 0 0 4px rgba({wr}, {wg}, {wb_c}, 0.45)",
                     }),
                     (r"#custom-printers\.crit,\s*#custom-printers\.offline", {
-                        "color": wb_crit,
+                        "color": bar_crit,
                         "background-color": f"rgba({cr}, {cg}, {cb}, 0.14)",
                     }),
                 ]
@@ -1366,45 +2047,24 @@ def apply_waybar_palette(
         except Exception:
             pass
 
-    if css_targets is not None or os.environ.get("NC_UI_OFFSCREEN") == "1":
+    if css_targets is not None or os.environ.get("NC_UI_OFFSCREEN") == "1" or not reload_bar:
         return True
-    if force_palette:
-        wb_conf = os.path.join(get_waybar_config_dir(), "config.jsonc")
-        if os.path.isfile(wb_conf):
-            try:
-                import json as _json
-                with open(wb_conf, "r", encoding="utf-8") as f:
-                    wb_data = _json.load(f)
-                if isinstance(wb_data, dict):
-                    changed_wb = False
-                    for mk, mv in wb_data.items():
-                        if isinstance(mv, dict) and mk.startswith("custom/") and mk not in ("custom/media", "custom/nc-spacer-l", "custom/nc-spacer-r"):
-                            if mv.get("tooltip") is False:
-                                mv["tooltip"] = True
-                                mv["tooltip-format"] = ""
-                                changed_wb = True
-                    if changed_wb:
-                        tmp_wb = f"{wb_conf}.tmp.{os.getpid()}"
-                        with open(tmp_wb, "w", encoding="utf-8") as f:
-                            _json.dump(wb_data, f, indent=4)
-                        os.replace(tmp_wb, wb_conf)
-            except Exception:
-                pass
-    try:
-        subprocess.Popen(
-            ["pkill", "-SIGUSR2", "waybar"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        return True
-    except Exception:
-        return False
+    return reload_active_bar(css_only=True)
 
 
-def apply_waybar_transparency(sync_opacity: bool = None, sync_color: bool = None) -> bool:
-    return apply_waybar_palette(sync_opacity=sync_opacity, sync_color=sync_color, force_palette=False)
+def apply_bar_transparency(
+    sync_opacity: bool = None,
+    sync_color: bool = None,
+    sync_radius: bool = False,
+    reload_bar: bool = True,
+) -> bool:
+    return apply_bar_palette(
+        sync_opacity=sync_opacity,
+        sync_color=sync_color,
+        force_palette=False,
+        sync_radius=sync_radius,
+        reload_bar=reload_bar,
+    )
 
 
 def _set_theme_opacity_pct(key: str, opacity_pct: int, save_key: str, lo_pct: int = 0) -> int:
@@ -1421,7 +2081,7 @@ def _set_theme_opacity_pct(key: str, opacity_pct: int, save_key: str, lo_pct: in
     return clamped
 
 
-def set_ui_transparency_pct(opacity_pct: int, sync_waybar: bool = False) -> int:
+def set_ui_transparency_pct(opacity_pct: int, sync_bar: bool = False) -> int:
     from core import probe
     from core.state import STATE
     clamped = max(5, min(100, int(opacity_pct)))
@@ -1441,8 +2101,8 @@ def set_ui_transparency_pct(opacity_pct: int, sync_waybar: bool = False) -> int:
 
     probe.enqueue_latest("theme_window_op_save", _persist, debounce_ms=150)
 
-    if sync_waybar is True:
-        apply_waybar_transparency(sync_opacity=True, sync_color=get_waybar_sync_color())
+    if sync_bar is True:
+        apply_bar_transparency(sync_opacity=True, sync_color=get_bar_sync_color())
     return clamped
 
 
@@ -1462,7 +2122,7 @@ def set_hover_help_opacity_pct(opacity_pct: int) -> int:
     return _set_theme_opacity_pct("hover_help_opacity", opacity_pct, "theme_hover_help_op_save")
 
 
-def set_surface_bg(hex_color: str, sync_waybar: bool = False) -> str:
+def set_surface_bg(hex_color: str, sync_bar: bool = False) -> str:
     norm_hex = _norm_hex_color(hex_color, get_surface_bg_hex())
     r, g, b = _hex_to_rgb(norm_hex)
     alpha = get_window_opacity()
@@ -1475,26 +2135,26 @@ def set_surface_bg(hex_color: str, sync_waybar: bool = False) -> str:
     _update_toml_key_in_section("colors", "surface_bg", f'"{norm_hex}"', target_files=targets, create_fallback=True)
     _update_toml_key_in_section("colors", "window_bg", f'"{new_rgba}"', target_files=targets, create_fallback=True)
 
-    if sync_waybar is True:
-        apply_waybar_transparency(sync_opacity=get_waybar_sync_opacity(), sync_color=True)
+    if sync_bar is True:
+        apply_bar_transparency(sync_opacity=get_bar_sync_opacity(), sync_color=True)
     return norm_hex
 
 
-def set_waybar_sync_opacity(enabled: bool, sync_waybar: bool = False) -> bool:
+def set_bar_sync_opacity(enabled: bool, sync_bar: bool = False) -> bool:
     val = bool(enabled)
-    THEME.setdefault("colors", {})["waybar_sync_opacity"] = val
-    _update_toml_key_in_section("colors", "waybar_sync_opacity", "true" if val else "false", target_files=_theme_toml_targets(), create_fallback=True)
-    if val and sync_waybar is True:
-        apply_waybar_transparency(sync_opacity=True, sync_color=get_waybar_sync_color())
+    THEME.setdefault("colors", {})["bar_sync_opacity"] = val
+    _update_toml_key_in_section("colors", "bar_sync_opacity", "true" if val else "false", target_files=_theme_toml_targets(), create_fallback=True)
+    if val and sync_bar is True:
+        apply_bar_transparency(sync_opacity=True, sync_color=get_bar_sync_color())
     return val
 
 
-def set_waybar_sync_color(enabled: bool, sync_waybar: bool = False) -> bool:
+def set_bar_sync_color(enabled: bool, sync_bar: bool = False) -> bool:
     val = bool(enabled)
-    THEME.setdefault("colors", {})["waybar_sync_color"] = val
-    _update_toml_key_in_section("colors", "waybar_sync_color", "true" if val else "false", target_files=_theme_toml_targets(), create_fallback=True)
-    if val and sync_waybar is True:
-        apply_waybar_transparency(sync_opacity=get_waybar_sync_opacity(), sync_color=True)
+    THEME.setdefault("colors", {})["bar_sync_color"] = val
+    _update_toml_key_in_section("colors", "bar_sync_color", "true" if val else "false", target_files=_theme_toml_targets(), create_fallback=True)
+    if val and sync_bar is True:
+        apply_bar_transparency(sync_opacity=get_bar_sync_opacity(), sync_color=True)
     return val
 
 
@@ -1529,7 +2189,21 @@ def is_inner_rounded_box_style(box_style: str = None) -> bool:
 
 
 def get_effective_window_radius() -> int:
-    return 16 if is_rounded_box_style() else 0
+    default_rad = 16 if is_rounded_box_style() else 0
+    try:
+        return max(0, min(32, int((THEME.get("geometry") or {}).get("window_border_radius", default_rad))))
+    except Exception:
+        return default_rad
+
+
+def get_concentric_inner_radius(inner_pad: int | None = None) -> float:
+    """Compute inner box corner radius concentric with the outer window border radius."""
+    r_out = float(get_effective_window_radius())
+    if r_out <= 0.5:
+        return 0.0
+    pad = float(get_layout_margins()[0] if inner_pad is None else inner_pad)
+    bw = float((THEME.get("geometry") or {}).get("window_border_width", 1))
+    return max(0.0, r_out - bw - pad)
 
 
 def color_for_pct(pct: float) -> str:

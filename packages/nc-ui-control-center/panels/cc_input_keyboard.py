@@ -205,7 +205,7 @@ def _build_layout_standard(cc_panel, canvas: Canvas, st: dict) -> list:
         for ok_code, ok_lbl in opts:
             is_on = ok_code in cur_opts
             b.add_kv(ok_lbl, SelectPill(t("common.on") if is_on else t("common.off"), f"cc_kbd:toggle_opt:{ok_code}", selected=is_on))
-        b.add_kv(t("cc_keyboard.waybar_plugin"), Txt(t("cc_keyboard.use_custom_kb_layout_in_waybar_lay"), role="schema"), right_markup=ActionBtn(t("cc_keyboard.waybar_plugins"), "ui:open_settings:waybar", tone="neutral"))
+        b.add_kv(t("cc_keyboard.bar_plugin"), Txt(t("cc_keyboard.use_custom_kb_layout_in_bar_lay"), role="schema"), right_markup=ActionBtn(t("cc_keyboard.bar_plugins"), "ui:open_settings:bar", tone="neutral"))
 
     box.add_collapsible(cc_panel, "kbd_xkb_opts", t("cc_keyboard.xkb_switch_modifier_options"), _build_xkb_opts)
     box.add_row(" ")

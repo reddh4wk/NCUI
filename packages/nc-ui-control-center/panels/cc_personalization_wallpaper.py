@@ -38,9 +38,13 @@ from panels.cc_engine_personalization import (
     WALL_DIR,
     _feedback_cards,
     _find_media_file,
+    _fmt_cm_burn,
+    _fmt_cm_burn_random,
+    _fmt_cm_burn_speed,
     _fmt_cm_glow,
     _fmt_cm_parallax,
     _fmt_cm_var,
+    _get_editor_draft_spec,
     _get_niri_outputs,
     _norm_cm_decay,
     _norm_cm_density,
@@ -50,6 +54,7 @@ from panels.cc_engine_personalization import (
     _norm_cm_tail,
     _resolve_solid_hex,
     _resolve_yt_source,
+    detect_active_cm_preset,
     get_ncmatrix_live_cpu_usage,
     count_folder_media,
     detect_media_kind,
@@ -314,9 +319,10 @@ class _MiniMatrixSim:
         length = _ncm_pick_length(self.rows, rate, tail_mode, rng)
         head_mix = rng.randrange(256)
         color_seed = rng.randrange(251)
+        burn_seed = rng.randrange(256)
         glyphs = [0] * self.rows
         glyphs[0] = rng.randrange(self.n_glyphs)
-        tr = [0, length, real_step_ms, 0.0, rel, head_mix, 1.0, color_seed, glyphs]
+        tr = [0, length, real_step_ms, 0.0, rel, head_mix, 1.0, color_seed, glyphs, burn_seed]
         self._calc_lum(tr, spd_var, parallax_str)
         self.cols[k].append(tr)
         return length
@@ -673,6 +679,9 @@ class NiriDesktopPreviewMap(Gtk.EventBox):
             glow_v = max(0.0, min(1.0, float(st.get("glow", "0.80") or 0.80)))
         except (TypeError, ValueError):
             glow_v = 0.80
+        burn_s = max(0.0, min(1.0, float(_fmt_cm_burn(st.get("burn_strength", "0.00")))))
+        burn_spd = max(-1.0, min(1.0, float(_fmt_cm_burn_speed(st.get("burn_speed", "0.5")))))
+        burn_rnd = max(0.0, min(1.0, float(_fmt_cm_burn_random(st.get("burn_random", "0.45")))))
         decay_m = str(st.get("decay_mode", "exponential") or "exponential").strip().lower()
         shimmer_m = str(st.get("shimmer", "insane") or "insane").strip().lower()
         mirror_m = str(st.get("mirror", "random") or "random").strip().lower()
@@ -744,7 +753,29 @@ class NiriDesktopPreviewMap(Gtk.EventBox):
                 head_mix = tr[5]
                 c_seed_tr = tr[7]
                 tg = tr[8]
+                burn_seed = tr[9]
                 denom = tlen + 1
+
+                burn_rate = 0.0
+                if burn_s > 0.001:
+                    rel_t = tr[4]
+                    abs_rel = 1.0 - max(0.0, min(1.0, (tr[2] - 20.0) / 380.0))
+                    eff_rel = (0.78 * rel_t + 0.22 * abs_rel) if spd_var > 0.01 else abs_rel
+                    if burn_spd >= 0.0:
+                        spd_mult = (1.0 - burn_spd) + burn_spd * (0.15 + 1.85 * eff_rel)
+                    else:
+                        av = -burn_spd
+                        spd_mult = (1.0 - av) + av * (0.15 + 1.85 * (1.0 - eff_rel))
+                    rand_mult = 1.0
+                    if burn_rnd > 0.001:
+                        u_b = burn_seed / 255.0
+                        cutoff = 0.45 * burn_rnd
+                        if u_b <= cutoff:
+                            rand_mult = 0.0
+                        else:
+                            t_u = (u_b - cutoff) / max(0.05, 1.0 - cutoff)
+                            rand_mult = (1.0 - burn_rnd) + burn_rnd * (t_u * 1.9)
+                    burn_rate = burn_s * spd_mult * rand_mult
 
                 for r in range(r_start, r_end + 1):
                     dist = hr - r
@@ -757,16 +788,26 @@ class NiriDesktopPreviewMap(Gtk.EventBox):
                             li = 255
                         d_a = decay_lut[li] * bright
 
+                    burn_life = 1.0
+                    if burn_rate > 0.001 and rows > 1:
+                        bd = (r / float(rows - 1)) * (burn_rate * 2.15)
+                        if bd >= 1.0:
+                            continue
+                        burn_life = (1.0 - bd) ** 1.65
+                        d_a *= burn_life
+                        if d_a < 0.015:
+                            continue
+
                     wh_mix = 0.0
                     if is_hd:
                         if head_mode == "white":
-                            wh_mix = 1.0
+                            wh_mix = 1.0 if burn_life >= 0.85 else (burn_life * burn_life)
                         elif head_mode == "blend":
                             s_par = parallax_str * 2.0
                             min_br = (28.0 / 255.0) if s_par <= 1.0 else ((28.0 - (s_par - 1.0) * 16.0) / 255.0)
                             lum_n = max(0.0, min(1.0, (bright - min_br) / (1.0 - min_br)))
                             range_f = (lum_n * lum_n) if s_par <= 1.0 else (lum_n ** (1.0 + s_par))
-                            wh_mix = (head_mix / 255.0) * range_f
+                            wh_mix = (head_mix / 255.0) * range_f * (burn_life * burn_life)
 
                     gi = tg[r] % ng
                     cur_f = row_fade[r]
@@ -1711,12 +1752,24 @@ def _build_wallpaper_standard(cc_panel, canvas: Canvas) -> list:
 
     elif ncm_avail:
         cm_cs = str(STATE.get("desktop", "cm_charset", "katakana") or "katakana")
-        cm_spd = str(STATE.get("desktop", "cm_speed", "3") or "3")
+        cm_spd = max(1, min(10, int(STATE.get("desktop", "cm_speed", "3") or 3)))
         cm_sz = str(STATE.get("desktop", "cm_size", "6") or "6")
         cm_tr = str(STATE.get("desktop", "cm_trans", "flow") or "flow")
 
         cfg_box.add_section(t("cc_personalization.ncmatrix_native_wayland_shader_asci"))
         cfg_box.add_row(" ")
+
+        active_preset = detect_active_cm_preset(_get_editor_draft_spec())
+        preset_pills = " ".join(
+            SelectPill(
+                t(f"cc_personalization.wp_cm_preset_{pk}"),
+                f"cc_desk:cm_preset:{pk}",
+                selected=(active_preset == pk),
+                style="secondary",
+            )
+            for pk in ("minimal", "classic", "nightcity", "meteor")
+        )
+        cfg_box.add_kv(t("cc_personalization.wp_cm_preset"), preset_pills)
 
         kata_ok = has_katakana_font()
         if cm_cs == "katakana" and not kata_ok:
@@ -1764,21 +1817,19 @@ def _build_wallpaper_standard(cc_panel, canvas: Canvas) -> list:
         if hex_err:
             cfg_box.add_row(f"  {Txt(hex_err, role='crit')}")
 
-        cm_head = str(STATE.get("desktop", "cm_head_color", "blend") or "blend").strip().lower()
-        if cm_head not in ("white", "match", "blend"):
-            cm_head = "blend"
-        head_pills = " ".join([
-            SelectPill(t("cc_personalization.wp_cm_head_white"), "cc_desk:cm_head:white", selected=(cm_head == "white"), style="secondary"),
-            SelectPill(t("cc_personalization.wp_cm_head_match"), "cc_desk:cm_head:match", selected=(cm_head == "match"), style="secondary"),
-            SelectPill(t("cc_personalization.wp_cm_head_blend"), "cc_desk:cm_head:blend", selected=(cm_head == "blend"), style="secondary"),
-        ])
-        cfg_box.add_kv(t("cc_personalization.wp_cm_head_color"), head_pills)
-
-        spd_pills = " ".join(
-            SelectPill(str(s), f"cc_desk:cm_spd:{s}", selected=(cm_spd == str(s)), style="secondary")
-            for s in range(1, 11)
+        spd_slider = Slider(
+            cm_spd,
+            "cc_desk:cm_spd",
+            min_val=1,
+            max_val=10,
+            width=27,
+            show_pct=False,
+            step=1,
         )
-        cfg_box.add_kv(t("cc_personalization.speed_level"), spd_pills)
+        cfg_box.add_kv(
+            t("cc_personalization.speed_level"),
+            f"{spd_slider} {Txt(f'{cm_spd}/10', role='val')}",
+        )
 
         raw_cm_spawn = STATE.get("desktop", "cm_spawn_rate", "0.7")
         try:
@@ -1804,106 +1855,144 @@ def _build_wallpaper_standard(cc_panel, canvas: Canvas) -> list:
             for sz in ("6", "8", "9", "10", "12", "14", "16", "20")
         )
         cfg_box.add_kv(t("cc_personalization.wp_cm_font_size"), sz_pills)
+        cfg_box.add_row(" ")
 
-        cm_var_s = _fmt_cm_var(STATE.get("desktop", "cm_speed_variance", "6.0"))
-        cm_var = float(cm_var_s)
+        mod_depth = bool(STATE.get("desktop", "cm_mod_depth", True))
+        mod_burn = bool(STATE.get("desktop", "cm_mod_burn", False))
+        mod_optics = bool(STATE.get("desktop", "cm_mod_optics", True))
+        mod_glyphs = bool(STATE.get("desktop", "cm_mod_glyphs", True))
+
+        cm_var = float(_fmt_cm_var(STATE.get("desktop", "cm_speed_variance", "6.0")))
         cm_ov = _norm_cm_overlap(STATE.get("desktop", "cm_overlap", "hybrid"))
-        cm_par_s = _fmt_cm_parallax(STATE.get("desktop", "cm_parallax", "0.40"))
-        cm_par = float(cm_par_s)
-        cm_glow_s = _fmt_cm_glow(STATE.get("desktop", "cm_glow", "0.80"))
-        cm_glow = float(cm_glow_s)
+        cm_par = float(_fmt_cm_parallax(STATE.get("desktop", "cm_parallax", "0.40")))
+
+        cm_burn = float(_fmt_cm_burn(STATE.get("desktop", "cm_burn_strength", "0.55")))
+        cm_burn_spd = float(_fmt_cm_burn_speed(STATE.get("desktop", "cm_burn_speed", "0.5")))
+        cm_burn_rnd = float(_fmt_cm_burn_random(STATE.get("desktop", "cm_burn_random", "0.45")))
+
+        cm_glow = float(_fmt_cm_glow(STATE.get("desktop", "cm_glow", "0.80")))
         cm_dec = _norm_cm_decay(STATE.get("desktop", "cm_decay", "exponential"))
+        cm_head = str(STATE.get("desktop", "cm_head_color", "blend") or "blend").strip().lower()
+        if cm_head not in ("white", "match", "blend"):
+            cm_head = "blend"
+        cm_tail = _norm_cm_tail(STATE.get("desktop", "cm_tail_len", "normal"))
+
         cm_shim = _norm_cm_shimmer(STATE.get("desktop", "cm_shimmer", "insane"))
         cm_mir = _norm_cm_mirror(STATE.get("desktop", "cm_mirror", "random"))
-        cm_tail = _norm_cm_tail(STATE.get("desktop", "cm_tail_len", "normal"))
         cm_dens = _norm_cm_density(STATE.get("desktop", "cm_col_density", "dense"))
 
-        def _build_cm_adv(b: Box) -> None:
-            b.add_row(" ")
-            var_slider = Slider(
-                cm_var,
-                "cc_desk:cm_var",
-                min_val=0.0,
-                max_val=10.0,
-                width=30,
-                show_pct=False,
-                step=0.5,
-            )
-            b.add_kv(t("cc_personalization.wp_cm_speed_var"), f"{var_slider} {Txt(f'±{cm_var:.1f}', role='val')}")
+        def _add_mod_row(key_k: str, mod_id: str, enabled: bool, summary_txt: str) -> None:
+            pills = " ".join([
+                SelectPill(t("common.on"), f"cc_desk:cm_mod:{mod_id}:1", selected=enabled, style="secondary"),
+                SelectPill(t("common.off"), f"cc_desk:cm_mod:{mod_id}:0", selected=(not enabled), style="secondary"),
+            ])
+            right = Txt(summary_txt, role="schema") if enabled else Txt(t("cc_personalization.wp_cm_mod_disabled"), role="inactive")
+            cfg_box.add_kv(t(key_k), pills, right_markup=right)
+
+        cfg_box.add_section(t("cc_personalization.wp_cm_modules_sec"))
+        cfg_box.add_row(" ")
+
+        _add_mod_row(
+            "cc_personalization.wp_cm_mod_depth",
+            "depth",
+            mod_depth,
+            t("cc_personalization.wp_cm_mod_depth_sum", p0=f"{cm_var:.1f}", p1=str(int(round(cm_par * 100))), p2=t(f"cc_personalization.wp_cm_overlap_{cm_ov}")),
+        )
+        if mod_depth:
+            var_slider = Slider(cm_var, "cc_desk:cm_var", min_val=0.0, max_val=10.0, width=30, show_pct=False, step=0.5)
+            cfg_box.add_kv(t("cc_personalization.wp_cm_speed_var"), f"{var_slider} {Txt(f'±{cm_var:.1f}', role='val')}")
+
+            par_slider = Slider(cm_par, "cc_desk:cm_parallax", min_val=0.0, max_val=1.0, width=30, show_pct=False, step=0.05)
+            cfg_box.add_kv(t("cc_personalization.wp_cm_parallax"), f"{par_slider} {Txt(f'{int(round(cm_par * 100))}%', role='val')}")
 
             ov_pills = " ".join(
                 SelectPill(t(f"cc_personalization.wp_cm_overlap_{ov}"), f"cc_desk:cm_overlap:{ov}", selected=(cm_ov == ov), style="secondary")
                 for ov in ("hybrid", "parallax", "additive")
             )
-            b.add_kv(t("cc_personalization.wp_cm_overlap"), ov_pills)
+            cfg_box.add_kv(t("cc_personalization.wp_cm_overlap"), ov_pills)
 
-            par_slider = Slider(
-                cm_par,
-                "cc_desk:cm_parallax",
-                min_val=0.0,
-                max_val=1.0,
-                width=30,
-                show_pct=False,
-                step=0.05,
-            )
-            b.add_kv(t("cc_personalization.wp_cm_parallax"), f"{par_slider} {Txt(f'{int(round(cm_par * 100))}%', role='val')}")
+        if cm_burn_spd > 0.05:
+            burn_spd_lbl = f"+{int(round(cm_burn_spd * 100))}% ({t('cc_personalization.wp_cm_burn_fast')})"
+        elif cm_burn_spd < -0.05:
+            burn_spd_lbl = f"{int(round(cm_burn_spd * 100))}% ({t('cc_personalization.wp_cm_burn_slow')})"
+        else:
+            burn_spd_lbl = f"0% ({t('cc_personalization.wp_cm_burn_neutral')})"
 
-            glow_slider = Slider(
-                cm_glow,
-                "cc_desk:cm_glow",
-                min_val=0.0,
-                max_val=1.0,
-                width=30,
-                show_pct=False,
-                step=0.05,
-            )
-            b.add_kv(t("cc_personalization.wp_cm_glow"), f"{glow_slider} {Txt(f'{int(round(cm_glow * 100))}%', role='val')}")
+        _add_mod_row(
+            "cc_personalization.wp_cm_mod_burn",
+            "burn",
+            mod_burn,
+            t("cc_personalization.wp_cm_mod_burn_sum", p0=str(int(round(cm_burn * 100))), p1=f"{int(round(cm_burn_spd * 100)):+d}%", p2=str(int(round(cm_burn_rnd * 100)))),
+        )
+        if mod_burn:
+            burn_slider = Slider(cm_burn, "cc_desk:cm_burn", min_val=0.0, max_val=1.0, width=30, show_pct=False, step=0.05)
+            cfg_box.add_kv(t("cc_personalization.wp_cm_burn_strength"), f"{burn_slider} {Txt(f'{int(round(cm_burn * 100))}%', role='val')}")
+
+            burn_spd_slider = Slider(cm_burn_spd, "cc_desk:cm_burn_spd", min_val=-1.0, max_val=1.0, width=30, show_pct=False, step=0.1)
+            cfg_box.add_kv(t("cc_personalization.wp_cm_burn_speed"), f"{burn_spd_slider} {Txt(burn_spd_lbl, role='val')}")
+
+            burn_rnd_slider = Slider(cm_burn_rnd, "cc_desk:cm_burn_rnd", min_val=0.0, max_val=1.0, width=30, show_pct=False, step=0.05)
+            cfg_box.add_kv(t("cc_personalization.wp_cm_burn_random"), f"{burn_rnd_slider} {Txt(f'{int(round(cm_burn_rnd * 100))}%', role='val')}")
+
+        _add_mod_row(
+            "cc_personalization.wp_cm_mod_optics",
+            "optics",
+            mod_optics,
+            t("cc_personalization.wp_cm_mod_optics_sum", p0=str(int(round(cm_glow * 100))), p1=t(f"cc_personalization.wp_cm_decay_{cm_dec}"), p2=t(f"cc_personalization.wp_cm_tail_{cm_tail}")),
+        )
+        if mod_optics:
+            glow_slider = Slider(cm_glow, "cc_desk:cm_glow", min_val=0.0, max_val=1.0, width=30, show_pct=False, step=0.05)
+            cfg_box.add_kv(t("cc_personalization.wp_cm_glow"), f"{glow_slider} {Txt(f'{int(round(cm_glow * 100))}%', role='val')}")
 
             dec_pills = " ".join(
                 SelectPill(t(f"cc_personalization.wp_cm_decay_{dm}"), f"cc_desk:cm_decay:{dm}", selected=(cm_dec == dm), style="secondary")
                 for dm in ("exponential", "linear")
             )
-            b.add_kv(t("cc_personalization.wp_cm_decay"), dec_pills)
+            cfg_box.add_kv(t("cc_personalization.wp_cm_decay"), dec_pills)
 
-            shim_pills = " ".join(
-                SelectPill(t(f"cc_personalization.wp_cm_shimmer_{sh}"), f"cc_desk:cm_shimmer:{sh}", selected=(cm_shim == sh), style="secondary")
-                for sh in ("off", "low", "med", "high", "insane")
-            )
-            b.add_kv(t("cc_personalization.wp_cm_shimmer"), shim_pills)
-
-            mir_pills = " ".join(
-                SelectPill(t(f"cc_personalization.wp_cm_mirror_{mm}"), f"cc_desk:cm_mirror:{mm}", selected=(cm_mir == mm), style="secondary")
-                for mm in ("off", "on", "random")
-            )
-            b.add_kv(t("cc_personalization.wp_cm_mirror"), mir_pills)
+            head_pills = " ".join([
+                SelectPill(t("cc_personalization.wp_cm_head_white"), "cc_desk:cm_head:white", selected=(cm_head == "white"), style="secondary"),
+                SelectPill(t("cc_personalization.wp_cm_head_match"), "cc_desk:cm_head:match", selected=(cm_head == "match"), style="secondary"),
+                SelectPill(t("cc_personalization.wp_cm_head_blend"), "cc_desk:cm_head:blend", selected=(cm_head == "blend"), style="secondary"),
+            ])
+            cfg_box.add_kv(t("cc_personalization.wp_cm_head_color"), head_pills)
 
             tail_pills = " ".join(
                 SelectPill(t(f"cc_personalization.wp_cm_tail_{tl}"), f"cc_desk:cm_tail:{tl}", selected=(cm_tail == tl), style="secondary")
                 for tl in ("short", "normal", "long")
             )
-            b.add_kv(t("cc_personalization.wp_cm_tail_len"), tail_pills)
+            cfg_box.add_kv(t("cc_personalization.wp_cm_tail_len"), tail_pills)
+
+        _add_mod_row(
+            "cc_personalization.wp_cm_mod_glyphs",
+            "glyphs",
+            mod_glyphs,
+            t("cc_personalization.wp_cm_mod_glyphs_sum", p0=t(f"cc_personalization.wp_cm_shimmer_{cm_shim}"), p1=t(f"cc_personalization.wp_cm_mirror_{cm_mir}"), p2=t(f"cc_personalization.wp_cm_density_{cm_dens}")),
+        )
+        if mod_glyphs:
+            shim_pills = " ".join(
+                SelectPill(t(f"cc_personalization.wp_cm_shimmer_{sh}"), f"cc_desk:cm_shimmer:{sh}", selected=(cm_shim == sh), style="secondary")
+                for sh in ("off", "low", "med", "high", "insane")
+            )
+            cfg_box.add_kv(t("cc_personalization.wp_cm_shimmer"), shim_pills)
+
+            mir_pills = " ".join(
+                SelectPill(t(f"cc_personalization.wp_cm_mirror_{mm}"), f"cc_desk:cm_mirror:{mm}", selected=(cm_mir == mm), style="secondary")
+                for mm in ("off", "on", "random")
+            )
+            cfg_box.add_kv(t("cc_personalization.wp_cm_mirror"), mir_pills)
 
             dens_pills = " ".join(
                 SelectPill(t(f"cc_personalization.wp_cm_density_{dn}"), f"cc_desk:cm_density:{dn}", selected=(cm_dens == dn), style="secondary")
                 for dn in ("classic", "dense")
             )
-            b.add_kv(t("cc_personalization.wp_cm_col_density"), dens_pills)
+            cfg_box.add_kv(t("cc_personalization.wp_cm_col_density"), dens_pills)
 
             tr_pills = " ".join(
                 SelectPill(t(f"cc_personalization.wp_ncmatrix_trans_{tr}"), f"cc_desk:cm_trans:{tr}", selected=(cm_tr == tr), style="secondary")
                 for tr in ("flow", "drain", "instant")
             )
-            b.add_kv(t("cc_personalization.wp_ncmatrix_transition"), tr_pills)
-
-        adv_summary = t(
-            "cc_personalization.wp_cm_adv_summary",
-            p0=f"{cm_var:.1f}",
-            p1=t(f"cc_personalization.wp_cm_overlap_{cm_ov}"),
-            p2=str(int(round(cm_glow * 100))),
-            p3=t(f"cc_personalization.wp_cm_tail_{cm_tail}"),
-        )
-        cfg_box.add_row(" ")
-        cfg_box.add_collapsible(cc_panel, "wp_cm_adv_open", t("cc_personalization.wp_cm_adv_section"), _build_cm_adv, summary=adv_summary)
+            cfg_box.add_kv(t("cc_personalization.wp_ncmatrix_transition"), tr_pills)
 
         cfg_box.add_row(" ")
         cfg_box.add_row(f"  {Txt('ℹ', role='schema')} {Txt(t('cc_personalization.wp_ncmatrix_efficiency_note'), role='inactive')}")

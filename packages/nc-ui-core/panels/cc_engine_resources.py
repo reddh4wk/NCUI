@@ -1841,11 +1841,21 @@ def handle_cc_resources_key_press(cc_panel, event) -> bool:
     if sess is None:
         return False
 
+    if (is_shift and kv == Gdk.KEY_Escape) or (is_ctrl and not is_shift and not is_alt and kv == Gdk.KEY_bracketright):
+        set_active_tui("", shell=getattr(cc_panel, "shell", None))
+        sh = getattr(cc_panel, "shell", None)
+        if sh is not None and hasattr(sh, "refresh_tui_focus_visual"):
+            sh.refresh_tui_focus_visual()
+        return True
+
     if kv == Gdk.KEY_Escape:
         if sess.has_selection():
             sess.clear_selection()
             return True
-        set_active_tui("", shell=getattr(cc_panel, "shell", None))
+        if not sess.alive:
+            set_active_tui("", shell=getattr(cc_panel, "shell", None))
+            return True
+        sess.send_vterm_key(VTERM_KEY_ESCAPE, VTERM_MOD_ALT if is_alt else 0)
         return True
 
     # Copy shortcuts (work even after command exit)

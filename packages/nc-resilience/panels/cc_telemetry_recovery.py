@@ -243,11 +243,15 @@ def _build_recovery_golden_card(data: dict, rec_cfg: dict) -> Box:
     nas_mounted = data["nas_mounted"]
     golden_list = data["golden_images"]
     vmap = data["golden_verified"]
+    verifying = str(data.get("golden_verifying") or "")
 
-    hdr_acts = [
+    hdr_acts = []
+    if verifying:
+        hdr_acts.append(Badge(t("cc_system.rescue_busy_badge", p0="SHA256"), style="warn"))
+    hdr_acts.extend([
         ActionBtn(t("cc_system.btn_dc_save_img"), "cc_sys:dc_golden_save", tone="apply"),
         ActionBtn(t("cc_system.btn_dc_restore_img"), "cc_sys:dc_golden_restore", tone="warn"),
-    ]
+    ])
     box = Box(t("cc_system.rescue_golden_box", p0=len(golden_list)), icon="\uf0c7", actions=hdr_acts, highlighted=False)
     box.add_row(" ")
 
@@ -282,13 +286,29 @@ def _build_recovery_golden_card(data: dict, rec_cfg: dict) -> Box:
             sz_h = str(gi.get("size") or "-")
             meta_s = f"{sz_h} · {gi['vg']}" if gi.get("vg") and gi["vg"] != "-" else sz_h
             ver = vmap.get(nm)
-            if ver is True:
+            has_sha = bool(gi.get("has_sha256", True))
+            is_checking = bool(verifying and verifying == nm)
+            if is_checking:
+                st_cell = Badge(t("cc_system.golden_verifying_state"), style="warn")
+            elif ver is True:
                 st_cell = StateBadge(True, t("cc_system.golden_verified_ok"))
             elif ver is False:
                 st_cell = Badge(t("cc_system.golden_verify_err"), style="crit")
+            elif not has_sha:
+                st_cell = Txt(t("cc_system.golden_no_sha256"), role="inactive")
             else:
                 st_cell = Txt(t("cc_system.golden_unverified"), role="schema")
-            act_cell = ActionBtn(t("cc_system.golden_verify_btn"), f"cc_sys:golden_verify:{nm}", tone="neutral", min_chars=15)
+
+            if is_checking:
+                act_cell = Txt(t("cc_system.golden_verifying_act"), role="attention")
+            elif not has_sha:
+                act_cell = Txt("—", role="inactive")
+            elif verifying:
+                act_cell = Txt(t("cc_system.golden_verify_wait"), role="inactive")
+            elif ver is True:
+                act_cell = ActionBtn(t("cc_system.golden_reverify_btn"), f"cc_sys:golden_verify:{nm}", tone="muted")
+            else:
+                act_cell = ActionBtn(t("cc_system.golden_verify_btn"), f"cc_sys:golden_verify:{nm}", tone="neutral")
             g_rows.append([
                 Txt(gi.get("title") or nm, role="focus"),
                 Txt(gi["date"], role="schema"),
@@ -298,7 +318,7 @@ def _build_recovery_golden_card(data: dict, rec_cfg: dict) -> Box:
             ])
         box.add_table(
             headers=[t("cc_system.golden_col_img"), t("cc_system.snap_col_date"), t("cc_system.golden_col_meta"), t("cc_system.col_state"), t("cc_system.col_actions")],
-            widths=[22, 14, 14, 14, 18],
+            widths=["flex", 13, 14, 14, 19],
             rows=g_rows,
             aligns=["left", "left", "left", "left", "right"],
         )

@@ -54,6 +54,7 @@ BUNDLED_HELPERS = (
     "nc-chroot",
     "nc-golden",
     "nc-disks",
+    "nc-keyd",
 )
 
 DEFAULT_POSTURE_CFG: dict = {
@@ -297,6 +298,7 @@ def _seed_defaults() -> dict:
             "pacman_hook_auto": hook_default,
         },
         "vault": {
+            "name": "",
             "protocol": v_det["protocol"],
             "host": v_det["host"],
             "mountpoint": v_det["mountpoint"],
@@ -309,10 +311,13 @@ def _seed_defaults() -> dict:
             "port": "",
             "mount_opts": "",
             "shares": list(v_det["shares"]),
+            "automount": False,
+            "automount_shares": [],
             "backup_root_subdir": v_det["backup_root_subdir"],
             "sync_paths": [],
             "pkglist_subdir": v_det["pkglist_subdir"],
         },
+        "nas": {},
         "recovery": {
             "uki_name": rec_uki,
             "sign_sbctl": True,
@@ -321,17 +326,69 @@ def _seed_defaults() -> dict:
     }
 
 
+def _normalize_nas_table(
+    raw_tbl: dict | None,
+    *,
+    default_mp: str = "/nas",
+    default_creds: str = "/etc/samba/nas-cred",
+    default_name: str = "",
+) -> dict:
+    """Normalize a `[vault]` or `[nas.<id>]` configuration dictionary safely."""
+    src = raw_tbl if isinstance(raw_tbl, dict) else {}
+    proto = str(src.get("protocol") or "smb").strip().lower()
+    if proto not in ("smb", "nfs", "ssh", "local"):
+        proto = "smb"
+    mp = expand_user_token(str(src.get("mountpoint") or default_mp)).rstrip("/") or default_mp
+    vis = str(src.get("mount_visibility") or "symlink").strip().lower()
+    if vis not in ("symlink", "filemanager", "both", "none"):
+        vis = "symlink"
+    sym_dir = str(src.get("user_symlink_dir") if src.get("user_symlink_dir") is not None else "~/NAS").strip()
+    smb_ver = str(src.get("smb_version") or "auto").strip().lower()
+    if smb_ver not in ("auto", "3.1.1", "3.0", "2.1", "2.0", "1.0"):
+        smb_ver = "auto"
+    port_s = str(src.get("port") or "").strip()
+    port_ok = port_s if (port_s.isdigit() and 1 <= int(port_s) <= 65535) else ""
+    shares = [str(s).strip() for s in (src.get("shares") or []) if str(s).strip()] if isinstance(src.get("shares"), list) else []
+    am_raw = src.get("automount_shares")
+    am_shares = [str(s).strip() for s in am_raw if str(s).strip()] if isinstance(am_raw, list) else []
+    raw_am = src.get("automount", False)
+    if isinstance(raw_am, str):
+        am_bool = raw_am.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        am_bool = bool(raw_am)
+    return {
+        "name": str(src.get("name") or default_name).strip(),
+        "protocol": proto,
+        "host": str(src.get("host") or "").strip(),
+        "mountpoint": mp,
+        "mount_visibility": vis,
+        "user_symlink_dir": sym_dir,
+        "ssh_user": str(src.get("ssh_user") or "").strip(),
+        "remote_path": str(src.get("remote_path") or "").strip(),
+        "smb_creds_file": str(src.get("smb_creds_file") or default_creds).strip() or default_creds,
+        "smb_version": smb_ver,
+        "port": port_ok,
+        "mount_opts": str(src.get("mount_opts") or "").strip(),
+        "shares": shares,
+        "automount": am_bool,
+        "automount_shares": am_shares,
+    }
+
+
 def load_resilience_config() -> dict:
     """Load `/etc/ncui/resilience.toml` merged cleanly over hardware-seeded defaults."""
     seeds = _seed_defaults()
-    cfg = {sec: dict(tbl) for sec, tbl in seeds.items()}
+    cfg = {sec: (dict(tbl) if isinstance(tbl, dict) else {}) for sec, tbl in seeds.items()}
+    raw_nas: dict = {}
     if os.path.isfile(RESILIENCE_CONF_PATH):
         try:
             with open(RESILIENCE_CONF_PATH, "rb") as f:
                 raw = tomllib.load(f)
             if isinstance(raw, dict):
                 for sec, tbl in raw.items():
-                    if isinstance(tbl, dict) and sec in cfg and isinstance(cfg[sec], dict):
+                    if sec == "nas" and isinstance(tbl, dict):
+                        raw_nas = tbl
+                    elif isinstance(tbl, dict) and sec in cfg and isinstance(cfg[sec], dict):
                         for k, v in tbl.items():
                             if k in cfg[sec]:
                                 cfg[sec][k] = v
@@ -359,32 +416,35 @@ def load_resilience_config() -> dict:
     sn["pacman_hook_auto"] = bool(sn.get("pacman_hook_auto", True))
 
     vl = cfg["vault"]
-    proto = str(vl.get("protocol") or "smb").strip().lower()
-    if proto not in ("smb", "nfs", "ssh", "local"):
-        proto = "smb"
-    vl["protocol"] = proto
-    vl["mountpoint"] = expand_user_token(str(vl.get("mountpoint") or "/nas")).rstrip("/") or "/nas"
-    vis = str(vl.get("mount_visibility") or "symlink").strip().lower()
-    if vis not in ("symlink", "filemanager", "both", "none"):
-        vis = "symlink"
-    vl["mount_visibility"] = vis
-    vl["user_symlink_dir"] = str(vl.get("user_symlink_dir") if vl.get("user_symlink_dir") is not None else "~/NAS").strip()
-    smb_ver = str(vl.get("smb_version") or "auto").strip().lower()
-    if smb_ver not in ("auto", "3.1.1", "3.0", "2.1", "2.0", "1.0"):
-        smb_ver = "auto"
-    vl["smb_version"] = smb_ver
-    port_s = str(vl.get("port") or "").strip()
-    vl["port"] = port_s if (port_s.isdigit() and 1 <= int(port_s) <= 65535) else ""
-    vl["mount_opts"] = str(vl.get("mount_opts") or "").strip()
+    norm_vl = _normalize_nas_table(vl, default_mp="/nas", default_creds="/etc/samba/nas-cred", default_name="")
+    vl.update(norm_vl)
     for fill_k in ("host", "shares", "backup_root_subdir", "pkglist_subdir"):
         if not vl.get(fill_k) and seeds["vault"].get(fill_k):
             vl[fill_k] = seeds["vault"][fill_k]
     if not isinstance(vl.get("shares"), list):
         vl["shares"] = []
+    if not isinstance(vl.get("automount_shares"), list):
+        vl["automount_shares"] = []
     if not vl.get("backup_root_subdir"):
         vl["backup_root_subdir"] = "ncui-vault"
     if not vl.get("pkglist_subdir"):
         vl["pkglist_subdir"] = f"{str(vl['backup_root_subdir']).rstrip('/')}/pkglists"
+
+    nas_out: dict[str, dict] = {}
+    for nid in sorted(raw_nas.keys()):
+        sid = str(nid).strip().lower()
+        if not re.match(r"^[a-z0-9][a-z0-9_-]{0,23}$", sid) or sid == "vault":
+            continue
+        ntbl = raw_nas.get(nid)
+        if not isinstance(ntbl, dict):
+            continue
+        nas_out[sid] = _normalize_nas_table(
+            ntbl,
+            default_mp=f"/nas/{sid}",
+            default_creds=f"/etc/samba/nas-cred-{sid}",
+            default_name=sid,
+        )
+    cfg["nas"] = nas_out
 
     rc = cfg["recovery"]
     rc["sign_sbctl"] = bool(rc.get("sign_sbctl", True))
@@ -418,12 +478,28 @@ def render_resilience_toml(cfg: dict) -> str:
         "# NC-UI Resilience, Posture & Disaster Recovery Configuration",
         "",
     ]
-    for sec in ("identity", "posture", "snapshots", "vault", "recovery"):
+    for sec in ("identity", "posture", "snapshots", "vault"):
         tbl = cfg.get(sec)
         if not isinstance(tbl, dict):
             continue
         lines.append(f"[{sec}]")
         for k, v in tbl.items():
+            lines.append(f"{k} = {_toml_val(v)}")
+        lines.append("")
+    nas_map = cfg.get("nas")
+    if isinstance(nas_map, dict):
+        for nid in sorted(nas_map.keys()):
+            tbl = nas_map.get(nid)
+            if not isinstance(tbl, dict):
+                continue
+            lines.append(f"[nas.{nid}]")
+            for k, v in tbl.items():
+                lines.append(f"{k} = {_toml_val(v)}")
+            lines.append("")
+    rec = cfg.get("recovery")
+    if isinstance(rec, dict):
+        lines.append("[recovery]")
+        for k, v in rec.items():
             lines.append(f"{k} = {_toml_val(v)}")
         lines.append("")
     return "\n".join(lines)

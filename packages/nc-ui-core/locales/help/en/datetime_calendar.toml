@@ -58,9 +58,9 @@ title = "Set LC_TIME: POSIX/C (C.UTF-8)"
 short = "Runs `localectl set-locale LC_TIME=C.UTF-8` to use neutral POSIX/ISO 24-hour date and time formatting."
 
 ["cc_dt:barfmt:*"]
-title = "Set Waybar Clock Format"
-short = "Updates `\"clock\".\"format\"` in `~/.config/waybar/config.jsonc` to this preset and sends `SIGUSR2` to reload Waybar."
-verbose = "Rewrites the Waybar clock format string (`{:%H:%M}`, `{:%a %d %b  %H:%M}`, `{:%Y-%m-%d %H:%M:%S}`, or `{:%I:%M %p}`) and refreshes the bar live without restarting the compositor."
+title = "Set Status Bar Clock Format"
+short = "Updates `\"clock\".\"format\"` in `~/.config/ncui/bar/config.jsonc` to this preset and reloads the active status bar."
+verbose = "Rewrites the status bar clock format string (`{:%H:%M}`, `{:%a %d %b  %H:%M}`, `{:%Y-%m-%d %H:%M:%S}`, or `{:%I:%M %p}`) and refreshes the bar live without restarting the compositor."
 
 # ==============================================================================
 # DATETIME -> CALENDAR ENGINE & ICAL FEEDS (`panels/cc_datetime_calendar.py`)
@@ -129,7 +129,7 @@ title = "Restore / Merge SQLite Backup (.db)"
 short = "Prompts for a `.db`/`.sqlite`/`.sqlite3` backup file and merges its stored events into `calendar.db`."
 
 # ==============================================================================
-# WAYBAR POPUP -> CALENDAR (`panels/wp_calendar.py`)
+# BAR PLUGIN -> CALENDAR (`panels/plugin_calendar.py`)
 # ==============================================================================
 ["cal:prev"]
 title = "Previous Week / Month"

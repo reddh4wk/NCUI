@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""NC-UI Native Multi-Compositor Layer-Shell Bar Daemon (`bin/nc-bar`)."""
+
+import argparse
+import fcntl
+import os
+import signal
+import sys
+
+def _bootstrap_ncui() -> None:
+    cur = os.path.dirname(os.path.realpath(__file__))
+    while cur and cur != os.path.dirname(cur):
+        core_pkg = os.path.join(cur, "packages", "nc-ui-core")
+        bar_pkg = os.path.join(cur, "packages", "nc-ui-bar")
+        if os.path.isdir(core_pkg):
+            for p in (core_pkg, bar_pkg):
+                if p not in sys.path:
+                    sys.path.insert(0, p)
+            break
+        cur = os.path.dirname(cur)
+    else:
+        for sys_root in ("/usr/lib/ncui", os.path.dirname(os.path.dirname(os.path.realpath(__file__)))):
+            if os.path.isdir(sys_root) and sys_root not in sys.path:
+                sys.path.insert(0, sys_root)
+    from core.paths import bootstrap_sys_path
+    bootstrap_sys_path(__file__)
+
+
+_bootstrap_ncui()
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GLib", "2.0")
+from gi.repository import Gdk, GLib, Gtk
+
+from bar.config import load_bar_config, resolve_bar_css
+from bar.ipc import BarIpcServer
+from bar.window import BarWindow
+from core import config as cfg_mod
+from core.compositors import create_backend
+from core.i18n import set_language
+
+
+def _run_dump_shot(out_png: str, focus_mod: str = "", lang: str = "") -> int:
+    if lang in ("en", "it"):
+        set_language(lang)
+    cfg_mod.load_config()
+    bar_cfg = load_bar_config()
+    backend = create_backend("generic")
+
+    css_prov = Gtk.CssProvider()
+    css_prov.load_from_data(resolve_bar_css().encode("utf-8"))
+    screen = Gdk.Screen.get_default()
+    if screen is not None:
+        Gtk.StyleContext.add_provider_for_screen(
+            screen,
+            css_prov,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 10,
+        )
+
+    bar_w = max(960, int(bar_cfg.get("_shot_width") or 1280))
+    bar_h = max(30, int(bar_cfg.get("height") or 30))
+    win = BarWindow(bar_cfg, backend, output_name="DP-1", offscreen=True)
+    win.set_default_size(bar_w, bar_h)
+    win.set_size_request(bar_w, bar_h)
+    win.show_all()
+
+    off = Gtk.OffscreenWindow()
+    off.set_name("nc-bar")
+    child = win.get_child()
+    win.remove(child)
+    off.add(child)
+    off.set_size_request(bar_w, bar_h)
+    off.show_all()
+
+    def _capture() -> bool:
+        if focus_mod:
+            items = win._collect_focus_items()
+            target_w = next((w for mid, w, _c in items if mid == focus_mod or mid.startswith(focus_mod)), None)
+            if target_w is not None:
+                target_w.get_style_context().add_class("nc-kbd-focus")
+                target_w.queue_draw()
+                off.queue_draw()
+        GLib.timeout_add(120, _save_and_quit)
+        return False
+
+    def _save_and_quit() -> bool:
+        while Gtk.events_pending():
+            Gtk.main_iteration()
+        pb = off.get_pixbuf()
+        if pb is not None:
+            pb.savev(out_png, "png", [], [])
+        Gtk.main_quit()
+        return False
+
+    GLib.timeout_add(900, _capture)
+    Gtk.main()
+    return 0
+
+
+class NcBarDaemon:
+    """Lifecycle, multi-monitor synchronization, and IPC orchestrator for `nc-bar`."""
+
+    def __init__(self) -> None:
+        self.backend = create_backend()
+        self.bar_cfg = load_bar_config()
+        self.css_provider = Gtk.CssProvider()
+        self.windows: list[BarWindow] = []
+        self.last_focused_target = ""
+
+        screen = Gdk.Screen.get_default()
+        if screen is not None:
+            Gtk.StyleContext.add_provider_for_screen(
+                screen,
+                self.css_provider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 10,
+            )
+        self._apply_css()
+        self._sync_monitors()
+
+        disp = Gdk.Display.get_default()
+        if disp is not None:
+            disp.connect("monitor-added", lambda *_: GLib.idle_add(self._sync_monitors))
+            disp.connect("monitor-removed", lambda *_: GLib.idle_add(self._sync_monitors))
+
+        self.ipc = BarIpcServer(self._handle_ipc)
+
+    def _apply_css(self) -> None:
+        css_txt = resolve_bar_css()
+        try:
+            self.css_provider.load_from_data(css_txt.encode("utf-8"))
+        except Exception:
+            pass
+
+    def _sync_monitors(self) -> bool:
+        for w in list(self.windows):
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        self.windows.clear()
+
+        disp = Gdk.Display.get_default()
+        if disp is None:
+            return False
+        n_mon = disp.get_n_monitors()
+        for idx in range(max(1, n_mon)):
+            mon = disp.get_monitor(idx) if n_mon > 0 else None
+            out_name = ""
+            if mon is not None:
+                try:
+                    if hasattr(mon, "get_connector") and mon.get_connector():
+                        out_name = str(mon.get_connector() or "")
+                    else:
+                        g = mon.get_geometry()
+                        mon_model = str(mon.get_model() or "") if hasattr(mon, "get_model") else ""
+                        out_name = self.backend.resolve_output_name(
+                            model=mon_model,
+                            geom=(g.x, g.y, g.width, g.height),
+                        )
+                except Exception:
+                    out_name = ""
+            w = BarWindow(
+                self.bar_cfg,
+                self.backend,
+                monitor=mon,
+                output_name=out_name,
+                on_last_target=self._record_last_target,
+            )
+            w.show_all()
+            self.windows.append(w)
+        return False
+
+    def _record_last_target(self, target_id: str) -> None:
+        if target_id:
+            self.last_focused_target = target_id
+
+    def _pick_target_window(self) -> BarWindow | None:
+        if not self.windows:
+            return None
+        focused = next((w for w in self.windows if w.is_kbd_focused), None)
+        if focused is not None:
+            return focused
+        foc_out = self.backend.get_focused_output()
+        if foc_out:
+            by_out = next((w for w in self.windows if w.output_name == foc_out), None)
+            if by_out is not None:
+                return by_out
+        return self.windows[0]
+
+    def _resolve_focus_target(self, requested: str) -> str:
+        t = str(requested or "").strip()
+        if not t:
+            t = cfg_mod.get_super_focus_target()
+        if t == "last":
+            return self.last_focused_target or "custom/settings"
+        return t
+
+    def _handle_ipc(self, req: dict) -> dict:
+        cmd = str(req.get("cmd") or "").strip().lower()
+        if cmd == "status":
+            return {
+                "ok": True,
+                "compositor": self.backend.name,
+                "windows": len(self.windows),
+                "focused": any(w.is_kbd_focused for w in self.windows),
+            }
+        if cmd == "reload":
+            GLib.idle_add(self.reload)
+            return {"ok": True}
+        if cmd == "reload-css":
+            GLib.idle_add(self.reload_css)
+            return {"ok": True}
+        if cmd == "refresh":
+            req_mods = [str(m) for m in (req.get("modules") or []) if str(m).strip()]
+            GLib.idle_add(self._refresh_modules, req_mods)
+            return {"ok": True}
+        if cmd == "signal":
+            sig_n = int(req.get("num") or 0)
+            GLib.idle_add(self._emit_module_signal, sig_n)
+            return {"ok": True}
+        if cmd == "focus-exit":
+            GLib.idle_add(self._exit_all_focus)
+            return {"ok": True}
+        if cmd in ("focus-enter", "focus-toggle"):
+            req_t = str(req.get("target") or "")
+            GLib.idle_add(self._toggle_or_enter_focus, cmd == "focus-toggle", req_t)
+            return {"ok": True}
+        return {"ok": False, "error": f"Unknown cmd: {cmd}"}
+
+    def _emit_module_signal(self, sig_num: int) -> bool:
+        for w in self.windows:
+            w.trigger_signal(sig_num)
+        return False
+
+    def _exit_all_focus(self) -> bool:
+        for w in self.windows:
+            w.exit_focus(notify=False)
+        return False
+
+    def _toggle_or_enter_focus(self, is_toggle: bool, requested: str) -> bool:
+        any_foc = any(w.is_kbd_focused for w in self.windows)
+        if is_toggle and any_foc:
+            self._exit_all_focus()
+            return False
+        self._exit_all_focus()
+        win = self._pick_target_window()
+        if win is not None:
+            win.enter_focus(self._resolve_focus_target(requested))
+        return False
+
+    def reload_css(self) -> bool:
+        """Reload config, theme & bar CSS in-place without touching layout or module threads."""
+        cfg_mod.reload_config_in_place()
+        cfg_mod.reload_theme_in_place()
+        self._apply_css()
+        return False
+
+    def _refresh_modules(self, mod_ids: list[str]) -> bool:
+        """Reload config/state view and immediately wake requested bar modules."""
+        cfg_mod.reload_config_in_place()
+        for w in self.windows:
+            w.refresh_modules(mod_ids)
+        return False
+
+    def reload(self) -> bool:
+        """Reload config, theme, CSS, geometry, and bar modules cleanly in-place."""
+        cfg_mod.reload_config_in_place()
+        cfg_mod.reload_theme_in_place()
+        self.bar_cfg = load_bar_config()
+        self._apply_css()
+        for w in self.windows:
+            w.apply_config(self.bar_cfg)
+        return False
+
+    def start(self) -> None:
+        self.backend.start_stream()
+        self.ipc.start()
+        try:
+            from gi.repository import GLibUnix
+            sig_add = GLibUnix.signal_add
+        except (ImportError, AttributeError):
+            sig_add = GLib.unix_signal_add
+        sig_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, lambda *_: self.reload() or True)
+        if hasattr(signal, "SIGRTMIN"):
+            for off in range(1, 20):
+                s_num = signal.SIGRTMIN + off
+                if s_num <= getattr(signal, "SIGRTMAX", s_num):
+                    try:
+                        sig_add(GLib.PRIORITY_DEFAULT, s_num, lambda *_a, n=off: self._emit_module_signal(n) or True)
+                    except Exception:
+                        pass
+        Gtk.main()
+
+    def stop(self) -> None:
+        self.ipc.stop()
+        self.backend.stop_stream()
+
+
+def main() -> int:
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").prctl(15, b"nc-bar", 0, 0, 0)
+    except Exception:
+        pass
+    parser = argparse.ArgumentParser(prog="nc-bar", description="NC-UI Native Layer-Shell Bar")
+    parser.add_argument("--dump-shot", default="", help="Render offscreen bar PNG and exit")
+    parser.add_argument("--focus", default="", help="Focus module ID during --dump-shot")
+    parser.add_argument("--lang", default="", help="Force locale during --dump-shot")
+    args = parser.parse_args()
+
+    if args.dump_shot:
+        return _run_dump_shot(args.dump_shot, focus_mod=args.focus, lang=args.lang)
+
+    run_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    os.makedirs(run_dir, exist_ok=True)
+    lock_fd = os.open(os.path.join(run_dir, "nc-bar.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.stderr.write("nc-bar: another instance is already running.\n")
+        return 1
+
+    daemon = NcBarDaemon()
+    try:
+        daemon.start()
+    finally:
+        daemon.stop()
+        os.close(lock_fd)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

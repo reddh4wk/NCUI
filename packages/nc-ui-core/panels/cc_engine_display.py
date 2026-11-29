@@ -378,8 +378,8 @@ def _apply_night_light(enable: bool) -> tuple[bool, str]:
 def _sync_after_display_geometry_change(cc_panel) -> None:
     if os.environ.get("NC_UI_OFFSCREEN") != "1":
         try:
-            from panels.cc_engine_waybar import _read_wb_config, _write_wb_config
-            _write_wb_config(_read_wb_config(), reload_bar=True)
+            from panels.cc_engine_bar import _read_bar_config, _write_bar_config
+            _write_bar_config(_read_bar_config(), reload_bar=True)
         except Exception:
             pass
     sh = getattr(cc_panel, "shell", None) if cc_panel else None

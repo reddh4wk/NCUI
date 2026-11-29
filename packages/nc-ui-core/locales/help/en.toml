@@ -17,17 +17,17 @@ verbose = "Configures `niri` outputs visually on the spatial map, edits `output`
 ["cc:section:personalization"]
 title = "Theme & Wallpaper"
 short = "Opens NC-UI semantic color themes, typography, opacity layers, cursor theme, and live wallpaper engine."
-verbose = "Lets you customize `theme.toml` palette axes, window/box/toast transparency, font family/size, Waybar synchronization, and Niri workspace wallpapers or shader/matrix backgrounds."
+verbose = "Lets you customize `theme.toml` palette axes, window/box/toast transparency, font family/size, status bar synchronization, and Niri workspace wallpapers or shader/matrix backgrounds."
 
 ["cc:section:personalization:theme"]
 title = "Theme & Colors"
 short = "Opens NC-UI parametric semantic color palette, typography, opacity layers, and cursor configuration."
-verbose = "Jumps directly to the Theme & Colors tab (`theme.toml`) where you tune the 7 semantic color axes, fonts, window/box/toast opacity layers, and Waybar style sync."
+verbose = "Jumps directly to the Theme & Colors tab (`theme.toml`) where you tune the 7 semantic color axes, fonts, window/box/toast opacity layers, and status bar style sync."
 
-["cc:section:waybar"]
-title = "Waybar Layout & Modules"
-short = "Opens Waybar bar module placement, ordering, separators, and popup behavior settings."
-verbose = "Manages left/center/right Waybar module layout, visibility toggles, formatting options, and live reload of the Waybar bar configuration."
+["cc:section:bar"]
+title = "Status Bar Layout & Modules"
+short = "Opens NC-Bar module placement, ordering, plugins, and popup behavior settings."
+verbose = "Manages left/center/right `nc-bar` module layout, visibility toggles, formatting options, optional Waybar legacy compatibility, and live reload."
 
 ["cc:section:apps"]
 title = "Applications & Autostart"
@@ -67,7 +67,7 @@ verbose = "Coordinates high-level power presets (`Performance`/`Balanced`/`Power
 ["cc:section:datetime"]
 title = "Date, Time & Calendar"
 short = "Opens NTP/timezone synchronization, hardware clock readout, and monthly calendar/iCal schedule."
-verbose = "Configures `systemd-timesyncd`, timezone selection, and offline/remote calendar feeds used by both the Control Center and the Waybar calendar popup."
+verbose = "Configures `systemd-timesyncd`, timezone selection, and offline/remote calendar feeds used by both the Control Center and the bar calendar popup."
 
 ["cc:section:updates"]
 title = "Package Updates & Maintenance"
@@ -125,8 +125,8 @@ title = "Window Transparency"
 short = "Adjusts global NC-UI surface opacity live."
 
 ["cc:trans_apply"]
-title = "Apply Transparency to Waybar"
-short = "Writes the active NC-UI transparency setting to Waybar CSS and reloads the bar."
+title = "Apply Transparency to Status Bar"
+short = "Writes the active NC-UI transparency setting to `~/.config/ncui/bar/style.css` and reloads the bar."
 
 ["cc:trans_scroll:*"]
 title = "Scroll Transparency"
@@ -134,7 +134,7 @@ short = "Scroll to adjust NC-UI surface opacity incrementally."
 
 ["ui:close"]
 title = "Close Panel"
-short = "Closes this floating NC-UI window or Waybar popup without stopping background system services."
+short = "Closes this floating NC-UI window or bar popup without stopping background system services."
 
 ["ui:refresh"]
 title = "Refresh View"
@@ -150,7 +150,7 @@ short = "Shows or hides the contents of this section without changing any system
 
 ["ui:toggle_expand"]
 title = "Expand / Compact Popup"
-short = "Toggles this Waybar popup between compact width and wide Control Center column layout."
+short = "Toggles this bar popup between compact width and wide Control Center column layout."
 
 ["ui:open_settings*"]
 title = "Open Full Control Center"
@@ -802,7 +802,7 @@ diagram = "disk_luks_lvm"
 diagram_focus = "vol"
 
 # ==============================================================================
-# WAYBAR POPUP -> AUDIO (`panels/wp_audio.py`)
+# BAR POPUP -> AUDIO (`panels/wp_audio.py`)
 # ==============================================================================
 ["aud:*:vol:*"]
 title = "Adjust Volume Level"

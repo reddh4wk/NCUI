@@ -917,7 +917,7 @@ def _build_idle_lock_boxes() -> list:
     )
     box.add_kv(
         t("cc_power.lock_screen_command"),
-        Txt(st["lock_cmd"] or t("cc_power.not_set_waybar_options"), role="val" if st["lock_cmd"] else "inactive"),
+        Txt(st["lock_cmd"] or t("cc_power.not_set_bar_options"), role="val" if st["lock_cmd"] else "inactive"),
         right_markup=ActionBtn(t("cc_power.lock_now"), "cc_pwr:lock_now", tone="warn"),
     )
 

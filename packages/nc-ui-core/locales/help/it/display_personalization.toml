@@ -1,5 +1,5 @@
 # Catalogo Aiuto Azioni NC-UI — Display & Personalizzazione (Italiano)
-# Copre: cc_display_monitors.py, cc_personalization_theme.py, cc_personalization_wallpaper.py, wp_display.py
+# Copre: cc_display_monitors.py, cc_personalization_theme.py, cc_personalization_wallpaper.py, plugin_display.py
 
 # ==============================================================================
 # DISPLAY & MONITOR (`panels/cc_display_monitors.py`)
@@ -12,7 +12,7 @@ verbose = "Aggiorna la scheda di ispezione dell'uscita ed evidenzia il rettangol
 ["cc_desk:power:*:*"]
 title = "Accendi / Spegni Uscita Monitor"
 short = "Abilita o spegne dal vivo questo monitor tramite `niri msg output` aggiornando il blocco `output` in `config.kdl`."
-verbose = "Lo spegnimento inserisce `off` nel blocco `output \"<nome>\"` di `~/.config/niri/config.kdl` e risincronizza Waybar e la geometria della shell; la riattivazione rimuove `off`."
+verbose = "Lo spegnimento inserisce `off` nel blocco `output \"<nome>\"` di `~/.config/niri/config.kdl` e risincronizza la barra e la geometria della shell; la riattivazione rimuove `off`."
 
 ["cc_desk:res:*:*"]
 title = "Imposta Risoluzione e Frequenza"
@@ -125,11 +125,11 @@ short = "Ripristina tutti i 7 assi semantici, il colore di superficie, la tipogr
 ["cc_pers:preset:*"]
 title = "Applica Preset Tema 1-Click"
 short = "Applica un profilo completo curato di palette, sfondo e glifi (`Cyberdeck`, `Arasaka`, `Ghost Net`, `RobCo`, `Amber Deck`, `Arctic Studio`)."
-verbose = "Aggiorna dal vivo `theme.toml` su tutti i 7 assi semantici (`structure`, `inactive`, `schema`, `focus`, `intent`, `vitality`, `attention`, `interrupt`, `fault`), rigenera il CSS e sincronizza Waybar se attivo."
+verbose = "Aggiorna dal vivo `theme.toml` su tutti i 7 assi semantici (`structure`, `inactive`, `schema`, `focus`, `intent`, `vitality`, `attention`, `interrupt`, `fault`), rigenera il CSS e sincronizza la barra se attivo."
 
-["cc_pers:wb_apply_preset_palette"]
-title = "Applica Palette Preset a Waybar"
-short = "Sincronizza i colori attivi di NC-UI nelle variabili di `style.css` di Waybar e ricarica la barra."
+["cc_pers:bar_apply_preset_palette"]
+title = "Applica Palette Preset alla Barra"
+short = "Sincronizza i colori attivi di NC-UI in `~/.config/ncui/bar/style.css` e ricarica la barra."
 
 ["cc_pers:load_theme:*"]
 title = "Carica Profilo Tema Salvato"
@@ -157,13 +157,13 @@ short = "Imposta il colore esadecimale di sfondo base (`surface_bg`) e ricalcola
 title = "Colore Superficie Hex Personalizzato.."
 short = "Apre l'input hex inline (`#RRGGBB`) per personalizzare `surface_bg` aggiornando le tinte `*_bg` derivate."
 
-["cc_pers:wb_sync_op"]
-title = "Sincronizza Opacità con Waybar"
-short = "Quando è attivo, l'applicazione della trasparenza a Waybar replica l'opacità della finestra NC-UI dentro `style.css`."
+["cc_pers:bar_sync_op"]
+title = "Sincronizza Opacità Barra"
+short = "Quando attivo, replica l'opacità delle finestre NC-UI dentro `bar/style.css`."
 
-["cc_pers:wb_sync_col"]
-title = "Sincronizza Colori con Waybar"
-short = "Quando è attivo, il cambio di preset o palette aggiorna automaticamente anche le variabili colore di Waybar."
+["cc_pers:bar_sync_col"]
+title = "Sincronizza Colori Barra"
+short = "Quando attivo, preset o cambi palette aggiornano automaticamente anche i colori della barra."
 
 ["cc_pers:sys_notif_op*"]
 title = "Opacità Notifiche di Sistema"
@@ -231,21 +231,21 @@ verbose = "Esegue `derive_axis_companions()` rispetto a `surface_bg` per mantene
 title = "Colore Asse Hex Personalizzato.."
 short = "Apre l'editor hex inline `#RRGGBB` per questo asse cromatico semantico aggiornando `theme.toml` dal vivo."
 
-["cc_pers:wb_sync_from_theme"]
-title = "Sincronizza Palette Waybar dal Tema NC-UI"
-short = "Deriva tutti i token colore di Waybar (`wb_bg`, `wb_pill_bg`, `wb_fg`, `wb_accent`, `wb_active`, `wb_warn`, `wb_crit`) dal tema NC-UI attivo."
+["cc_pers:bar_sync_from_theme"]
+title = "Sincronizza Palette Barra dal Tema NC-UI"
+short = "Deriva tutti i token colore barra (`bar_bg`, `bar_pill_bg`, `bar_fg`, `bar_accent`, `bar_active`, `bar_warn`, `bar_crit`) dal tema attivo."
 
-["cc_pers:wb_apply_palette"]
-title = "Applica Palette a Waybar (`style.css`)"
-short = "Scrive le variabili palette configurate nel file `style.css` di Waybar e ricarica il processo Waybar."
+["cc_pers:bar_apply_palette"]
+title = "Applica Palette alla Barra (`style.css`)"
+short = "Scrive le variabili palette configurate in `~/.config/ncui/bar/style.css` e ricarica la barra attiva."
 
-["cc_pers:wb_color*"]
-title = "Imposta Colore Waybar"
-short = "Imposta questo token CSS di Waybar (`wb_bg`, `wb_pill_bg`, `wb_fg`, `wb_accent`, `wb_active`, `wb_warn`, `wb_crit`) sul preset esadecimale scelto."
+["cc_pers:bar_color*"]
+title = "Imposta Colore Barra"
+short = "Imposta questo token CSS della barra (`bar_bg`, `bar_pill_bg`, `bar_fg`, `bar_accent`, `bar_active`, `bar_warn`, `bar_crit`) sul preset scelto."
 
-["cc_pers:inline_wb_col*"]
-title = "Colore Waybar Hex Personalizzato.."
-short = "Apre l'inserimento inline `#RRGGBB` per questo token cromatico di Waybar."
+["cc_pers:inline_bar_col*"]
+title = "Colore Barra Hex Personalizzato.."
+short = "Apre l'inserimento inline `#RRGGBB` per questo token cromatico della barra."
 
 ["cc_pers:box_style:*"]
 title = "Imposta Stile Bordi Box"
@@ -563,9 +563,29 @@ short = "Apre l'input inline a 6 cifre hex per colorare la pioggia `nc-matrix` c
 title = "Colore Testa Trail (Bianco / Shader / Sfumato)"
 short = "Sceglie il colore del primo carattere in testa a ogni scia `nc-matrix`: **Bianco** brillante, **Colore Shader** attivo oppure **Sfumato Random** per singola scia tra il colore dello shader e il bianco brillante (con range verso il bianco modulato da `Luminescenza Velocità` in base alla velocità della scia)."
 
-["cc_desk:cm_spd:*"]
+["cc_desk:cm_preset:*"]
+title = "Preset Visivo NC-Matrix"
+short = "Applica un preset calibrato (`Minimale`, `Classico`, `Nightcity` o `Meteora`), abilitando e impostando automaticamente i moduli corrispondenti."
+
+["cc_desk:cm_mod:*"]
+title = "Attiva/Disattiva Modulo NC-Matrix"
+short = "Abilita o disabilita un modulo opzionale di fisica/ottica, conservando in memoria i tuoi valori quando lo spegni."
+
+["cc_desk:cm_spd*"]
 title = "Velocità Pioggia NC-Matrix (1–10)"
-short = "Regola la cadenza base di caduta su curva percettiva (`1` = `520 ms` minima, `5` = `200 ms` default equilibrato, fino a `10` = `20 ms` massima) per `nc-matrix`."
+short = "Scorri o usa `[-]`/`[+]` per regolare la cadenza base di caduta su curva percettiva (`1` = `520 ms` minima, `5` = `200 ms`, `10` = `20 ms` massima)."
+
+["cc_desk:cm_burn*"]
+title = "Forza Fading Meteor Burnout (0%–100%)"
+short = "Regola quanto intensamente le scie si raffreddano e si dissolvono scendendo lungo lo schermo (incluso il raffreddamento delle teste bianche)."
+
+["cc_desk:cm_burn_spd*"]
+title = "Impatto Velocità sul Fading (-100%..+100%)"
+short = "Accoppiamento bipolare: valori positivi bruciano prima le scie veloci (attrito atmosferico); `0%` è neutro; valori negativi spengono prima le scie lente."
+
+["cc_desk:cm_burn_rnd*"]
+title = "Randomizzazione Meteor Burnout (0%–100%)"
+short = "Varia casualmente la quota di estinzione tra una scia e l'altra e rende alcune scie immuni per un effetto organico."
 
 ["cc_desk:cm_spawn*"]
 title = "Frequenza Spawn Trail (0.0x–3.0x)"
@@ -622,7 +642,7 @@ title = "Chiudi Browser Yazi Integrato"
 short = "Termina la sessione PTY di Yazi integrata e chiude il riquadro di selezione file."
 
 # ==============================================================================
-# POPUP WAYBAR -> DISPLAY (`panels/wp_display.py`)
+# PLUGIN BARRA -> DISPLAY (`panels/plugin_display.py`)
 # ==============================================================================
 ["disp:next:*"]
 title = "Sfondo Successivo"
@@ -647,3 +667,66 @@ short = "Avvia lo sfondo live ASCII `nc-matrix` verde su questo monitor."
 ["disp:matrix_jp:*"]
 title = "Avvia NC-Matrix JP (Katakana)"
 short = "Avvia lo sfondo live `nc-matrix` verde con caratteri Katakana giapponesi su questo monitor (`-c -C green -j`)."
+
+# ==============================================================================
+# PERSONALIZZAZIONI -> SUPERFICI FINESTRE, BARRA & GEOMETRIA UI
+# ==============================================================================
+["cc_pers:winbw:*"]
+title = "Spessore Bordo Esterno Finestre"
+short = "Imposta lo spessore (`0px`–`2px`) del bordo esterno semantico delle finestre e popup NC-UI."
+
+["cc_pers:cc_side:*"]
+title = "Lato Ancoraggio Control Center"
+short = "Sposta il pannello laterale Control Center sul bordo sinistro o destro dello schermo."
+
+["cc_pers:cc_width:*"]
+title = "Larghezza Control Center"
+short = "Seleziona la larghezza del Control Center tra Compatta (`840px`), Standard (`960px`) o Ampia (`1120px`)."
+
+["cc_pers:bar_pos:*"]
+title = "Posizione Bordo Barra"
+short = "Sposta `nc-bar` sul bordo superiore o inferiore dello schermo dal vivo senza riavviare il demone."
+
+["cc_pers:bar_height*"]
+title = "Altezza Barra di Stato (px)"
+short = "Regola l'altezza verticale di `nc-bar` (`24px`–`48px`) in tempo reale."
+
+["cc_pers:bar_layout:*"]
+title = "Stile Layout Barra (Floating / Agganciata)"
+short = "Alterna tra barra floating con margini/angoli tondi e barra agganciata a tutta larghezza (`0px` margini e raggio)."
+
+["cc_pers:bar_center:*"]
+title = "Centratura Barra"
+short = "Sceglie se ancorare il modulo Calendario al centro esatto o centrare l'intero blocco centrale insieme."
+
+["cc_pers:bar_spacing:*"]
+title = "Spaziatura Moduli Barra"
+short = "Imposta la distanza orizzontale (`px`) tra i moduli adiacenti su `nc-bar`."
+
+["cc_pers:bar_pill_style:*"]
+title = "Forma Pillole Moduli"
+short = "Imposta la geometria delle pillole (`Pillola`, `Arrotondata`, `Squadrata` o `Piatta` trasparente) dal vivo via CSS."
+
+["cc_pers:bar_bg_op*"]
+title = "Opacità Sfondo Barra"
+short = "Regola l'opacità dello sfondo di `nc-bar` in modo indipendente quando `Sync Trasparenza Barra` è spento."
+
+["cc_pers:bar_pill_op*"]
+title = "Opacità Pillole Moduli"
+short = "Regola la trasparenza dello sfondo delle singole pillole (`0%`–`100%`)."
+
+["cc_pers:bar_font_*"]
+title = "Sync Font & Dimensione Barra"
+short = "Sincronizza la famiglia di font con l'interfaccia NC-UI e regola la dimensione testo della barra (`11px`–`15px`)."
+
+["cc_pers:bar_focus_ring:*"]
+title = "Stile Anello Focus Tastiera"
+short = "Sceglie lo stile dell'evidenziazione durante la navigazione da tastiera con `Super` (`Bagliore`, solo `Bordo` o riempimento `Pieno`)."
+
+["cc_pers:bar_anim:*"]
+title = "Animazioni & Glow Barra"
+short = "Attiva o disattiva transizioni CSS e animazioni glow/pulse su `nc-bar`."
+
+["cc_pers:bar_ws_icon:*"]
+title = "Stile Indicatori Workspace"
+short = "Mostra i desktop virtuali su `nc-bar` come `Pallini`, `Numeri` oppure `Trattini` minimal."

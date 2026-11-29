@@ -12,7 +12,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Pango", "1.0")
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gtk, Gdk, GdkPixbuf, GLib, Pango, PangoCairo
-from core.config import THEME, _parse_rgba_components, get_box_opacity, get_surface_bg_rgb, get_sys_notif_opacity, get_toast_opacity
+from core.config import THEME, _parse_rgba_components, get_box_opacity, get_concentric_inner_radius, get_surface_bg_rgb, get_sys_notif_opacity, get_toast_opacity
 from core.i18n import t
 from ui.canvas import Canvas
 from ui.kit import PALETTE, ActionBtn, Box, Txt, get_active_inline_entry, get_active_inline_uri, get_semantic_palette, get_slider_step_uris, is_slider_enabled, set_slider_meta_value
@@ -446,6 +446,7 @@ class AsciiCard(Gtk.ListBoxRow):
         self._img_widget = None
         self._last_markup = ""
         self._focused_anchor_idx = None
+        self._focused_anchor_engaged = False
         self._hovered_anchor_idx = None
         self._last_pointer_lbl_xy = None
         self._anchor_byte_spans = []
@@ -761,15 +762,32 @@ class AsciiCard(Gtk.ListBoxRow):
         except Exception:
             return None
 
-    def set_focused_anchor(self, anchor_idx: int = None) -> None:
+    def set_focused_anchor(self, anchor_idx: int = None, engaged: bool = False) -> None:
         """
         Evidenzia il pulsante `anchor_idx` con un cursore inverso ad alto contrasto
         senza aggiungere alcun carattere (zero spostamenti di layout).
+        Supporta anche `anchor_idx == -1` (card cliccabile) e `-2` (TUI integrato).
         """
-        if self._focused_anchor_idx == anchor_idx:
+        eng = bool(engaged)
+        if self._focused_anchor_idx == anchor_idx and self._focused_anchor_engaged == eng:
             return
+        prev_idx = self._focused_anchor_idx
         self._focused_anchor_idx = anchor_idx
-        self._apply_label_markup()
+        self._focused_anchor_engaged = eng
+
+        card_sel_needed = (anchor_idx in (-1, -2)) or self.is_hovered
+        if getattr(self.box_model, "selected", False) != bool(card_sel_needed):
+            self.box_model.selected = bool(card_sel_needed)
+            self.refresh_markup()
+        elif (prev_idx in (-1, -2)) != (anchor_idx in (-1, -2)):
+            if getattr(self, "eb", None) is not None:
+                self.eb.queue_draw()
+
+        if self.embedded_widget is not None and hasattr(self.embedded_widget, "set_kbd_selected"):
+            self.embedded_widget.set_kbd_selected(anchor_idx == -2)
+
+        if anchor_idx not in (-1, -2) or prev_idx not in (None, -1, -2):
+            self._apply_label_markup()
 
     def _apply_label_markup(self) -> None:
         raw = self._last_markup or ""
@@ -832,8 +850,12 @@ class AsciiCard(Gtk.ListBoxRow):
                         seg_ch = san_fill if raw_ch == s_fill else (san_empty if is_empty else Canvas.sanitize_markup(Canvas.escape(raw_ch)))
                         m_col = _SEG_COLOR_RE.search(inner)
                         orig_col = m_col.group(1) if m_col else None
-                        seg_bg = p["structure_bg"] if is_empty else p["intent_bg"]
-                        seg_fg = p["intent"] if is_empty else (orig_col or p["intent"])
+                        if self._focused_anchor_engaged:
+                            seg_bg = p["attention_bg"] if is_empty else p["attention"]
+                            seg_fg = p["attention"] if is_empty else p["attention_bg"]
+                        else:
+                            seg_bg = p["structure_bg"] if is_empty else p["intent_bg"]
+                            seg_fg = p["intent"] if is_empty else (orig_col or p["intent"])
                         return f"{open_a}<span background='{seg_bg}' foreground='{seg_fg}' underline='none'>{seg_ch}</span>{close_a}"
                     clean_inner = _STRIP_BG_ATTR_RE.sub("", _INNER_COLOR_RE.sub("", inner))
                     return f"{open_a}<span background='{c_bg}' foreground='{c_fg}'>{clean_inner}</span>{close_a}"
@@ -1170,21 +1192,27 @@ class AsciiCard(Gtk.ListBoxRow):
         else:
             y_bot = max(y_top + 2.0, total_h - (last_line_h * 0.5))
 
-        r_base = min(char_w * 0.65, line_0_h * 0.45, (x_right - x_left) * 0.25, (y_bot - y_top) * 0.25)
+        is_overlay = bool(getattr(self.box_model, "is_overlay", False))
+        r_base = min(4.5, (x_right - x_left) * 0.25, (y_bot - y_top) * 0.25)
+        r_conc = min(get_concentric_inner_radius(), (x_right - x_left) * 0.25, (y_bot - y_top) * 0.45)
+        r_outer = max(r_base, r_conc)
+        om = None if is_overlay else getattr(self.box_model, "outer_corner_mask", None)
         if bs in ("rounded", "dashed"):
-            r_tl = r_tr = r_br = r_bl = r_base
+            r_tl = r_outer if (om and om[0]) else r_base
+            r_tr = r_outer if (om and om[1]) else r_base
+            r_br = r_outer if (om and om[2]) else r_base
+            r_bl = r_outer if (om and om[3]) else r_base
             rad = r_base
         elif bs == "hybrid":
             cm = getattr(self.box_model, "corner_mask", None) or (False, False, False, False)
-            r_tl = r_base if cm[0] else 0.0
-            r_tr = r_base if cm[1] else 0.0
-            r_br = r_base if cm[2] else 0.0
-            r_bl = r_base if cm[3] else 0.0
+            r_tl = r_outer if cm[0] else 0.0
+            r_tr = r_outer if cm[1] else 0.0
+            r_br = r_outer if cm[2] else 0.0
+            r_bl = r_outer if cm[3] else 0.0
             rad = 0.0
         else:
             r_tl = r_tr = r_br = r_bl = 0.0
             rad = 0.0
-        is_overlay = bool(getattr(self.box_model, "is_overlay", False))
         is_toast = bool(getattr(self.box_model, "is_toast", False))
         is_sys_notif = bool(getattr(self.box_model, "is_sys_notif", False))
         custom_op = getattr(self.box_model, "custom_opacity", None)
@@ -1279,7 +1307,7 @@ class AsciiCard(Gtk.ListBoxRow):
             br_r, br_g, br_b, _ = _parse_rgba_components(c_brd)
             cr.set_source_rgba(br_r / 255.0, br_g / 255.0, br_b / 255.0, 1.0)
             open_top = bool(getattr(self.box_model, "open_top", False))
-            if bs == "dashed":
+            if bs in ("rounded", "hybrid", "dashed"):
                 vy_top = top_off_y if open_top else (math.floor(y_top) + 0.5)
                 vy_bot = total_h if is_open_bot else (math.floor(y_bot) + 0.5)
                 w_box = max(4.0, vx1 - vx0)
@@ -1299,7 +1327,8 @@ class AsciiCard(Gtk.ListBoxRow):
                 cr.clip()
 
                 cr.set_line_width(1.0)
-                cr.set_dash([4.0, 2.5])
+                if bs == "dashed":
+                    cr.set_dash([4.0, 2.5])
                 if not open_top and not is_open_bot:
                     self._trace_cw_rounded_rect(cr, vx0, vy_top, w_box, h_box, r_tl, r_tr, r_br, r_bl)
                 elif open_top and not is_open_bot:
@@ -1330,7 +1359,7 @@ class AsciiCard(Gtk.ListBoxRow):
                 cr.stroke()
                 cr.restore()
 
-                # Internal dashed section dividers (├...┤ rows)
+                # Internal section dividers (├...┤ rows)
                 lay_groups = [(layout, layout_text, top_off_y)]
                 if f_layout is not None:
                     lay_groups.append((f_layout, f_layout.get_text() or "", bot_off_y))
@@ -1353,7 +1382,8 @@ class AsciiCard(Gtk.ListBoxRow):
                                     cr.rectangle(cx0, y_r0 - 2.0, max(0.0, cx1 - cx0), y_rh + 4.0)
                                 cr.clip()
                                 cr.set_line_width(1.0)
-                                cr.set_dash([4.0, 2.5])
+                                if bs == "dashed":
+                                    cr.set_dash([4.0, 2.5])
                                 cr.move_to(vx0, y_div)
                                 cr.line_to(vx1, y_div)
                                 cr.stroke()

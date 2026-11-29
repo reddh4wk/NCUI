@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""NC-UI Control Center Tab: NAS & Vault Configuration, Mountpoints & Desktop Integration."""
+"""NC-UI Control Center Tab: Multi-NAS & Vault Configuration, Auto-Mount & Desktop Integration."""
 
 from core.i18n import t
 from core.privileges import build_privilege_modal_card
@@ -26,6 +26,9 @@ def _build_overview_card(nas: dict, vcfg: dict, data: dict) -> Box:
     mounted = bool(nas["mounted"])
     proto = str(nas["protocol"]).upper()
     host = nas["host"] or "-"
+    pid = data["active_profile_id"]
+    profiles = data["profiles"]
+
     hdr_acts = []
     if data["vault_busy"]:
         hdr_acts.append(Badge(t("cc_system.vault_busy_badge", p0=data["vault_busy"]), style="warn"))
@@ -41,15 +44,65 @@ def _build_overview_card(nas: dict, vcfg: dict, data: dict) -> Box:
     box = Box(t("cc_system.vault_overview_sec"), icon="\uf233", actions=hdr_acts, highlighted=False)
     box.add_row(" ")
 
+    prof_pills = " ".join(
+        SelectPill(
+            f"\u2605 {p['label']}" if p["is_vault"] else p["label"],
+            f"cc_sys:nas_sel:{p['id']}",
+            selected=(p["id"] == pid),
+        )
+        for p in profiles
+    )
+    prof_right_parts = []
+    if not nas["is_vault"]:
+        prof_right_parts.append(ActionBtn(t("cc_system.vault_set_vault_btn"), f"cc_sys:nas_set_vault:{pid}", tone="apply"))
+        if data["confirm_rm_nas"]:
+            prof_right_parts.append(ActionBtn(t("cc_system.vault_remove_confirm"), f"cc_sys:nas_rm_do:{pid}", tone="danger_soft"))
+            prof_right_parts.append(ActionBtn("x", "cc_sys:nas_rm_cancel", tone="neutral"))
+        else:
+            prof_right_parts.append(ActionBtn(t("cc_system.vault_share_remove_btn"), f"cc_sys:nas_rm_ask:{pid}", tone="danger_soft"))
+    prof_right_parts.append(ActionBtn(t("cc_system.vault_nas_add_btn"), "cc_sys:nas_add", tone="neutral"))
+    box.add_kv(
+        t("cc_system.vault_profiles_lbl"),
+        prof_pills,
+        right_markup=" ".join(prof_right_parts),
+    )
+
+    role_badge = (
+        Badge(t("cc_system.vault_role_vault_badge"), style="ok")
+        if nas["is_vault"]
+        else Badge(t("cc_system.vault_role_nas_badge"), style="muted")
+    )
     tgt_txt = f"{proto} · {host}" if proto != "LOCAL" else proto
     if nas["port"]:
         tgt_txt = f"{tgt_txt}:{nas['port']}"
     cnt_txt = t("cc_system.vault_mount_count_fmt", p0=nas["count"], p1=nas["total"])
     trust_s = nas["trust_state"]
     box.add_kv(
-        t("cc_system.vault_target_mounts_lbl"),
-        f"{Txt(tgt_txt, role='focus')}   {Txt(cnt_txt, role='vitality' if mounted else 'inactive')}",
+        t("cc_system.vault_role_backend_lbl"),
+        f"{role_badge}  {Txt(tgt_txt, role='focus')}  {Txt(cnt_txt, role='vitality' if mounted else 'inactive')}",
         right_markup=Txt(t("cc_system.vault_trust_label", p0=trust_s), role=_trust_role(trust_s)),
+    )
+
+    am_on = bool(nas["automount"])
+    am_pills = (
+        f"{SelectPill(t('common.on'), 'cc_sys:nas_automount:1', selected=am_on)} "
+        f"{SelectPill(t('common.off'), 'cc_sys:nas_automount:0', selected=not am_on)}"
+    )
+    if proto in ("smb", "nfs"):
+        am_sum_k = "cc_system.vault_am_shares_sum" if am_on else "cc_system.vault_am_disabled_sum"
+        am_sum_role = (
+            "attention"
+            if (am_on and (nas["automount_count"] == 0 or (proto == "smb" and nas["creds_mode"] == "missing")))
+            else ("schema" if am_on else "inactive")
+        )
+        am_sum_txt = Txt(t(am_sum_k, p0=nas["automount_count"], p1=len(nas["share_rows"])), role=am_sum_role)
+    else:
+        am_sum_txt = Txt(t("cc_system.vault_am_enabled_sum" if am_on else "cc_system.vault_am_disabled_single"), role="schema" if am_on else "inactive")
+    am_right = Badge(t("cc_system.vault_am_trust_guard", p0=trust_s), style="warn") if (am_on and trust_s != "TRUSTED") else ""
+    box.add_kv(
+        t("cc_system.vault_automount_lbl"),
+        f"{am_pills}  {am_sum_txt}",
+        right_markup=am_right,
     )
 
     vis = str(vcfg.get("mount_visibility", "symlink")).lower()
@@ -95,32 +148,44 @@ def _build_shares_card(canvas: Canvas, nas: dict, vcfg: dict, data: dict) -> Box
     rows_data = nas["share_rows"]
     sel_idx = data["selected_share_idx"]
     confirm_idx = data["confirm_rm_idx"]
+
+    hdr_acts = []
+    if rows_data:
+        hdr_acts.append(ActionBtn(t("cc_system.vault_auto_all_btn"), "cc_sys:vault_share_auto_all", tone="neutral"))
+        hdr_acts.append(ActionBtn(t("cc_system.vault_auto_none_btn"), "cc_sys:vault_share_auto_none", tone="neutral"))
+    hdr_acts.append(ActionBtn(t("cc_system.vault_share_add_btn"), "cc_sys:vault_share_add", tone="apply"))
+
     box = Box(
         t("cc_system.vault_shares_sec", p0=len(rows_data)),
         icon="\uf07c",
-        actions=[ActionBtn(t("cc_system.vault_share_add_btn"), "cc_sys:vault_share_add", tone="apply")],
+        actions=hdr_acts,
         highlighted=False,
     )
     box.add_row(" ")
 
     if rows_data:
         t_rows = []
-        rm_lbl = t("cc_system.vault_share_remove_btn")
-        rm_w = max(len(rm_lbl), 6)
+        mnt_lbl = t("cc_system.vault_mount_short")
+        umnt_lbl = t("cc_system.vault_umount_short")
+        act_w = max(len(mnt_lbl), len(umnt_lbl), 7)
         for row in rows_data:
             idx = row["idx"]
             is_sel = idx == sel_idx
+            auto_cell = SelectPill(
+                t("common.on") if row["automount"] else t("common.off"),
+                f"cc_sys:vault_share_auto:{idx}",
+                selected=row["automount"],
+                style="secondary",
+            )
             st_cell = StateBadge(True, t("common.on")) if row["mounted"] else Txt(f"\u25cb {t('common.off')}", role="inactive")
-            if confirm_idx == idx:
-                act_cell = (
-                    f"{ActionBtn(t('cc_system.vault_remove_confirm'), f'cc_sys:vault_share_rm_do:{idx}', tone='danger_soft')} "
-                    f"{ActionBtn('x', 'cc_sys:vault_share_rm_cancel', tone='neutral')}"
-                )
+            if row["mounted"]:
+                act_cell = ActionBtn(umnt_lbl, f"cc_sys:vault_share_umount:{idx}", tone="danger_soft", min_chars=act_w)
             else:
-                act_cell = ActionBtn(rm_lbl, f"cc_sys:vault_share_rm_ask:{idx}", tone="danger_soft", min_chars=rm_w)
+                act_cell = ActionBtn(mnt_lbl, f"cc_sys:vault_share_mount:{idx}", tone="apply", min_chars=act_w)
             t_rows.append([
-                InspectorCell(canvas.truncate_plain(row["remote"], 21), f"cc_sys:vault_share_sel:{idx}", selected=is_sel),
-                Txt(canvas.truncate_plain(row["target_mp"], 34), role="val"),
+                InspectorCell(canvas.truncate_plain(row["remote"], 17), f"cc_sys:vault_share_sel:{idx}", selected=is_sel),
+                Txt(canvas.truncate_plain(row["target_mp"], 26), role="val"),
+                auto_cell,
                 st_cell,
                 Txt(row["usage_str"], role="schema"),
                 act_cell,
@@ -129,13 +194,14 @@ def _build_shares_card(canvas: Canvas, nas: dict, vcfg: dict, data: dict) -> Box
             headers=[
                 t("cc_system.vault_col_share"),
                 t("cc_system.vault_col_mp"),
+                t("cc_system.vault_col_auto"),
                 t("cc_system.col_state"),
                 t("cc_system.vault_col_usage"),
                 t("cc_system.col_actions"),
             ],
-            widths=[24, "flex", 9, 13, 16],
+            widths=[18, "flex", 7, 8, 12, 11],
             rows=t_rows,
-            aligns=["left", "left", "left", "right", "right"],
+            aligns=["left", "left", "center", "left", "right", "right"],
         )
 
         if 0 <= sel_idx < len(rows_data):
@@ -149,12 +215,16 @@ def _build_shares_card(canvas: Canvas, nas: dict, vcfg: dict, data: dict) -> Box
             else:
                 exp = sel_row["remote"] if sel_row["remote"].startswith("/") else f"/{sel_row['remote']}"
                 src_s = f"{host}:{exp}"
-            open_btn = (
-                ActionBtn(t("cc_system.vault_open_btn"), f"cc_sys:vault_open_fm:{sel_idx}", tone="neutral")
-                if (sel_row["mounted"] and data["has_xdg_open"])
-                else ""
-            )
-            box.add_kv(t("cc_system.vault_insp_source"), Txt(src_s, role="val"), right_markup=open_btn)
+
+            src_right = []
+            if sel_row["mounted"] and data["has_xdg_open"]:
+                src_right.append(ActionBtn(t("cc_system.vault_open_btn"), f"cc_sys:vault_open_fm:{sel_idx}", tone="neutral"))
+            if confirm_idx == sel_idx:
+                src_right.append(ActionBtn(t("cc_system.vault_remove_confirm"), f"cc_sys:vault_share_rm_do:{sel_idx}", tone="danger_soft"))
+                src_right.append(ActionBtn("x", "cc_sys:vault_share_rm_cancel", tone="neutral"))
+            else:
+                src_right.append(ActionBtn(t("cc_system.vault_share_remove_btn"), f"cc_sys:vault_share_rm_ask:{sel_idx}", tone="danger_soft"))
+            box.add_kv(t("cc_system.vault_insp_source"), Txt(src_s, role="val"), right_markup=" ".join(src_right))
 
             mp_fld = InlineField(
                 "vault_share_mp",
@@ -169,6 +239,14 @@ def _build_shares_card(canvas: Canvas, nas: dict, vcfg: dict, data: dict) -> Box
                 else ""
             )
             box.add_kv(t("cc_system.vault_insp_mp"), mp_fld, right_markup=reset_btn)
+
+            sh_am = bool(sel_row["automount"])
+            sh_am_pills = " ".join([
+                SelectPill(t("cc_system.vault_auto_login_opt"), f"cc_sys:vault_share_auto_set:{sel_idx}:1", selected=sh_am),
+                SelectPill(t("cc_system.vault_manual_opt"), f"cc_sys:vault_share_auto_set:{sel_idx}:0", selected=not sh_am),
+            ])
+            am_hint = Txt(t("cc_system.vault_am_master_off_note"), role="attention") if (sh_am and not nas["automount"]) else ""
+            box.add_kv(t("cc_system.vault_insp_automount"), sh_am_pills, right_markup=am_hint)
 
             vis = str(vcfg.get("mount_visibility", "symlink")).lower()
             if vis in ("symlink", "both") and sel_row["symlink_path"]:
@@ -187,10 +265,13 @@ def _build_shares_card(canvas: Canvas, nas: dict, vcfg: dict, data: dict) -> Box
     return box
 
 
-def _build_connection_card(vcfg: dict) -> Box:
+def _build_connection_card(nas: dict, vcfg: dict) -> Box:
     cur_p = str(vcfg.get("protocol", "smb")).lower()
     box = Box(t("cc_system.vault_conn_sec"), icon="\uf6ff", highlighted=False)
     box.add_row(" ")
+
+    name_fld = InlineField("vault_name", "cc_sys:vault_name_open", value=str(vcfg.get("name") or nas["name"]), placeholder=t("cc_system.vault_ph_name"), width=24)
+    box.add_kv(t("cc_system.vault_cfg_name"), name_fld)
 
     p_pills = " ".join(
         SelectPill(p.upper(), f"cc_sys:vault_cfg:protocol:{p}", selected=(cur_p == p))
@@ -228,8 +309,13 @@ def _build_connection_card(vcfg: dict) -> Box:
     return box
 
 
-def _build_visibility_and_paths_card(vcfg: dict, icfg: dict) -> Box:
-    box = Box(t("cc_system.vault_vis_sec"), icon="\uf013", highlighted=False)
+def _build_visibility_and_paths_card(nas: dict, vcfg: dict, icfg: dict) -> Box:
+    is_vault = bool(nas["is_vault"])
+    box = Box(
+        t("cc_system.vault_vis_sec" if is_vault else "cc_system.vault_vis_nas_sec"),
+        icon="\uf013",
+        highlighted=False,
+    )
     box.add_row(" ")
 
     cur_vis = str(vcfg.get("mount_visibility", "symlink")).lower()
@@ -248,15 +334,16 @@ def _build_visibility_and_paths_card(vcfg: dict, icfg: dict) -> Box:
         sym_fld = InlineField("vault_symdir", "cc_sys:vault_symdir_open", value=str(vcfg.get("user_symlink_dir", "~/NAS")), placeholder=t("cc_system.vault_ph_symdir"), width=28)
         box.add_kv(t("cc_system.vault_cfg_symdir"), sym_fld)
 
-    sub_fld = InlineField("vault_subdir", "cc_sys:vault_subdir_open", value=str(vcfg.get("backup_root_subdir", "")), placeholder=t("cc_system.vault_ph_subdir"), width=40)
-    box.add_kv(t("cc_system.vault_cfg_backup_sub"), sub_fld)
+    if is_vault:
+        sub_fld = InlineField("vault_subdir", "cc_sys:vault_subdir_open", value=str(vcfg.get("backup_root_subdir", "")), placeholder=t("cc_system.vault_ph_subdir"), width=40)
+        box.add_kv(t("cc_system.vault_cfg_backup_sub"), sub_fld)
 
-    pkg_fld = InlineField("vault_pkgdir", "cc_sys:vault_pkgdir_open", value=str(vcfg.get("pkglist_subdir", "")), placeholder=t("cc_system.vault_ph_subdir"), width=40)
-    box.add_kv(t("cc_system.vault_cfg_pkg_sub"), pkg_fld)
+        pkg_fld = InlineField("vault_pkgdir", "cc_sys:vault_pkgdir_open", value=str(vcfg.get("pkglist_subdir", "")), placeholder=t("cc_system.vault_ph_subdir"), width=40)
+        box.add_kv(t("cc_system.vault_cfg_pkg_sub"), pkg_fld)
 
-    al_fld = InlineField("vault_alias", "cc_sys:vault_alias_open", value=str(icfg.get("sys_alias", "")), placeholder=t("cc_system.vault_ph_alias"), width=14)
-    fo_fld = InlineField("vault_folder", "cc_sys:vault_folder_open", value=str(icfg.get("sys_folder", "")), placeholder=t("cc_system.vault_ph_folder"), width=24)
-    box.add_kv(t("cc_system.vault_cfg_identity"), f"{al_fld}   {Txt('/', role='schema')}   {fo_fld}")
+        al_fld = InlineField("vault_alias", "cc_sys:vault_alias_open", value=str(icfg.get("sys_alias", "")), placeholder=t("cc_system.vault_ph_alias"), width=14)
+        fo_fld = InlineField("vault_folder", "cc_sys:vault_folder_open", value=str(icfg.get("sys_folder", "")), placeholder=t("cc_system.vault_ph_folder"), width=24)
+        box.add_kv(t("cc_system.vault_cfg_identity"), f"{al_fld}   {Txt('/', role='schema')}   {fo_fld}")
 
     box.add_row(" ")
     return box
@@ -272,6 +359,6 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
     cards.append(_build_overview_card(nas, vcfg, data))
     if nas["protocol"] in ("smb", "nfs"):
         cards.append(_build_shares_card(canvas, nas, vcfg, data))
-    cards.append(_build_connection_card(vcfg))
-    cards.append(_build_visibility_and_paths_card(vcfg, icfg))
+    cards.append(_build_connection_card(nas, vcfg))
+    cards.append(_build_visibility_and_paths_card(nas, vcfg, icfg))
     return cards

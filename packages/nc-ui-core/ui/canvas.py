@@ -748,7 +748,8 @@ class Canvas:
         c_txt = c_txt or THEME["colors"]["focus"]
         c_brk = c_brk or c_box
         ch = self.chars
-        b_alpha = " alpha='1%'" if str(THEME.get("ascii", {}).get("box_style", "rounded") or "rounded") == "dashed" else ""
+        bs = str(THEME.get("ascii", {}).get("box_style", "rounded") or "rounded")
+        b_alpha = " alpha='1%'" if bs in ("rounded", "hybrid", "dashed") else ""
         tl = tl_ch or ch["tl"]
         tr = tr_ch or ch["tr"]
         if not title_markup and not right_markup:
@@ -774,7 +775,8 @@ class Canvas:
     def mid(self, label_markup: str = "", right_markup: str = "", c_box: str = None) -> str:
         c_box = c_box or THEME["colors"]["box_inactive"]
         ch = self.chars
-        b_alpha = " alpha='1%'" if str(THEME.get("ascii", {}).get("box_style", "rounded") or "rounded") == "dashed" else ""
+        bs = str(THEME.get("ascii", {}).get("box_style", "rounded") or "rounded")
+        b_alpha = " alpha='1%'" if bs in ("rounded", "hybrid", "dashed") else ""
         left_part = f"<span color='{c_box}'{b_alpha}>{ch['ml']}{ch['h']} </span>{self.sanitize_markup(label_markup)}<span color='{c_box}'{b_alpha}> </span>" if label_markup else f"<span color='{c_box}'{b_alpha}>{ch['ml']}</span>"
         right_part = f"<span color='{c_box}'{b_alpha}> </span>{self.sanitize_markup(right_markup)}<span color='{c_box}'{b_alpha}> {ch['h']}{ch['mr']}</span>" if right_markup else f"<span color='{c_box}'{b_alpha}>{ch['mr']}</span>"
         return self._fit_line(left_part, right_part, fill_char=ch["h"], c_fill=c_box, min_chars=1, fill_alpha=b_alpha)
@@ -808,7 +810,7 @@ class Canvas:
         c_txt = c_txt or THEME["colors"]["focus"]
         ch = self.chars
         bs = str(THEME.get("ascii", {}).get("box_style", "rounded") or "rounded")
-        v_alpha = " alpha='1%'" if bs in ("dashed", "double") else ""
+        v_alpha = " alpha='1%'" if bs in ("rounded", "hybrid", "dashed", "double") else ""
         content_markup, right_markup = self.sanitize_markup(content_markup), self.sanitize_markup(right_markup)
         left_border = f"<span color='{c_box}'{v_alpha}>{ch['v']}</span> "
         right_border = f" <span color='{c_box}'{v_alpha}>{ch['v']}</span>"
@@ -861,7 +863,8 @@ class Canvas:
     ) -> str:
         c_box = c_box or THEME["colors"]["box_inactive"]
         ch = self.chars
-        b_alpha = " alpha='1%'" if str(THEME.get("ascii", {}).get("box_style", "rounded") or "rounded") == "dashed" else ""
+        bs = str(THEME.get("ascii", {}).get("box_style", "rounded") or "rounded")
+        b_alpha = " alpha='1%'" if bs in ("rounded", "hybrid", "dashed") else ""
         bl = bl_ch or ch["bl"]
         br = br_ch or ch["br"]
         if not label_markup and not right_markup:

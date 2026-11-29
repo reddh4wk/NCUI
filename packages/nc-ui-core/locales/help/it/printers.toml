@@ -365,7 +365,7 @@ title = "Conferma Eliminazione Classe"
 short = "Elimina la Classe CUPS con `lpadmin -x` lasciando invariate tutte le code membro."
 
 # ==============================================================================
-# CODA DI STAMPA & LAVORI (`cc_printers_queue.py`, `wp_printers.py`)
+# CODA DI STAMPA & LAVORI (`cc_printers_queue.py`, `plugin_printers.py`)
 # ==============================================================================
 ["cc_prn:q_mode:not-completed"]
 title = "Mostra Lavori Attivi in Coda"

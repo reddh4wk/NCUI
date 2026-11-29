@@ -6,7 +6,7 @@ import re
 import time
 from core import probe
 from core.completion import catalog_timezones, rank_candidates
-from core.config import get_waybar_config_dir
+from core.config import ensure_bar_config_seeded, reload_active_bar, resolve_bar_file
 from core.i18n import t
 from core.state import STATE
 from ui.kit import feedback_cards, set_feedback, start_inline_input
@@ -73,10 +73,10 @@ def _probe_timedate() -> dict:
         except Exception:
             pass
 
-    wb_cfg = os.path.join(get_waybar_config_dir(), "config.jsonc")
-    if os.path.exists(wb_cfg):
+    bar_cfg = resolve_bar_file("config.jsonc")
+    if bar_cfg and os.path.exists(bar_cfg):
         try:
-            raw = open(wb_cfg, "r", encoding="utf-8", errors="ignore").read()
+            raw = open(bar_cfg, "r", encoding="utf-8", errors="ignore").read()
             m = re.search(r'"clock"\s*:\s*\{[^}]*?"format"\s*:\s*"([^"]+)"', raw, re.DOTALL)
             if m:
                 info["bar_fmt"] = m.group(1)
@@ -163,18 +163,18 @@ def handle_cc_datetime_link(cc_panel, uri: str) -> bool:
         if not (0 <= idx < len(_CLOCK_FMTS)):
             return False
         new_fmt = _CLOCK_FMTS[idx][1]
-        wb_cfg = os.path.join(get_waybar_config_dir(), "config.jsonc")
-        if os.path.exists(wb_cfg):
-            raw = open(wb_cfg, "r", encoding="utf-8", errors="ignore").read()
+        bar_cfg = os.path.join(ensure_bar_config_seeded(), "config.jsonc")
+        if os.path.exists(bar_cfg):
+            raw = open(bar_cfg, "r", encoding="utf-8", errors="ignore").read()
             new_raw, n = re.subn(r'("clock"\s*:\s*\{[^}]*?"format"\s*:\s*")([^"]+)(")', rf"\g<1>{new_fmt}\g<3>", raw, count=1, flags=re.DOTALL)
             if n:
-                open(wb_cfg, "w", encoding="utf-8").write(new_raw)
-                probe.spawn_bg(["pkill", "-SIGUSR2", "waybar"])
-                set_feedback("datetime", True, t("cc_datetime.waybar_clock_format_set_to", p0=new_fmt))
+                open(bar_cfg, "w", encoding="utf-8").write(new_raw)
+                reload_active_bar()
+                set_feedback("datetime", True, t("cc_datetime.bar_clock_format_set_to", p0=new_fmt))
             else:
-                set_feedback("datetime", False, t("cc_datetime.could_not_locate_clock_format_in_w"))
+                set_feedback("datetime", False, t("cc_datetime.could_not_locate_clock_format_in_bar"))
         else:
-            set_feedback("datetime", False, t("cc_datetime.waybar_config_jsonc_not_found"))
+            set_feedback("datetime", False, t("cc_datetime.bar_config_jsonc_not_found"))
     else:
         return False
 

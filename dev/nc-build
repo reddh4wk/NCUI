@@ -70,8 +70,21 @@ done
 cd "$REPO_DIR"
 
 if (( DO_BUILD )); then
-    msg_step "Rebuild pacchetti NC-UI in ${REPO_DIR}..."
-    makepkg -f
+    CACHE_BASE="${XDG_CACHE_HOME:-$HOME/.cache}"
+    mkdir -p "$CACHE_BASE"
+    LOCAL_BUILDDIR="$(mktemp -d "${CACHE_BASE}/ncui-makepkg.XXXXXX")"
+    LOCAL_PKGDEST="${LOCAL_BUILDDIR}/out"
+    mkdir -p "$LOCAL_PKGDEST"
+    trap 'rm -rf "${LOCAL_BUILDDIR:-}"' EXIT
+    msg_step "Rebuild pacchetti NC-UI in ${REPO_DIR} (build dir locale: ${LOCAL_BUILDDIR})..."
+    BUILDDIR="$LOCAL_BUILDDIR" PKGDEST="$LOCAL_PKGDEST" makepkg -f
+    shopt -s nullglob
+    FRESH_PKGS=("${LOCAL_PKGDEST}"/nc-*.pkg.tar.zst)
+    if (( ${#FRESH_PKGS[@]} > 0 )); then
+        rm -f "${REPO_DIR}"/nc-*.pkg.tar.zst
+        mv -f "${FRESH_PKGS[@]}" "${REPO_DIR}/"
+    fi
+    shopt -u nullglob
 fi
 
 shopt -s nullglob
@@ -90,7 +103,14 @@ fi
 
 if (( DO_MAIN )); then
     msg_step "Installazione pacchetti su sistema host (pacman -U)..."
+    if [[ "$(pacman -Qq nc-ui-waybar 2>/dev/null || true)" == "nc-ui-waybar" ]]; then
+        sudo pacman -Rdd --noconfirm nc-ui-waybar
+    fi
     sudo pacman -U --noconfirm "${PKGS[@]}"
+    if pgrep -u "$(id -u)" -f '(^|/)nc-bar([[:space:]]|$)' >/dev/null 2>&1; then
+        msg_step "Riavvio nc-bar con i nuovi pacchetti..."
+        nc-ctl bar restart >/dev/null 2>&1 || true
+    fi
 fi
 
 if (( DO_RECOVERY )); then

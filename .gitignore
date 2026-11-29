@@ -4,6 +4,7 @@ __pycache__/
 .DS_Store
 bin/ncmatrix
 .gnome-panels/
+.waybar-ref/
 *.zip
 cyberdeck
 .aider*

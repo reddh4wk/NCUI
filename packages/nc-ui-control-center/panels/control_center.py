@@ -7,8 +7,12 @@ import traceback
 from gi.repository import GLib
 from core import log, probe
 from core.config import (
-    apply_waybar_transparency,
+    apply_bar_transparency,
+    get_bar_sync_opacity,
     get_ui_transparency_pct,
+    is_live_bar_backend,
+    refresh_bar_modules,
+    schedule_live_bar_css,
     set_ui_transparency_pct,
 )
 from core.i18n import get_active_language, list_available_languages, set_language, t
@@ -26,8 +30,8 @@ from ui.kit import ActionBtn, Box, InlineFilter, SelectPill, Txt, cancel_inline_
 _ALL_SECTION_BLUEPRINTS = {
     "sysinfo":         {"icon": "\uf129", "tabs": ["overview"]},
     "display":         {"icon": "\uf108", "tabs": ["monitors"]},
-    "personalization": {"icon": "\uf53f", "tabs": ["theme", "wallpaper", "zsh", "ecosystem"]},
-    "waybar":          {"icon": "\uf009", "tabs": ["layout", "options"]},
+    "personalization": {"icon": "\uf53f", "tabs": ["theme", "bar", "ui", "wallpaper", "ecosystem"]},
+    "bar":             {"icon": "\uf009", "tabs": ["layout", "options"]},
     "apps":            {"icon": "\uf1b2", "tabs": ["floating", "mime", "autostart"]},
     "input":           {"icon": "\uf11c", "tabs": ["mouse", "keyboard", "macros", "shortcuts", "controllers"]},
     "printers":        {"icon": "\uf02f", "tabs": ["devices", "queue", "discovery", "server"]},
@@ -111,7 +115,7 @@ _ENGINES = [
     ("ecosystem", "handle_cc_ecosystem_link", None),
     ("display", "handle_cc_display_link", "handle_cc_display_prompt"),
     ("network", "handle_cc_network_link", "handle_cc_network_prompt"),
-    ("waybar", "handle_cc_waybar_link", "handle_cc_waybar_prompt"),
+    ("bar", "handle_cc_bar_link", "handle_cc_bar_prompt"),
 ]
 
 _AVAILABLE_ENGINES: dict[str, bool] = {}
@@ -305,6 +309,8 @@ class ControlCenterPanel(BasePanel):
         self._clear_yazi()
         if getattr(self, "_ready", False):
             self._clear_active_tui_focus()
+        if sec_id == "waybar":
+            sec_id = "bar"
         bps = discover_section_blueprints()
         if sec_id not in bps:
             raise ValueError(f"Unknown Control Center section: {sec_id!r}")
@@ -351,6 +357,8 @@ class ControlCenterPanel(BasePanel):
                 self._clear_resource_tuis("nvtop")
         if self.section == "updates" and sub_id == "packages":
             sub_id = "pacman"
+        elif self.section == "personalization" and sub_id == "zsh":
+            sub_id = "ecosystem"
         elif self.section == "display" and sub_id == "scaling":
             sub_id = "monitors"
         elif self.section == "settings" and sub_id == "app_rules":
@@ -421,12 +429,17 @@ class ControlCenterPanel(BasePanel):
                 if sub_mod_name in sys.modules:
                     importlib.reload(sys.modules[sub_mod_name])
                 mod = importlib.import_module(sub_mod_name)
-            cards = [hdr_box] + mod.build_cards(self, canvas)
+            body_cards = mod.build_cards(self, canvas)
             from ui.embedded_tui import build_panel_terminal_card
 
-            term_card = build_panel_terminal_card(self, canvas, cards[1:])
+            term_card, insert_idx = build_panel_terminal_card(self, canvas, body_cards)
             if term_card is not None:
-                cards.append(term_card)
+                eff_idx = max(0, min(insert_idx, len(body_cards)))
+                body_cards.insert(eff_idx, term_card)
+                self._last_panel_term_idx = eff_idx
+            else:
+                self._last_panel_term_idx = -1
+            cards = [hdr_box] + body_cards
             if (self.section, active_sub) in (("input", "controllers"), ("display", "monitors"), ("input", "macros"), ("power", "profiles")):
                 self._last_tick_sig = self._compute_gated_tick_sig(self.section, active_sub, force=False)
             return cards
@@ -466,11 +479,12 @@ class ControlCenterPanel(BasePanel):
     def on_link(self, uri: str) -> bool:
         if not isinstance(uri, str) or not uri:
             return False
-        if uri == "cc_term:close":
-            from ui.embedded_tui import close_panel_terminal
+        if uri.startswith("cc_term:"):
+            from ui.embedded_tui import handle_panel_terminal_link
 
-            close_panel_terminal(self)
-            return True
+            return handle_panel_terminal_link(self, uri)
+        if not uri.startswith(("ui:state:", "cc:subtab:", "cc:section:")):
+            self._last_link_uri = uri
         if handle_privilege_link(self, uri):
             return True
         for sec, lnk_fn, _prm_fn in _ENGINES:
@@ -481,12 +495,14 @@ class ControlCenterPanel(BasePanel):
         if uri == "cc:trans_apply":
             if self.shell:
                 self.shell.bump_leave_guard(1.5)
-            apply_waybar_transparency()
+            apply_bar_transparency()
             return True
         if uri.startswith("cc:section:"):
             rest = uri[len("cc:section:"):].strip()
             sec, _, sub = rest.partition(":")
             sec = sec.strip()
+            if sec == "waybar":
+                sec = "bar"
             sub = sub.strip()
             if not sec or sec not in discover_section_blueprints():
                 return False
@@ -509,13 +525,16 @@ class ControlCenterPanel(BasePanel):
             if not lang:
                 return False
             set_language(lang)
+            refresh_bar_modules()
             if self.shell:
                 self.shell.refresh_view()
             return True
         elif uri.startswith("cc:trans:"):
             try:
                 val = int(round(float(uri.split(":", 2)[2])))
-                set_ui_transparency_pct(val, sync_waybar=False)
+                set_ui_transparency_pct(val, sync_bar=False)
+                if is_live_bar_backend() and get_bar_sync_opacity():
+                    schedule_live_bar_css(debounce_ms=40)
                 if self.shell:
                     self.shell._apply_css()
                 self.request_throttled_refresh()
@@ -525,7 +544,9 @@ class ControlCenterPanel(BasePanel):
         elif uri.startswith("cc:trans_scroll:"):
             cur = get_ui_transparency_pct()
             step = 5 if uri.rsplit(":", 1)[1] == "up" else -5
-            set_ui_transparency_pct(cur + step, sync_waybar=False)
+            set_ui_transparency_pct(cur + step, sync_bar=False)
+            if is_live_bar_backend() and get_bar_sync_opacity():
+                schedule_live_bar_css(debounce_ms=40)
             if self.shell:
                 self.shell._apply_css()
             self.request_throttled_refresh()

@@ -678,6 +678,20 @@ def is_slider_overdrive(action_prefix: str) -> bool:
     return bool(meta.get("has_overdrive", False)) if meta else False
 
 
+_INLINE_FIELD_URIS: set[str] = set()
+
+
+def register_inline_field_uri(uri: str) -> None:
+    u = str(uri or "").strip()
+    if u:
+        _INLINE_FIELD_URIS.add(u)
+
+
+def is_inline_field_uri(uri: str) -> bool:
+    u = str(uri or "").strip()
+    return bool(u and u in _INLINE_FIELD_URIS)
+
+
 def set_slider_meta_value(action_prefix: str, val_str: str) -> None:
     meta = _SLIDER_META.get(action_prefix)
     if not meta or meta.get("scroll_prefix"):
@@ -1150,6 +1164,7 @@ def InlineFilter(
     """
     p = get_semantic_palette()
     asc = THEME["ascii"]
+    register_inline_field_uri(trigger_uri)
     s_pref = "\uf002" if compact else str(asc.get("search_prefix") or "\uf002 >").strip()
     s_l, s_r = _pair(asc, "search_brackets", "\u258f", "\u2595")
     s_cur = str(asc.get("search_cursor") or "\u2502")[0]
@@ -1678,6 +1693,7 @@ def InlineField(
     p = get_semantic_palette()
     asc = THEME["ascii"]
     b_l, b_r = _pair(asc, "button_brackets", "[", "]")
+    register_inline_field_uri(uri)
 
     if get_active_inline_entry() == entry_id:
         s_l, s_r = _pair(asc, "search_brackets", "\u258f", "\u2595")
@@ -2444,9 +2460,9 @@ class Box:
 
             # MEMENTO SPAZIATURA INTERNA (Golden Standard §5.3.1):
             # Ogni Box strutturato mantiene 1 riga vuota di respiro sotto il bordo superiore
-            # e sopra il bordo inferiore (anche nei popup Waybar <= 64 colonne!).
+            # e sopra il bordo inferiore (anche nei popup <= 64 colonne!).
             # Fanno eccezione solo le micro-card compatte di lista (`<= 2` righe semplici in popup stretti,
-            # es. singole voci di `wp_clipboard` / `wp_notifications`) o `compact=True`.
+            # es. singole voci di `plugin_clipboard` / `plugin_notifications`) o `compact=True`.
             is_micro_card = bool(getattr(self, "compact", False)) or (
                 target_cols <= 64
                 and len(self._ops) <= 2

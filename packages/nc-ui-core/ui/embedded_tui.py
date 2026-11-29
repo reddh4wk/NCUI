@@ -2,14 +2,21 @@
 """Reusable Cairo + libvterm Embedded Terminal Widget for NC-UI (`ui/embedded_tui.py`)."""
 
 import math
+import os
+import re
+import shlex
+import shutil
+import subprocess
 import time
 import cairo
 import gi
 
 gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
 gi.require_version("Pango", "1.0")
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
+from core import probe  # noqa: E402
 from core.config import THEME, get_layout_margins  # noqa: E402
 from core.i18n import t  # noqa: E402
 from ui.canvas import Canvas  # noqa: E402
@@ -29,7 +36,16 @@ from panels.cc_engine_resources import (  # noqa: E402
 TUI_VERT_CHROME_PX = 22
 TUI_FLUSH_VERT_CHROME_PX = 14
 PANEL_TERM_ID = "panel_term"
+TMUX_SOCKET = "ncui"
+PANEL_TERM_MIN_ROWS = 18
+PANEL_TERM_MAX_ROWS = 50
+PANEL_TERM_COMPACT_ROWS = 6
 _PANEL_TERM_META: dict = {}
+_PANEL_TERM_CONFIRM_KILL: set[str] = set()
+_PANEL_TERM_ON_EXIT: dict[str, object] = {}
+_PANEL_TERM_WATCHERS: dict[str, int] = {}
+_PANEL_TERM_POPOUT_TS: dict[str, float] = {}
+_PANEL_TERM_AUTO_REATTACHED: set[str] = set()
 
 
 def _hex_to_rgb_f(hex_str: str, fallback: tuple = (0.0, 0.94, 1.0)) -> tuple:
@@ -93,6 +109,7 @@ class EmbeddedTuiWidget(Gtk.EventBox):
         self.font_size_pt = max(7.0, float(font_size_pt or 9.0))
         self.flush = bool(flush)
         self._bot_inset_px = max(0, int(bot_inset_px or 0)) if self.flush else 0
+        self._kbd_selected = False
         self._last_discrete_scroll_ts = 0.0
         self._no_liga_attrs = Pango.AttrList()
         self._no_liga_attrs.insert(Pango.AttrFontFeatures.new("liga=0, clig=0, dlig=0, hlig=0"))
@@ -146,6 +163,13 @@ class EmbeddedTuiWidget(Gtk.EventBox):
         self._redraw_cb = lambda: self.da.queue_draw()
         self.session.on_redraw = self._redraw_cb
         self.connect("destroy", self._on_destroy)
+
+    def set_kbd_selected(self, selected: bool) -> None:
+        sel = bool(selected)
+        if getattr(self, "_kbd_selected", False) != sel:
+            self._kbd_selected = sel
+            if getattr(self, "da", None) is not None:
+                self.da.queue_draw()
 
     def _on_map(self, *_args) -> None:
         if get_active_tui() != self.tui_id:
@@ -557,22 +581,32 @@ class EmbeddedTuiWidget(Gtk.EventBox):
             _rounded_rect(cr, vx0, fy0, fw, fh, rad)
             if is_active:
                 br, bg_c, bb = _hex_to_rgb_f(p["intent"], (0.0, 0.94, 1.0))
-                cr.set_source_rgba(br, bg_c, bb, 0.90)
+                cr.set_source_rgba(br, bg_c, bb, 0.95)
+                cr.set_line_width(1.6)
+            elif getattr(self, "_kbd_selected", False):
+                br, bg_c, bb = _hex_to_rgb_f(p["intent"], (0.0, 0.94, 1.0))
+                cr.set_source_rgba(br, bg_c, bb, 0.65)
+                cr.set_line_width(1.4)
             else:
                 br, bg_c, bb = _hex_to_rgb_f(p["structure"], (0.26, 0.29, 0.36))
                 cr.set_source_rgba(br, bg_c, bb, 1.0)
-            cr.set_line_width(1.0)
+                cr.set_line_width(1.0)
             cr.stroke()
             return False
 
         _rounded_rect(cr, fx0, fy0, fw, fh, 4.0)
         if is_active:
             br, bg_c, bb = _hex_to_rgb_f(p["intent"], (0.0, 0.94, 1.0))
-            cr.set_source_rgba(br, bg_c, bb, 0.90)
+            cr.set_source_rgba(br, bg_c, bb, 0.95)
+            cr.set_line_width(1.6)
+        elif getattr(self, "_kbd_selected", False):
+            br, bg_c, bb = _hex_to_rgb_f(p["intent"], (0.0, 0.94, 1.0))
+            cr.set_source_rgba(br, bg_c, bb, 0.65)
+            cr.set_line_width(1.4)
         else:
             br, bg_c, bb = _hex_to_rgb_f(p["structure"], (0.26, 0.29, 0.36))
             cr.set_source_rgba(br, bg_c, bb, 0.75)
-        cr.set_line_width(1.0)
+            cr.set_line_width(1.0)
         cr.stroke()
         return False
 
@@ -742,6 +776,377 @@ def _compute_single_tui_size(
     return cols, rows, int(round(rows * ch + vert_chrome))
 
 
+def has_tmux() -> bool:
+    """Return True when `tmux` is installed and we are not in offscreen screenshot mode."""
+    return bool(shutil.which("tmux")) and os.environ.get("NC_UI_OFFSCREEN") != "1"
+
+
+def tmux_session_name(scope: tuple[str, str]) -> str:
+    """Build deterministic `ncui_<section>_<subtab>` session ID for a Control Center scope."""
+    sec = re.sub(r"[^a-z0-9]+", "_", str(scope[0] if len(scope) > 0 else "main").lower()).strip("_") or "main"
+    sub = re.sub(r"[^a-z0-9]+", "_", str(scope[1] if len(scope) > 1 else "main").lower()).strip("_") or "main"
+    return f"ncui_{sec}_{sub}"
+
+
+def _run_tmux(args: list[str], *, socket: str = TMUX_SOCKET, timeout: float = 1.5) -> subprocess.CompletedProcess | None:
+    try:
+        return subprocess.run(
+            ["tmux", "-L", socket, *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except Exception:
+        return None
+
+
+def tmux_query_session(sess_name: str, *, socket: str = TMUX_SOCKET) -> dict | None:
+    """Query live metadata & pane state for `sess_name` on the dedicated `ncui` tmux socket."""
+    fmt = "#{session_name}\t#{pane_dead}\t#{pane_dead_status}\t#{session_attached}\t#{@ncui_title}\t#{@ncui_icon}\t#{@ncui_anchor}\t#{@ncui_compact}\t#{@ncui_popout}\t#{@ncui_cmd}"
+    res = _run_tmux(["list-panes", "-t", f"={sess_name}", "-F", fmt], socket=socket)
+    if res is None or res.returncode != 0:
+        return None
+    first_line = (res.stdout.splitlines() or [""])[0].rstrip("\r\n")
+    if not first_line:
+        return None
+    parts = first_line.split("\t")
+    if parts[0] != sess_name:
+        return None
+    while len(parts) < 10:
+        parts.append("")
+    dead = parts[1] == "1"
+    exit_code = int(parts[2]) if (dead and parts[2].lstrip("-").isdigit()) else None
+    attached = int(parts[3]) if parts[3].isdigit() else 0
+    return {
+        "name": sess_name,
+        "dead": dead,
+        "exit_code": exit_code,
+        "attached": attached,
+        "title": parts[4],
+        "icon": parts[5] or "\uf120",
+        "anchor": parts[6],
+        "compact": parts[7] == "1",
+        "popout": parts[8] == "1",
+        "cmd_str": parts[9],
+    }
+
+
+def tmux_set_opt(sess_name: str, key: str, val: str, *, socket: str = TMUX_SOCKET) -> bool:
+    """Set a tmux option on `sess_name`."""
+    res = _run_tmux(["set-option", "-t", f"={sess_name}", key, str(val)], socket=socket)
+    return bool(res is not None and res.returncode == 0)
+
+
+def tmux_attach_cmd(sess_name: str, *, socket: str = TMUX_SOCKET) -> list[str]:
+    """Return command vector attaching cleanly (detaching conflicting clients) to `sess_name`."""
+    return ["tmux", "-L", socket, "attach-session", "-d", "-t", f"={sess_name}"]
+
+
+def tmux_start_session(
+    sess_name: str,
+    cmd: list[str],
+    *,
+    cols: int,
+    rows: int,
+    title: str,
+    icon: str,
+    scope: tuple[str, str],
+    anchor: str = "",
+    remain_on_exit: bool = True,
+    socket: str = TMUX_SOCKET,
+) -> bool:
+    """Start or reattach a persistent `tmux -L ncui` session with `@ncui_*` metadata."""
+    cmd_str = shlex.join(list(cmd))
+    existing = tmux_query_session(sess_name, socket=socket)
+    if existing is not None and not existing["dead"] and existing["cmd_str"] == cmd_str:
+        tmux_set_opt(sess_name, "@ncui_popout", "0", socket=socket)
+        if anchor:
+            tmux_set_opt(sess_name, "@ncui_anchor", anchor, socket=socket)
+        _PANEL_TERM_POPOUT_TS.pop(sess_name, None)
+        return True
+    if existing is not None:
+        _run_tmux(["kill-session", "-t", f"={sess_name}"], socket=socket)
+
+    res = _run_tmux(
+        ["-f", "/dev/null", "new-session", "-d", "-s", sess_name, "-x", str(max(20, int(cols))), "-y", str(max(6, int(rows))), "--", *list(cmd)],
+        socket=socket,
+        timeout=2.5,
+    )
+    if res is None or res.returncode != 0:
+        return False
+
+    scope_str = f"{scope[0]}:{scope[1]}" if len(scope) >= 2 else str(scope)
+    exact_t = f"={sess_name}"
+    opts = [
+        ("set-option", "-g", "status", "off"),
+        ("set-option", "-g", "mouse", "off"),
+        ("set-option", "-g", "escape-time", "10"),
+        ("set-option", "-g", "history-limit", "10000"),
+        ("set-option", "-g", "window-size", "latest"),
+        ("set-option", "-g", "default-terminal", "xterm-256color"),
+        ("set-option", "-g", "alternate-screen", "off"),
+        ("set-option", "-g", "terminal-overrides", ",xterm*:smcup@:rmcup@"),
+        ("set-option", "-t", exact_t, "remain-on-exit", "on" if remain_on_exit else "off"),
+        ("set-option", "-t", exact_t, "@ncui_title", str(title)),
+        ("set-option", "-t", exact_t, "@ncui_icon", str(icon or "\uf120")),
+        ("set-option", "-t", exact_t, "@ncui_scope", scope_str),
+        ("set-option", "-t", exact_t, "@ncui_anchor", str(anchor or "")),
+        ("set-option", "-t", exact_t, "@ncui_compact", "0"),
+        ("set-option", "-t", exact_t, "@ncui_popout", "0"),
+        ("set-option", "-t", exact_t, "@ncui_cmd", cmd_str),
+    ]
+    batch: list[str] = []
+    for i, item in enumerate(opts):
+        if i > 0:
+            batch.append(";")
+        batch.extend(item)
+    _run_tmux(batch, socket=socket, timeout=2.0)
+    return tmux_query_session(sess_name, socket=socket) is not None
+
+
+def _stop_tmux_watcher(sess_name: str) -> None:
+    wid = _PANEL_TERM_WATCHERS.pop(sess_name, 0)
+    if wid:
+        try:
+            GLib.source_remove(wid)
+        except Exception:
+            pass
+
+
+def _ensure_tmux_watcher(
+    cc_panel,
+    sess_name: str,
+    initial_dead: bool,
+    initial_popout: bool,
+    initial_attached: int,
+    *,
+    socket: str = TMUX_SOCKET,
+) -> None:
+    if sess_name in _PANEL_TERM_WATCHERS:
+        return
+    state = {"dead": initial_dead, "popout": initial_popout, "attached": initial_attached}
+
+    def _tick() -> bool:
+        shell = getattr(cc_panel, "shell", None) if cc_panel is not None else None
+        if shell is None or not shell.get_visible():
+            # Keep watching dead transitions only while shell exists; if destroyed, stop.
+            if shell is None:
+                _PANEL_TERM_WATCHERS.pop(sess_name, None)
+                return False
+        info = tmux_query_session(sess_name, socket=socket)
+        if info is None:
+            _PANEL_TERM_WATCHERS.pop(sess_name, None)
+            if shell is not None:
+                shell.refresh_view()
+            return False
+        changed = (
+            info["dead"] != state["dead"]
+            or info["popout"] != state["popout"]
+            or info["attached"] != state["attached"]
+        )
+        became_dead = (not state["dead"]) and info["dead"]
+        state["dead"] = info["dead"]
+        state["popout"] = info["popout"]
+        state["attached"] = info["attached"]
+        if became_dead:
+            cb = _PANEL_TERM_ON_EXIT.pop(sess_name, None)
+            if callable(cb):
+                try:
+                    cb()
+                except Exception:
+                    pass
+        if changed and shell is not None:
+            shell.refresh_view()
+        if info["dead"] and not info["popout"]:
+            _PANEL_TERM_WATCHERS.pop(sess_name, None)
+            return False
+        return True
+
+    _PANEL_TERM_WATCHERS[sess_name] = GLib.timeout_add(1200, _tick)
+
+
+def tmux_kill_session(sess_name: str, *, socket: str = TMUX_SOCKET) -> None:
+    """Terminate a persistent `tmux -L ncui` session and clean up client/watcher state."""
+    _stop_tmux_watcher(sess_name)
+    _PANEL_TERM_CONFIRM_KILL.discard(sess_name)
+    _PANEL_TERM_ON_EXIT.pop(sess_name, None)
+    _PANEL_TERM_POPOUT_TS.pop(sess_name, None)
+    _PANEL_TERM_AUTO_REATTACHED.discard(sess_name)
+    close_embedded_tui(sess_name)
+    _run_tmux(["kill-session", "-t", f"={sess_name}"], socket=socket)
+
+
+def tmux_popout_session(cc_panel, sess_name: str, *, socket: str = TMUX_SOCKET) -> bool:
+    """Cleanly detach embedded client and pop `sess_name` out into an external terminal window."""
+    close_embedded_tui(sess_name)
+    tmux_set_opt(sess_name, "@ncui_popout", "1", socket=socket)
+    _PANEL_TERM_POPOUT_TS[sess_name] = time.monotonic()
+    if not probe.open_terminal(tmux_attach_cmd(sess_name, socket=socket)):
+        tmux_set_opt(sess_name, "@ncui_popout", "0", socket=socket)
+        _PANEL_TERM_POPOUT_TS.pop(sess_name, None)
+        shell = getattr(cc_panel, "shell", None) if cc_panel is not None else None
+        if shell is not None and hasattr(shell, "show_toast"):
+            shell.show_toast(t("common.term_popout_err"), level="err")
+        if shell is not None:
+            shell.refresh_view()
+        return False
+    info = tmux_query_session(sess_name, socket=socket)
+    if info is not None:
+        _ensure_tmux_watcher(cc_panel, sess_name, info["dead"], True, info["attached"], socket=socket)
+    shell = getattr(cc_panel, "shell", None) if cc_panel is not None else None
+    if shell is not None:
+        shell.refresh_view()
+    return True
+
+
+def tmux_reattach_session(cc_panel, sess_name: str, *, socket: str = TMUX_SOCKET) -> None:
+    """Re-attach a popped-out or detached `tmux -L ncui` session back inside Control Center."""
+    tmux_set_opt(sess_name, "@ncui_popout", "0", socket=socket)
+    _PANEL_TERM_POPOUT_TS.pop(sess_name, None)
+    close_embedded_tui(sess_name)
+    shell = getattr(cc_panel, "shell", None) if cc_panel is not None else None
+    if shell is not None:
+        shell.refresh_view()
+
+
+def _should_auto_reattach(info: dict) -> bool:
+    """Auto-reattach a popped-out session on fresh Control Center launch if no external client remains."""
+    sess_name = info["name"]
+    if not info.get("popout") or info.get("attached", 0) > 0:
+        return False
+    if sess_name in _PANEL_TERM_POPOUT_TS or sess_name in _PANEL_TERM_AUTO_REATTACHED:
+        return False
+    _PANEL_TERM_AUTO_REATTACHED.add(sess_name)
+    return True
+
+
+def _compute_panel_terminal_size(
+    cc_panel,
+    canvas: Canvas,
+    other_cards: list,
+    title: str,
+    icon: str,
+    *,
+    font_size_pt: float = 11.0,
+    actions: list | None = None,
+    compact: bool = False,
+) -> tuple[int, int, int]:
+    """Size contextual panel terminals: 6 rows compact, or max(50% CC height, remaining) clamped 18..50 rows."""
+    cols, _cw, ch, _dr, _db = _compute_tui_grid_metrics(
+        int(round(canvas.total_px)), canvas.char_w, font_size_pt=font_size_pt, flush=True
+    )
+    shell = getattr(cc_panel, "shell", None)
+    bot_inset = (
+        shell.get_cairo_bottom_inset_px()
+        if (shell is not None and hasattr(shell, "get_cairo_bottom_inset_px"))
+        else 0
+    )
+    vert_chrome = TUI_FLUSH_VERT_CHROME_PX + bot_inset
+    if compact:
+        rows = PANEL_TERM_COMPACT_ROWS
+        return cols, rows, int(round(rows * ch + vert_chrome))
+
+    if shell is not None and hasattr(shell, "_get_cc_target_height_px"):
+        _ml, _mr, m_top, m_bot, _gap = shell._get_inner_box_margins()
+        bw = int(shell.geom.get("window_border_width", 1))
+        avail_total_h = shell._get_cc_target_height_px() - m_top - m_bot - (2 * bw)
+        spacing = int(shell.geom.get("card_spacing", 4))
+        hdr_box = getattr(cc_panel, "_current_hdr_box", None)
+        hdr_h = (_measure_box_gtk_px(shell, hdr_box) + spacing) if hdr_box is not None else 0
+        avail_body_h = max(240, avail_total_h - hdr_h)
+        half_px = int(round(avail_body_h * 0.50))
+
+        used_other_h = 0
+        for it in other_cards:
+            if getattr(it, "_toast_meta", None):
+                continue
+            item_h = _measure_box_gtk_px(shell, it)
+            if isinstance(it, AsciiCard):
+                emb = getattr(it, "embedded_widget", None)
+                if emb is not None:
+                    ew_h = emb.get_size_request()[1]
+                    if ew_h > 0:
+                        item_h += ew_h
+                foot_bm = getattr(it, "footer_box_model", None)
+                if foot_bm is not None:
+                    item_h += _measure_box_gtk_px(shell, foot_bm)
+            used_other_h += item_h + spacing
+
+        rem_px = max(0, avail_body_h - used_other_h)
+        hdr_probe = Box(title, icon=icon, actions=list(actions or []), highlighted=False, open_bottom=True)
+        chrome_px = _measure_box_gtk_px(shell, hdr_probe)
+        desired_widget_h = max(half_px - chrome_px, rem_px - chrome_px)
+        raw_rows = int((desired_widget_h - vert_chrome) // ch)
+        rows = max(PANEL_TERM_MIN_ROWS, min(PANEL_TERM_MAX_ROWS, raw_rows))
+        return cols, rows, int(round(rows * ch + vert_chrome))
+
+    rows = 24
+    return cols, rows, int(round(rows * ch + vert_chrome))
+
+
+def _box_contains_uri(bm, uri: str) -> bool:
+    if bm is None or not uri:
+        return False
+    needles = (f"href='{uri}'", f'href="{uri}"')
+
+    def _has_needle(obj) -> bool:
+        if isinstance(obj, str):
+            return any(n in obj for n in needles)
+        if isinstance(obj, (list, tuple)):
+            return any(_has_needle(x) for x in obj)
+        return False
+
+    for attr in ("actions", "bottom_actions", "bottom_right_actions", "_ops"):
+        if _has_needle(getattr(bm, attr, None)):
+            return True
+    return False
+
+
+def _find_anchor_insert_idx(body_cards: list, anchor_uri: str) -> int:
+    """Return index immediately after the card owning `anchor_uri`, or `len(body_cards)`."""
+    if not anchor_uri:
+        return len(body_cards)
+    for idx, card in enumerate(body_cards):
+        if isinstance(card, AsciiCard):
+            if _box_contains_uri(card.box_model, anchor_uri) or _box_contains_uri(getattr(card, "footer_box_model", None), anchor_uri):
+                return idx + 1
+        elif _box_contains_uri(card, anchor_uri):
+            return idx + 1
+    return len(body_cards)
+
+
+def _scroll_panel_term_into_view(cc_panel, shell) -> None:
+    sw = getattr(shell, "scrolled_window", None)
+    if sw is None:
+        return
+
+    def _scroll_to_term() -> bool:
+        try:
+            vadj = sw.get_vadjustment()
+            lb = getattr(shell, "listbox", None)
+            if vadj is not None and lb is not None:
+                children = lb.get_children()
+                idx = getattr(cc_panel, "_last_panel_term_idx", -1)
+                if 0 <= idx < len(children):
+                    alloc = children[idx].get_allocation()
+                    page_h = float(vadj.get_page_size())
+                    cur_v = float(vadj.get_value())
+                    row_top = float(alloc.y)
+                    row_bot = row_top + float(alloc.height)
+                    if row_bot > cur_v + page_h or row_top < cur_v:
+                        target = max(0.0, min(row_top, float(vadj.get_upper()) - page_h))
+                        vadj.set_value(target)
+                    return False
+                target = max(0.0, float(vadj.get_upper()) - float(vadj.get_page_size()))
+                if target > float(vadj.get_value()) + 2.0:
+                    vadj.set_value(target)
+        except Exception:
+            pass
+        return False
+
+    GLib.idle_add(_scroll_to_term)
+
+
 def start_panel_terminal(
     cc_panel,
     title: str,
@@ -749,20 +1154,16 @@ def start_panel_terminal(
     *,
     icon: str = "\uf120",
     scope: tuple[str, str] | None = None,
+    anchor_uri: str | None = None,
     on_exit=None,
 ) -> None:
-    """Launch an interactive command in the reusable Control Center bottom terminal slot."""
+    """Launch an interactive command in a persistent `tmux -L ncui` slot anchored below its source card."""
     global _PANEL_TERM_META
     shell = getattr(cc_panel, "shell", None) if cc_panel is not None else None
     sec = getattr(cc_panel, "section", "") if cc_panel is not None else ""
     sub = cc_panel.get_subtab() if (cc_panel is not None and hasattr(cc_panel, "get_subtab")) else "main"
     target_scope = tuple(scope) if scope else (sec, sub)
-    _PANEL_TERM_META = {
-        "title": str(title),
-        "icon": str(icon or "\uf120"),
-        "scope": target_scope,
-        "cmd": list(cmd),
-    }
+    anchor = str(anchor_uri or (getattr(cc_panel, "_last_link_uri", "") if cc_panel is not None else "") or "")
 
     term_pt = float((THEME.get("typography") or {}).get("font_size", 11) or 11)
     cols = 88
@@ -775,6 +1176,41 @@ def start_panel_terminal(
         except Exception:
             pass
 
+    if has_tmux():
+        sess_name = tmux_session_name(target_scope)
+        _PANEL_TERM_CONFIRM_KILL.discard(sess_name)
+        if callable(on_exit):
+            _PANEL_TERM_ON_EXIT[sess_name] = on_exit
+        else:
+            _PANEL_TERM_ON_EXIT.pop(sess_name, None)
+        if tmux_start_session(
+            sess_name,
+            list(cmd),
+            cols=cols,
+            rows=24,
+            title=title,
+            icon=icon,
+            scope=target_scope,
+            anchor=anchor,
+        ):
+            get_or_start_tui_session(sess_name, tmux_attach_cmd(sess_name), rows=24, cols=cols, cc_panel=cc_panel)
+            set_active_tui(sess_name, shell=shell)
+            _ensure_tmux_watcher(cc_panel, sess_name, False, False, 1)
+            if shell is not None:
+                shell.refresh_view()
+                _scroll_panel_term_into_view(cc_panel, shell)
+            return
+
+    _PANEL_TERM_META = {
+        "title": str(title),
+        "icon": str(icon or "\uf120"),
+        "scope": target_scope,
+        "cmd": list(cmd),
+        "anchor": anchor,
+        "compact": False,
+        "popout": False,
+    }
+
     def _wrapped_on_exit() -> bool:
         if cc_panel and getattr(cc_panel, "shell", None):
             cc_panel.shell.refresh_view()
@@ -785,74 +1221,195 @@ def start_panel_terminal(
                 pass
         return False
 
-    start_tui_session(PANEL_TERM_ID, list(cmd), rows=20, cols=cols, cc_panel=cc_panel, on_exit=_wrapped_on_exit)
+    start_tui_session(PANEL_TERM_ID, list(cmd), rows=24, cols=cols, cc_panel=cc_panel, on_exit=_wrapped_on_exit)
     if shell is not None:
         shell.refresh_view()
-        sw = getattr(shell, "scrolled_window", None)
-        if sw is not None:
-            def _scroll_to_term() -> bool:
-                try:
-                    vadj = sw.get_vadjustment()
-                    if vadj is not None:
-                        target = max(0.0, float(vadj.get_upper()) - float(vadj.get_page_size()))
-                        if target > float(vadj.get_value()) + 2.0:
-                            vadj.set_value(target)
-                except Exception:
-                    pass
-                return False
-
-            GLib.idle_add(_scroll_to_term)
+        _scroll_panel_term_into_view(cc_panel, shell)
 
 
-def close_panel_terminal(cc_panel=None) -> None:
-    """Terminate the reusable Control Center bottom terminal slot and clear its metadata."""
+def close_panel_terminal(cc_panel=None, sess_name: str = "") -> None:
+    """Terminate the active Control Center contextual terminal slot and clear its metadata."""
     global _PANEL_TERM_META
-    close_embedded_tui(PANEL_TERM_ID)
-    _PANEL_TERM_META = {}
+    if sess_name and has_tmux():
+        tmux_kill_session(sess_name)
+    else:
+        if has_tmux() and cc_panel is not None:
+            sec = getattr(cc_panel, "section", "")
+            sub = cc_panel.get_subtab() if hasattr(cc_panel, "get_subtab") else "main"
+            tmux_kill_session(tmux_session_name((sec, sub)))
+        close_embedded_tui(PANEL_TERM_ID)
+        _PANEL_TERM_META = {}
     if cc_panel and getattr(cc_panel, "shell", None):
         cc_panel.shell.refresh_view()
 
 
-def build_panel_terminal_card(cc_panel, canvas: Canvas, cards_above: list):
-    """Build the flush rounded bottom terminal card if active for the current section/subtab."""
-    if not _PANEL_TERM_META:
-        return None
+def _status_badge_for_term(dead: bool, exit_code: int | None, *, popout: bool = False, attached: int = 0, sess_name: str = "") -> str:
+    if dead:
+        if exit_code == 0 or exit_code is None:
+            return StateBadge(True, t("common.term_done"))
+        return Badge(t("common.term_failed", p0=exit_code), style="crit")
+    if popout:
+        in_grace = (time.monotonic() - _PANEL_TERM_POPOUT_TS.get(sess_name, 0.0)) < 2.5
+        if attached > 0 or in_grace:
+            return Badge(t("common.term_external"), style="warn")
+        return Badge(t("common.term_detached"), style="muted")
+    return Badge(t("common.term_running"), style="warn")
+
+
+def _close_actions_for_term(sess_name: str, dead: bool) -> list[str]:
+    if dead:
+        return [ActionBtn(t("common.term_close"), f"cc_term:close:{sess_name}", tone="danger_soft")]
+    if sess_name in _PANEL_TERM_CONFIRM_KILL:
+        return [
+            ActionBtn(t("common.term_kill_confirm"), f"cc_term:close:{sess_name}", tone="danger_soft"),
+            ActionBtn(t("common.cancel"), f"cc_term:close_cancel:{sess_name}", tone="neutral"),
+        ]
+    return [ActionBtn(t("common.term_close"), f"cc_term:close_ask:{sess_name}", tone="danger_soft")]
+
+
+def _build_popout_card(
+    title: str,
+    icon: str,
+    sess_name: str,
+    *,
+    dead: bool,
+    exit_code: int | None,
+    attached: int,
+    reattach_uri: str,
+    popout_uri: str,
+    extra_close_acts: list[str] | None = None,
+) -> Box:
+    in_grace = (time.monotonic() - _PANEL_TERM_POPOUT_TS.get(sess_name, 0.0)) < 2.5
+    is_ext = (not dead) and (attached > 0 or in_grace)
+    acts = [
+        _status_badge_for_term(dead, exit_code, popout=True, attached=attached, sess_name=sess_name),
+        ActionBtn(t("common.term_reattach"), reattach_uri, tone="apply"),
+    ]
+    if not dead and not is_ext and popout_uri:
+        acts.append(ActionBtn(t("common.term_popout"), popout_uri, tone="neutral"))
+    if extra_close_acts:
+        acts.extend(extra_close_acts)
+    box = Box(title, icon=icon, actions=acts, highlighted=False)
+    box.add_row(" ")
+    desc_k = "common.term_external_desc" if is_ext else "common.term_detached_desc"
+    box.add_row(f"  {Txt(t(desc_k, p0=sess_name), role='schema')}")
+    box.add_row(" ")
+    return box
+
+
+def build_panel_terminal_card(cc_panel, canvas: Canvas, body_cards: list) -> tuple[object | None, int]:
+    """Build the contextual terminal card & insertion index right below its launching `nc-box`."""
     sec = getattr(cc_panel, "section", "")
     sub = cc_panel.get_subtab() if hasattr(cc_panel, "get_subtab") else "main"
-    if tuple(_PANEL_TERM_META.get("scope") or ()) != (sec, sub):
-        return None
-    sess = get_tui_session(PANEL_TERM_ID)
-    if sess is None:
-        return None
+    scope = (sec, sub)
+    if scope == ("settings", "terminal"):
+        return None, len(body_cards)
 
-    if sess.alive:
-        st_badge = Badge(t("common.term_running"), style="warn")
-    elif sess.exit_code == 0 or sess.exit_code is None:
-        st_badge = StateBadge(True, t("common.term_done"))
+    if has_tmux():
+        sess_name = tmux_session_name(scope)
+        info = tmux_query_session(sess_name)
+        if info is None:
+            return None, len(body_cards)
+        if _should_auto_reattach(info):
+            tmux_set_opt(sess_name, "@ncui_popout", "0")
+            info["popout"] = False
+        insert_idx = _find_anchor_insert_idx(body_cards, info["anchor"])
+        close_acts = _close_actions_for_term(sess_name, info["dead"])
+        if info["popout"]:
+            _ensure_tmux_watcher(cc_panel, sess_name, info["dead"], True, info["attached"])
+            return (
+                _build_popout_card(
+                    info["title"],
+                    info["icon"],
+                    sess_name,
+                    dead=info["dead"],
+                    exit_code=info["exit_code"],
+                    attached=info["attached"],
+                    reattach_uri=f"cc_term:reattach:{sess_name}",
+                    popout_uri=f"cc_term:popout:{sess_name}",
+                    extra_close_acts=close_acts,
+                ),
+                insert_idx,
+            )
+
+        compact = info["compact"]
+        acts = [
+            _status_badge_for_term(info["dead"], info["exit_code"]),
+            ActionBtn(
+                t("common.term_expand") if compact else t("common.term_compact"),
+                f"cc_term:compact:{sess_name}:{0 if compact else 1}",
+                tone="neutral",
+            ),
+            ActionBtn(t("common.term_popout"), f"cc_term:popout:{sess_name}", tone="neutral"),
+            *close_acts,
+        ]
+        term_pt = float((THEME.get("typography") or {}).get("font_size", 11) or 11)
+        cols, rows, target_h = _compute_panel_terminal_size(
+            cc_panel,
+            canvas,
+            body_cards,
+            info["title"],
+            info["icon"],
+            font_size_pt=term_pt,
+            actions=acts,
+            compact=compact,
+        )
+        sess = get_or_start_tui_session(sess_name, tmux_attach_cmd(sess_name), rows=rows, cols=cols, cc_panel=cc_panel)
+        if sess.rows != rows or sess.cols != cols:
+            sess.resize(rows, cols)
+        if not info["dead"]:
+            _ensure_tmux_watcher(cc_panel, sess_name, False, False, info["attached"])
+        tui_id = sess_name
+        title = info["title"]
+        icon = info["icon"]
     else:
-        st_badge = Badge(t("common.term_failed", p0=sess.exit_code), style="crit")
-
-    acts = [
-        st_badge,
-        ActionBtn(t("common.term_close"), "cc_term:close", tone="danger_soft"),
-    ]
-    title = str(_PANEL_TERM_META.get("title") or "")
-    icon = str(_PANEL_TERM_META.get("icon") or "\uf120")
-    term_pt = float((THEME.get("typography") or {}).get("font_size", 11) or 11)
-    cols, rows, target_h = _compute_single_tui_size(
-        cc_panel,
-        canvas,
-        cards_above,
-        title,
-        icon,
-        min_rows=10,
-        font_size_pt=term_pt,
-        flush=True,
-        actions=acts,
-        has_footer=False,
-    )
-    if sess.rows != rows or sess.cols != cols:
-        sess.resize(rows, cols)
+        if not _PANEL_TERM_META or tuple(_PANEL_TERM_META.get("scope") or ()) != scope:
+            return None, len(body_cards)
+        insert_idx = _find_anchor_insert_idx(body_cards, str(_PANEL_TERM_META.get("anchor") or ""))
+        title = str(_PANEL_TERM_META.get("title") or "")
+        icon = str(_PANEL_TERM_META.get("icon") or "\uf120")
+        if _PANEL_TERM_META.get("popout"):
+            return (
+                _build_popout_card(
+                    title,
+                    icon,
+                    PANEL_TERM_ID,
+                    dead=False,
+                    exit_code=None,
+                    attached=1,
+                    reattach_uri=f"cc_term:reattach:{PANEL_TERM_ID}",
+                    popout_uri="",
+                    extra_close_acts=[ActionBtn(t("common.term_close"), "cc_term:close", tone="danger_soft")],
+                ),
+                insert_idx,
+            )
+        sess = get_tui_session(PANEL_TERM_ID)
+        if sess is None:
+            return None, len(body_cards)
+        compact = bool(_PANEL_TERM_META.get("compact", False))
+        acts = [
+            _status_badge_for_term(not sess.alive, sess.exit_code),
+            ActionBtn(
+                t("common.term_expand") if compact else t("common.term_compact"),
+                f"cc_term:compact:{PANEL_TERM_ID}:{0 if compact else 1}",
+                tone="neutral",
+            ),
+            ActionBtn(t("common.term_close"), "cc_term:close", tone="danger_soft"),
+        ]
+        term_pt = float((THEME.get("typography") or {}).get("font_size", 11) or 11)
+        cols, rows, target_h = _compute_panel_terminal_size(
+            cc_panel,
+            canvas,
+            body_cards,
+            title,
+            icon,
+            font_size_pt=term_pt,
+            actions=acts,
+            compact=compact,
+        )
+        if sess.rows != rows or sess.cols != cols:
+            sess.resize(rows, cols)
+        tui_id = PANEL_TERM_ID
 
     box_top = Box(
         title,
@@ -865,7 +1422,7 @@ def build_panel_terminal_card(cc_panel, canvas: Canvas, cards_above: list):
     shell = getattr(cc_panel, "shell", None)
     bot_inset = shell.get_cairo_bottom_inset_px() if (shell is not None and hasattr(shell, "get_cairo_bottom_inset_px")) else 0
     term_w = EmbeddedTuiWidget(
-        PANEL_TERM_ID,
+        tui_id,
         sess,
         map_width=int(round(canvas.total_px)),
         char_w=canvas.char_w,
@@ -876,4 +1433,49 @@ def build_panel_terminal_card(cc_panel, canvas: Canvas, cards_above: list):
         flush=True,
         bot_inset_px=bot_inset,
     )
-    return AsciiCard(box_top, canvas, embedded_widget=term_w, footer_box_model=None)
+    return AsciiCard(box_top, canvas, embedded_widget=term_w, footer_box_model=None), insert_idx
+
+
+def handle_panel_terminal_link(cc_panel, uri: str) -> bool:
+    """Handle `cc_term:*` actions for contextual persistent terminals."""
+    if not uri.startswith("cc_term:"):
+        return False
+    parts = uri.split(":", 3)
+    cmd = parts[1] if len(parts) > 1 else ""
+    sess_name = parts[2] if len(parts) > 2 else ""
+    arg = parts[3] if len(parts) > 3 else ""
+    shell = getattr(cc_panel, "shell", None) if cc_panel is not None else None
+
+    if cmd == "close":
+        close_panel_terminal(cc_panel, sess_name)
+        return True
+    if cmd == "close_ask" and sess_name:
+        _PANEL_TERM_CONFIRM_KILL.add(sess_name)
+        if shell is not None:
+            shell.refresh_view()
+        return True
+    if cmd == "close_cancel" and sess_name:
+        _PANEL_TERM_CONFIRM_KILL.discard(sess_name)
+        if shell is not None:
+            shell.refresh_view()
+        return True
+    if cmd == "compact" and sess_name and arg in ("0", "1"):
+        if sess_name == PANEL_TERM_ID:
+            if _PANEL_TERM_META:
+                _PANEL_TERM_META["compact"] = (arg == "1")
+        elif has_tmux():
+            tmux_set_opt(sess_name, "@ncui_compact", arg)
+        if shell is not None:
+            shell.refresh_view()
+        return True
+    if cmd == "popout" and sess_name and has_tmux():
+        return tmux_popout_session(cc_panel, sess_name)
+    if cmd == "reattach" and sess_name:
+        if sess_name == PANEL_TERM_ID and _PANEL_TERM_META:
+            _PANEL_TERM_META["popout"] = False
+            if shell is not None:
+                shell.refresh_view()
+        elif has_tmux():
+            tmux_reattach_session(cc_panel, sess_name)
+        return True
+    return False

@@ -85,7 +85,7 @@ def _kill_pid(pid: int) -> None:
         pass
 
 
-def _detach_from_waybar() -> None:
+def _detach_from_parent() -> None:
     try:
         pid = os.fork()
         if pid > 0:
@@ -120,14 +120,16 @@ def _print_main_help() -> None:
     print(f"  {c_val('nc-ctl <command> [target] [args...] [--x <px>]')}")
     ui_section("COMMANDS")
     ui_help_row("settings [sec] [subtab]", "Open or focus the Control Center")
-    ui_help_row("popup <module>", "Toggle a Waybar layer-shell micro-popup")
+    ui_help_row("popup <module>", "Toggle a status bar layer-shell micro-popup")
     ui_help_row("action <module> <act>", "Run a quick module action without opening UI")
+    ui_help_row("bar <subcmd>", "Control status bar focus, backend, reload, or module signals")
     ui_help_row("wallpaper <subcmd>", "Restore saved wallpapers or run slideshow worker")
-    ui_help_row("setup [options]", "Provision Niri/Waybar configs, check status or restore")
+    ui_help_row("vault automount", "Auto-mount session-enabled NAS profiles on TRUSTED host")
+    ui_help_row("setup [options]", "Provision Niri/NC-Bar configs, check status or restore")
     ui_section("EXAMPLES")
     ui_help_row("nc-ctl settings", "Open Control Center on last active tab")
     ui_help_row("nc-ctl settings power ups", "Jump straight to Power -> UPS & NUT")
-    ui_help_row("nc-ctl popup audio", "Toggle the Waybar Audio popup")
+    ui_help_row("nc-ctl popup audio", "Toggle the Audio micro-popup")
     ui_help_row("nc-ctl setup --status", "Inspect provisioning status and backups")
     print()
 
@@ -139,11 +141,12 @@ def _print_setup_help() -> None:
     ui_section("USAGE")
     print(f"  {c_val('nc-ctl setup [options]')}")
     ui_section("OPTIONS")
-    ui_help_row("--status", "Show current Niri, Waybar, NC-UI & backup status")
+    ui_help_row("--status", "Show current Niri, NC-Bar, NC-UI & backup status")
     ui_help_row("--dry-run", "Preview changes and backups without touching files")
-    ui_help_row("--force", "Overwrite existing NC-UI/Waybar/ncui.kdl configs (backed up)")
+    ui_help_row("--force", "Overwrite existing NC-UI/NC-Bar/ncui.kdl configs (backed up)")
     ui_help_row("--no-niri", "Skip Niri config.kdl / ncui.kdl integration")
-    ui_help_row("--no-waybar", "Skip Waybar config.jsonc / style.css provisioning")
+    ui_help_row("--no-bar", "Skip NC-Bar config.jsonc / style.css provisioning")
+    ui_help_row("--waybar-legacy", "Also sync optional ~/.config/waybar & set backend=waybar")
     ui_help_row("--restore [backup_dir]", "Restore files from latest or specified backup")
     print()
 
@@ -172,7 +175,8 @@ def main():
             dry_run=dry_run,
             force="--force" in sub_args,
             do_niri="--no-niri" not in sub_args,
-            do_waybar="--no-waybar" not in sub_args,
+            do_bar="--no-bar" not in sub_args and "--no-waybar" not in sub_args,
+            sync_waybar="--waybar-legacy" in sub_args,
         ))
     if cmd == "wallpaper":
         from core import wallpaper as wp
@@ -202,9 +206,91 @@ def main():
         ui_help_row("nc-ctl wallpaper restore [out]", "Restore saved desktop wallpapers", w=34)
         ui_help_row("nc-ctl wallpaper slideshow-worker ...", "Internal wallpaper slideshow loop", w=34)
         sys.exit(2)
+    if cmd == "bar":
+        sub = args[1] if len(args) > 1 else "focus-toggle"
+        sub_args = args[2:]
+        force_bar = "--force" in sub_args
+        clean_sub = [a for a in sub_args if not a.startswith("-")]
+        from bar.ipc import send_bar_ipc
+        if sub in ("focus-toggle", "focus-enter"):
+            if sub == "focus-toggle":
+                active_info = _read_json(ACTIVE_POPUP_FILE)
+                old_pid = int(active_info.get("pid", 0))
+                if old_pid and _is_pid_alive(old_pid):
+                    _kill_pid(old_pid)
+                    _remove_file(ACTIVE_POPUP_FILE)
+                    sys.exit(0)
+                if not force_bar and not clean_sub:
+                    from core.config import get_super_bar_focus_enabled
+                    if not get_super_bar_focus_enabled():
+                        sys.exit(0)
+            from core.config import get_super_focus_target
+            tgt = clean_sub[0] if clean_sub else get_super_focus_target()
+            resp = send_bar_ipc({"cmd": sub, "target": tgt})
+            sys.exit(0 if (resp and resp.get("ok")) else 1)
+        if sub == "focus-exit":
+            resp = send_bar_ipc({"cmd": "focus-exit"})
+            sys.exit(0 if (resp and resp.get("ok")) else 1)
+        if sub == "reload":
+            from core.config import reload_active_bar
+            reload_active_bar()
+            sys.exit(0)
+        if sub == "restart":
+            from core.config import get_bar_backend, switch_bar_backend
+            ok_r, msg_r = switch_bar_backend(get_bar_backend())
+            print(msg_r)
+            sys.exit(0 if ok_r else 1)
+        if sub == "backend":
+            from core.config import get_bar_backend, switch_bar_backend
+            if clean_sub:
+                ok_b, msg_b = switch_bar_backend(clean_sub[0])
+                print(msg_b)
+                sys.exit(0 if ok_b else 1)
+            print(get_bar_backend())
+            sys.exit(0)
+        if sub == "signal" and clean_sub:
+            try:
+                sig_n = int(clean_sub[0])
+            except ValueError:
+                sys.exit(2)
+            resp = send_bar_ipc({"cmd": "signal", "num": sig_n})
+            sys.exit(0 if (resp and resp.get("ok")) else 1)
+        if sub == "status":
+            resp = send_bar_ipc({"cmd": "status"})
+            if resp and resp.get("ok"):
+                print(json.dumps(resp))
+                sys.exit(0)
+            sys.exit(1)
+        from core.cli_ui import msg_err
+        msg_err("Invalid bar subcommand (focus-toggle|focus-enter|focus-exit|reload|backend|signal <N>|status).")
+        sys.exit(2)
+    if cmd == "vault":
+        sub = args[1] if len(args) > 1 else ""
+        if sub == "automount":
+            from core import probe
+            from core.resilience import resolve_sbin_helper
+            helper = resolve_sbin_helper("nc-vault")
+            if helper and probe.has_bin("sudo"):
+                import subprocess
+                try:
+                    subprocess.Popen(
+                        ["sudo", "-n", helper, "automount"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except Exception:
+                    pass
+            sys.exit(0)
+        from core.cli_ui import msg_err
+        msg_err("Invalid vault subcommand (supported: automount).")
+        sys.exit(2)
     pos_args = []
     i = 1
     anchor_x = None
+    is_startup = False
+    is_kbd = False
     while i < len(args):
         if args[i] == "--x" and i + 1 < len(args):
             try:
@@ -212,6 +298,14 @@ def main():
             except ValueError:
                 pass
             i += 2
+            continue
+        if args[i] == "--startup":
+            is_startup = True
+            i += 1
+            continue
+        if args[i] == "--kbd":
+            is_kbd = True
+            i += 1
             continue
         if not args[i].startswith("-"):
             pos_args.append(args[i].strip())
@@ -249,6 +343,11 @@ def main():
         mode = "popup"
         target = pos_args[0] if pos_args else "network"
 
+    if mode == "popup" and target == "hotkeys" and is_startup:
+        from core.config import get_show_hotkeys_at_startup
+        if not get_show_hotkeys_at_startup():
+            sys.exit(0)
+
     if mode == "settings" and target and ":" in target:
         target, subtab = [p.strip() for p in target.split(":", 1)]
     if mode == "settings" and target and subtab:
@@ -275,7 +374,7 @@ def main():
             _remove_file(LEAVE_STAMP_FILE)
             sys.exit(0)
 
-    _detach_from_waybar()
+    _detach_from_parent()
 
     import gi
     gi.require_version("Gtk", "3.0")
@@ -295,9 +394,12 @@ def main():
         "ts": time.time(),
     })
 
-    win_ref = {"win": None}
+    win_ref = {"wins": [], "closing": False}
 
     def _cleanup_and_quit(*_a):
+        if win_ref["closing"]:
+            return False
+        win_ref["closing"] = True
         tel_mod = sys.modules.get("panels.cc_engine_resources")
         if tel_mod is not None and hasattr(tel_mod, "close_embedded_tuis"):
             try:
@@ -307,12 +409,13 @@ def main():
         cur = _read_json(ACTIVE_POPUP_FILE)
         if int(cur.get("pid", 0)) == os.getpid():
             _remove_file(ACTIVE_POPUP_FILE)
-        if win_ref["win"] is not None:
+        for w in list(win_ref["wins"]):
             try:
-                win_ref["win"].hide()
-                win_ref["win"].destroy()
+                w.hide()
+                w.destroy()
             except Exception:
                 pass
+        win_ref["wins"].clear()
         Gtk.main_quit()
         GLib.timeout_add(120, lambda: os._exit(0))
         return False
@@ -322,10 +425,32 @@ def main():
 
     try:
         log.info(f"nc-ctl {mode} {target or '<last>'} started (pid={os.getpid()})")
-        win = ShellWindow(panel_id=target, mode=mode, anchor_x=anchor_x)
-        win_ref["win"] = win
-        win.connect("destroy", lambda *_: _cleanup_and_quit())
-        win.show_all()
+        win = ShellWindow(panel_id=target, mode=mode, anchor_x=anchor_x, kbd_launched=is_kbd)
+        win_ref["wins"].append(win)
+        if (
+            mode == "popup"
+            and bool(getattr(win.panel, "all_monitors", False))
+            and os.environ.get("NC_UI_OFFSCREEN") != "1"
+        ):
+            from gi.repository import Gdk
+            disp = Gdk.Display.get_default()
+            if disp is not None:
+                pri_mon = win._resolve_target_monitor()[0]
+                for m_idx in range(disp.get_n_monitors()):
+                    mon = disp.get_monitor(m_idx)
+                    if mon is not None and mon != pri_mon:
+                        win_ref["wins"].append(
+                            ShellWindow(
+                                panel_id=target,
+                                mode=mode,
+                                anchor_x=anchor_x,
+                                target_monitor=mon,
+                                is_secondary_clone=True,
+                            )
+                        )
+        for w in win_ref["wins"]:
+            w.connect("destroy", lambda *_: _cleanup_and_quit())
+            w.show_all()
         Gtk.main()
     finally:
         tel_mod = sys.modules.get("panels.cc_engine_resources")

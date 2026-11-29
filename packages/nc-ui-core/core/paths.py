@@ -124,22 +124,36 @@ def find_all_package_files(*rel_parts: str) -> list[str]:
     return out
 
 
-def iter_user_plugin_dirs() -> list[str]:
-    """Return user plugin directories outside/alongside config in priority order."""
+SYSTEM_PLUGIN_DIR = "/usr/share/ncui/plugins"
+
+
+def get_user_plugin_dir() -> str:
+    """Return the user-level drop-in directory for custom NC-UI plugins."""
     xdg_data = os.environ.get("XDG_DATA_HOME", "").strip() or os.path.expanduser("~/.local/share")
-    xdg_cfg = os.environ.get("XDG_CONFIG_HOME", "").strip() or os.path.expanduser("~/.config")
-    return [
-        os.path.join(os.path.expanduser(xdg_data), "ncui", "plugins"),
-        os.path.join(os.path.expanduser(xdg_cfg), "ncui", "plugins"),
-    ]
+    return os.path.join(os.path.expanduser(xdg_data), "ncui", "plugins")
+
+
+def get_system_plugin_dir() -> str:
+    """Return the system-wide drop-in directory for custom NC-UI plugins."""
+    return SYSTEM_PLUGIN_DIR
+
+
+def iter_plugin_dirs() -> list[str]:
+    """Return custom plugin directories in discovery priority order (user overrides system)."""
+    return [get_user_plugin_dir(), get_system_plugin_dir()]
+
+
+def iter_user_plugin_dirs() -> list[str]:
+    """Compatibility alias returning custom plugin directories in priority order."""
+    return iter_plugin_dirs()
 
 
 def find_panel_file(filename: str) -> str:
-    """Locate a panel module file across user plugins, /usr/lib/ncui/panels, and packages/."""
-    for d in iter_user_plugin_dirs():
-        user_plugin = os.path.join(d, filename)
-        if os.path.isfile(user_plugin):
-            return user_plugin
+    """Locate a panel module file across user/system custom plugins, /usr/lib/ncui/panels, and packages/."""
+    for d in iter_plugin_dirs():
+        plugin_path = os.path.join(d, filename)
+        if os.path.isfile(plugin_path):
+            return plugin_path
     hit = find_package_file("panels", filename)
     return hit if (hit and os.path.isfile(hit)) else ""
 

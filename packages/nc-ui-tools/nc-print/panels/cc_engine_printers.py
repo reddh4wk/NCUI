@@ -719,7 +719,7 @@ def _write_bar_cache(bar_mode: str, sock_exists: bool, res: dict) -> None:
 
 def get_printers_bar_summary(include_jobs: bool = False) -> dict:
     """Riepilogo rapido per l'indicatore Waybar a comparsa automatica `custom/printers`."""
-    bar_mode = str(STATE.get("waybar", "printers_bar_mode", "auto") or "auto").lower()
+    bar_mode = str(STATE.get("bar", "printers_bar_mode", STATE.get("waybar", "printers_bar_mode", "auto")) or "auto").lower()
     if bar_mode not in ("auto", "always"):
         bar_mode = "auto"
 
@@ -1599,7 +1599,7 @@ def add_ppd_picker_kv(bx: Box, ppd_path: str, browse_uri: str) -> None:
 
 
 
-# --- Re-exports for backward compatibility with cc_printers_* and wp_printers ---
+# --- Re-exports for backward compatibility with cc_printers_* and plugin_printers ---
 import panels.cc_engine_printers_discovery as _disc
 from panels.cc_engine_printers_discovery import (  # noqa: F401,E402
     _AUTO_DRV_LOADING,

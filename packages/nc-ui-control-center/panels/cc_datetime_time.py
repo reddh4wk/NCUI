@@ -100,9 +100,9 @@ def _build_time_standard(cc_panel, canvas: Canvas) -> list:
 
     fmt_match = any(d["bar_fmt"] == fmt for _lbl_key, fmt in _CLOCK_FMTS)
     if not fmt_match:
-        b_reg.add_kv(t("cc_datetime.waybar_clock_format"), Txt(d["bar_fmt"], role="val"))
+        b_reg.add_kv(t("cc_datetime.bar_clock_format"), Txt(d["bar_fmt"], role="val"))
     fmt_pills = " ".join(SelectPill(t(lbl_key), f"cc_dt:barfmt:{i}", selected=(d["bar_fmt"] == fmt)) for i, (lbl_key, fmt) in enumerate(_CLOCK_FMTS))
-    b_reg.add_kv(t("cc_datetime.bar_format_presets") if fmt_match else t("cc_datetime.waybar_clock_format"), fmt_pills)
+    b_reg.add_kv(t("cc_datetime.bar_format_presets") if fmt_match else t("cc_datetime.bar_clock_format"), fmt_pills)
     b_reg.add_row(" ")
     cards.append(b_reg)
 

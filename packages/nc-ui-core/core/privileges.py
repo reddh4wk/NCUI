@@ -420,6 +420,8 @@ PRIVILEGED_ACTIONS: dict[str, PrivilegedAction] = {
                 "/usr/lib/ncui/sbin/nc-vault pkglist-stdin",
                 "/usr/lib/ncui/sbin/nc-vault pkglist-tsv",
                 "/usr/lib/ncui/sbin/nc-vault config-stdin",
+                "/usr/lib/ncui/sbin/nc-vault automount",
+                "/usr/lib/ncui/sbin/nc-vault profile-op-stdin",
             ],
             ["/usr/lib/ncui/sbin/nc-vault", "status-env"],
             helper_name="nc-vault",
@@ -480,6 +482,16 @@ PRIVILEGED_ACTIONS: dict[str, PrivilegedAction] = {
             ],
             ["/usr/lib/ncui/sbin/nc-disks", "probe"],
             helper_name="nc-disks",
+        ),
+        PrivilegedAction(
+            "keyd_super",
+            [
+                "/usr/lib/ncui/sbin/nc-keyd status",
+                "/usr/lib/ncui/sbin/nc-keyd enable",
+                "/usr/lib/ncui/sbin/nc-keyd disable",
+            ],
+            ["/usr/lib/ncui/sbin/nc-keyd", "status"],
+            helper_name="nc-keyd",
         ),
     )
 }

@@ -17,17 +17,17 @@ verbose = "Permette di posizionare visivamente i monitor `niri` sulla mappa spaz
 ["cc:section:personalization"]
 title = "Tema & Sfondo"
 short = "Apre temi cromatici NC-UI, tipografia, livelli di opacità, cursore e gestione sfondi Wayland."
-verbose = "Personalizza i 7 assi della palette in `theme.toml`, trasparenza di finestra/box/notifiche, famiglia/dimensione font, sincronizzazione con Waybar e sfondi/shader animati."
+verbose = "Personalizza i 7 assi della palette in `theme.toml`, trasparenza di finestra/box/notifiche, famiglia/dimensione font, sincronizzazione con la barra di stato e sfondi/shader animati."
 
 ["cc:section:personalization:theme"]
 title = "Tema & Colori"
 short = "Apre palette semantica parametrica NC-UI, tipografia, livelli di opacità e configurazione cursore."
-verbose = "Porta direttamente alla scheda Tema & Colori (`theme.toml`) dove regolare i 7 assi cromatici semantici, font, opacità di finestra/box/toast e sincronizzazione Waybar."
+verbose = "Porta direttamente alla scheda Tema & Colori (`theme.toml`) dove regolare i 7 assi cromatici semantici, font, opacità di finestra/box/toast e sincronizzazione barra."
 
-["cc:section:waybar"]
-title = "Layout & Moduli Waybar"
-short = "Apre posizionamento moduli della barra Waybar, ordine, separatori e preferenze dei popup."
-verbose = "Gestisce i moduli sinistra/centro/destra di Waybar, visibilità delle pillole, formattazione e ricaricamento live della configurazione."
+["cc:section:bar"]
+title = "Layout & Moduli Barra di Stato"
+short = "Apre posizionamento moduli su NC-Bar, ordine, plug-in e preferenze dei popup."
+verbose = "Gestisce i moduli sinistra/centro/destra di `nc-bar`, visibilità delle pillole, opzioni, compatibilità Waybar opzionale e ricaricamento live."
 
 ["cc:section:apps"]
 title = "Applicazioni & Avvio Automatico"
@@ -67,7 +67,7 @@ verbose = "Coordina preset energetici (`Performance`/`Balanced`/`Power Saver`) c
 ["cc:section:datetime"]
 title = "Data, Ora & Calendario"
 short = "Apre sincronizzazione NTP/fuso orario, stato orologio hardware e calendario mensile con feed iCal."
-verbose = "Configura `systemd-timesyncd`, selezione fuso orario e calendari locali o iCal condivisi con il popup calendario di Waybar."
+verbose = "Configura `systemd-timesyncd`, selezione fuso orario e calendari locali o iCal condivisi con il popup calendario della barra."
 
 ["cc:section:updates"]
 title = "Aggiornamenti & Manutenzione"
@@ -125,8 +125,8 @@ title = "Trasparenza Finestra"
 short = "Modula dal vivo l'opacità dello sfondo NC-UI."
 
 ["cc:trans_apply"]
-title = "Applica Trasparenza a Waybar"
-short = "Scrive la trasparenza attiva di NC-UI nel CSS di Waybar e ricarica la barra."
+title = "Applica Trasparenza alla Barra"
+short = "Scrive la trasparenza attiva di NC-UI in `~/.config/ncui/bar/style.css` e ricarica la barra."
 
 ["cc:trans_scroll:*"]
 title = "Scorri Trasparenza"
@@ -134,7 +134,7 @@ short = "Usa la rotella del mouse per regolare a passi l'opacità di NC-UI."
 
 ["ui:close"]
 title = "Chiudi Pannello"
-short = "Chiude questa finestra NC-UI o popup Waybar lasciando attivi i servizi di sistema in background."
+short = "Chiude questa finestra NC-UI o popup barra lasciando attivi i servizi di sistema in background."
 
 ["ui:refresh"]
 title = "Aggiorna Vista"
@@ -150,7 +150,7 @@ short = "Mostra o nasconde il contenuto di questa sezione senza modificare alcun
 
 ["ui:toggle_expand"]
 title = "Espandi / Compatta Popup"
-short = "Alterna questo popup Waybar tra vista compatta e larghezza estesa del Control Center."
+short = "Alterna questo popup barra tra vista compatta e larghezza estesa del Control Center."
 
 ["ui:open_settings*"]
 title = "Apri Control Center Completo"
@@ -802,7 +802,7 @@ diagram = "disk_luks_lvm"
 diagram_focus = "vol"
 
 # ==============================================================================
-# POPUP WAYBAR -> AUDIO (`panels/wp_audio.py`)
+# POPUP BARRA -> AUDIO (`panels/wp_audio.py`)
 # ==============================================================================
 ["aud:*:vol:*"]
 title = "Regola Livello Volume"

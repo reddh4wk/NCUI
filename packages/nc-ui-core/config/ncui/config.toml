@@ -4,6 +4,10 @@ language = "en" # "en", "it", or any <lang>.toml in locales/ or ~/.config/ncui/l
 log_file = "/tmp/nc-ui.log"
 log_level = 3
 enable_hover_tooltips = true
+show_hotkeys_at_startup = true
+super_bar_focus_enabled = true
+super_focus_target = "custom/settings"
+esc_returns_to_bar = false
 terminal = "auto" # "auto" searches installed terminals (ghostty, kitty, foot, alacritty, ...)
 pkg_manager = "auto" # "auto", "paru", "yay", "pacman", "apt", "dnf", "zypper"
 
@@ -13,10 +17,10 @@ panel_style = "standard"
 width_px = 960
 side = "right" # "left" or "right"
 inner_padding = 10
-outer_margin = 8
+outer_margin = 4
 
 [capture]
-action = "clipboard_satty" # "clipboard" | "satty" | "save" | "clipboard_satty"
+action = "clipboard" # "clipboard" | "satty" | "save" | "clipboard_satty"
 
 [audio]
 max_volume = 200
@@ -42,7 +46,7 @@ session       = 0
 # "auto" monitors all active physical interfaces and tunnels
 monitored_interfaces = "auto"
 default_speed_unit = "bytes" # "bytes" (kB/s, MB/s) or "bits" (kb/s, Mb/s)
-show_bar_speed = false       # true shows download/upload and interface on Waybar; false shows compact status icons
+show_bar_speed = false       # true shows download/upload and interface on the status bar; false shows compact status icons
 
 [network.wan]
 # Leave primary_ip = "" on generic hosts to disable dual-WAN failover tracking
@@ -66,10 +70,26 @@ enabled = false
 host = ""
 ssh_user = ""
 
-[waybar_plugins]
+[bar]
+backend = "nc-bar" # "nc-bar" (native default) | "waybar" (optional legacy compat)
+center_mode = "calendar" # "calendar" (calendar dead-center, other center modules wrap around) | "block" (whole center section centered)
+workspace_count = 2 # 1..10 virtual desktops mirrored in nc-bar and Niri
+workspace_style = "multi" # "multi" (1 pill per desktop) | "single" (Left Click next / Right Click prev)
+layout_style = "floating" # "floating" (margins + rounded bar) | "docked" (full-width flush edge)
+pill_style = "pill" # "pill" | "rounded" | "sharp" | "flat"
+bar_bg_opacity = 80 # 5..100 used when bar_sync_opacity is false
+bar_pill_opacity = 62 # 0..100 module pill background opacity
+window_bg_opacity = 0 # 0..100 window title pill background opacity (0 = fully transparent)
+media_bg_opacity = 0 # 0..100 now playing music pill background opacity (0 = fully transparent)
+font_sync_ui = true # sync bar font family with NC-UI typography
+font_size_px = 13 # 10..18 px bar font size
+focus_ring_style = "glow" # "glow" | "border" | "solid"
+animations = true # enable smooth transitions and glow pulse animations
+workspace_icon_style = "dots" # "dots" | "numbers" | "bars"
+waybar_compat = true # enable Waybar custom/* & CSS compatibility layer
 lock_cmd = ""
-media_width_pct = 35
-window_width_pct = 45
+media_width_pct = 60
+window_width_pct = 40
 
 [wallpaper]
 # Optional explicit path to the nc-matrix binary; leave empty to auto-detect from PATH.

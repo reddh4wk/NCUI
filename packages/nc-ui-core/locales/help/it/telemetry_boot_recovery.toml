@@ -261,6 +261,121 @@ short = "Interroga il registro delle generazioni Torre di Hanoi e la cronologia 
 title = "Riavvia Sessione TUI Integrata"
 short = "Termina e riavvia la sessione PTY integrata (`btop` o `nvtop`) all'interno di questa scheda."
 
+# ==============================================================================
+# TELEMETRIA -> NAS & VAULT (`cc_telemetry_vault.py`)
+# ==============================================================================
+["cc_sys:nas_sel:*"]
+title = "Seleziona Profilo NAS o ★ VAULT"
+short = "Sposta l'ispettore tra **★ VAULT** (il NAS principale di backup e recovery) e gli altri profili **NAS**."
+verbose = "**Differenza NAS vs ★ VAULT:** Un **NAS** (`[nas.*]`) è un server di rete generico (media, file, docker) montabile a mano o al login. Il **★ VAULT** (`[vault]`) è invece l'unico NAS designato usato in automatico da `nc-hanoi` (backup generazionali), `nc-golden` (Golden Image di sistema) e `nc-vault pkglist`."
+
+["cc_sys:nas_add"]
+title = "Aggiungi Profilo NAS Generico"
+short = "Crea un nuovo profilo storage `[nas.<id>]` con host, share, credenziali e lista auto-mount indipendenti."
+verbose = "I profili **NAS** gestiscono server aggiuntivi (es. media o homelab) separati dal **★ VAULT**. Solo il **★ VAULT** ospita backup Hanoi e Golden Image di sistema; i profili NAS gestiscono esclusivamente mount di rete e symlink."
+
+["cc_sys:nas_set_vault:*"]
+title = "Promuovi Profilo NAS a ★ VAULT"
+short = "Scambia `[vault]` con questo `[nas.*]` rendendolo il tuo **★ VAULT** principale (preservando le subdir backup/pkglist)."
+verbose = "**Differenza NAS vs ★ VAULT:** Solo **un** profilo può avere il ruolo **★ VAULT**. Promuovendo questo NAS lo rendi la destinazione ufficiale di `nc-hanoi`, `nc-golden` e `nc-vault pkglist`; il vecchio Vault diventa un normale `[nas.*]` mantenendo tutte le sue share."
+
+["cc_sys:nas_rm_ask:*"]
+title = "Rimuovi Profilo NAS Generico"
+short = "Chiede conferma prima di eliminare questo profilo `[nas.*]` da `/etc/ncui/resilience.toml`."
+verbose = "Smonta e rimuove la sezione `[nas.*]` (il profilo primario **★ VAULT** non può essere rimosso direttamente senza prima promuovere un altro NAS)."
+
+["cc_sys:nas_rm_do:*"]
+title = "Conferma Rimozione Profilo NAS"
+short = "Smonta le share di questo `[nas.*]` ed elimina la relativa configurazione da `resilience.toml`."
+
+["cc_sys:nas_automount:*"]
+title = "Attiva/Disattiva Auto-Mount al Login"
+short = "Interruttore generale che abilita il mount automatico di questo NAS/Vault al login Niri (solo host `TRUSTED`)."
+verbose = "Se **ON** su una macchina **TRUSTED**, `nc-ctl vault automount` all'avvio di Niri monta automaticamente le share marcate `AUTO` (o il target SSH/Local). Viene sempre ignorato su sistemi in live Recovery o host Untrusted."
+
+["cc_sys:vault_share_auto:*"]
+title = "Commuta Auto-Mount della Share"
+short = "Include o esclude questa singola share SMB dalla lista `automount_shares` montata al login."
+
+["cc_sys:vault_share_auto_set:*"]
+title = "Imposta Modalità Auto-Mount Share"
+short = "Sceglie **Al Login** (montata da `nc-ctl vault automount` su host TRUSTED) oppure **Solo Manuale** per questa share."
+verbose = "Permette di montare all'avvio solo le share usate ogni giorno lasciando smontati archivi pesanti o sensibili finché non servono."
+
+["cc_sys:vault_share_auto_all"]
+title = "Auto-Mount su Tutte le Share"
+short = "Attiva l'auto-mount al login sul profilo e seleziona tutte le share SMB in elenco per il mount automatico."
+
+["cc_sys:vault_share_auto_none"]
+title = "Azzera Auto-Mount sulle Share"
+short = "Svuota `automount_shares` su questo profilo NAS: le share verranno montate solo cliccando `Monta`."
+
+["cc_sys:vault_share_mount:*"]
+title = "Monta Singola Share Ora"
+short = "Monta solo questa share SMB usando protocollo, host, opzioni e credenziali salvate sul profilo attivo."
+
+["cc_sys:vault_share_umount:*"]
+title = "Smonta Singola Share Ora"
+short = "Smonta solo questa share SMB senza toccare le altre share o gli altri profili NAS montati."
+
+["cc_sys:mount_nas"]
+title = "Monta Profilo NAS / ★ VAULT Attivo"
+short = "Monta il profilo attualmente selezionato (**★ VAULT** o **NAS**) su tutte le sue share o sul target configurato."
+
+["cc_sys:nas_remount"]
+title = "Rimonta Profilo NAS / ★ VAULT Attivo"
+short = "Smonta e rimonta in modo pulito il profilo attivo dopo modifiche a protocollo, versione SMB o mountpoint."
+
+["cc_sys:nas_umount"]
+title = "Smonta Profilo NAS / ★ VAULT Attivo"
+short = "Smonta tutte le share/target appartenenti al profilo selezionato (**★ VAULT** oppure **NAS**)."
+
+["cc_sys:vault_name_open"]
+title = "Modifica Nome Profilo"
+short = "Imposta l'etichetta visibile nei pulsanti profilo (indipendente dall'ID `[nas.<id>]` e dal ruolo `★ VAULT`)."
+
+["cc_sys:vault_subdir_open"]
+title = "Imposta Subdir Backup del ★ VAULT"
+short = "Percorso riservato al solo **★ VAULT** in cui risiedono snapshot `nc-hanoi` e immagini `nc-golden`."
+verbose = "Campo esclusivo del **★ VAULT** (`backup_root_subdir`): i profili **NAS** generici servono solo allo storage montato e non archiviano backup di sistema."
+
+["cc_sys:vault_pkgdir_open"]
+title = "Imposta Subdir Liste Pacchetti ★ VAULT"
+short = "Percorso riservato al **★ VAULT** dove `nc-vault pkglist` salva gli elenchi pacchetti pacman/AUR per il recovery."
+verbose = "Disponibile solo sul profilo **★ VAULT** (`pkglist_subdir`), così le liste pacchetti restano insieme a Hanoi e Golden Images."
+
+["cc_sys:vault_alias_open"]
+title = "Modifica Alias Nodo (`nc`)"
+short = "Alias breve condiviso per i backup del **★ VAULT** (`sys_alias`) utile a distinguere più host."
+
+["cc_sys:vault_folder_open"]
+title = "Modifica Cartella Host sul ★ VAULT"
+short = "Nome della sottocartella dentro `backup_root_subdir` dedicata a questa installazione Arch/Nightcity."
+
+["cc_sys:vault_creds_auth"]
+title = "Configura Credenziali SMB"
+short = "Richiede utente e password SMB salvandoli solo per root (`0600`) sul profilo NAS o ★ VAULT selezionato."
+
+["cc_sys:vault_creds_mode:*"]
+title = "Cambia Modalità Autenticazione SMB"
+short = "Commuta tra file credenziali cifrato/root-only (`0600`) e mount SMB `guest` senza autenticazione."
+
+["cc_sys:vault_cfg:*"]
+title = "Modifica Opzione NAS / ★ VAULT"
+short = "Salva protocollo, versione SMB o visibilità nel file manager (`~/NAS` vs GVFS) sul profilo attivo."
+
+["cc_sys:vault_share_add"]
+title = "Aggiungi Share al Profilo Attivo"
+short = "Aggiunge una share SMB (o `share=/mount/custom`) alle liste del profilo NAS o ★ VAULT corrente."
+
+["cc_sys:vault_share_edit_mp:*"]
+title = "Personalizza Mountpoint Share"
+short = "Sovrascrive il percorso locale della share invece del predefinito `<mountpoint_base>/<share>`."
+
+["cc_sys:vault_share_rm_ask:*"]
+title = "Rimuovi Share dal Profilo"
+short = "Chiede conferma prima di rimuovere questa share da `shares` e `automount_shares`."
+
 ["cc_sys:sync_disks"]
 title = "Sincronizza Buffer su Disco (`sync`)"
 short = "Forza la scrittura immediata su NVMe/storage di tutte le pagine dirty in cache kernel."

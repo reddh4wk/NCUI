@@ -1,5 +1,5 @@
 # NC-UI Action Help Catalog — Display & Personalization (English)
-# Covers: cc_display_monitors.py, cc_personalization_theme.py, cc_personalization_wallpaper.py, wp_display.py
+# Covers: cc_display_monitors.py, cc_personalization_theme.py, cc_personalization_wallpaper.py, plugin_display.py
 
 # ==============================================================================
 # DISPLAY & MONITORS (`panels/cc_display_monitors.py`)
@@ -125,11 +125,11 @@ short = "Restores all 7 semantic color axes, surface hex, typography, and ASCII 
 ["cc_pers:preset:*"]
 title = "Apply 1-Click Theme Preset"
 short = "Applies a complete curated palette, surface background, and border-glyph preset (`Cyberdeck`, `Arasaka`, `Ghost Net`, `RobCo`, `Amber Deck`, `Arctic Studio`)."
-verbose = "Updates `theme.toml` live across all 7 semantic axes (`structure`, `inactive`, `schema`, `focus`, `intent`, `vitality`, `attention`, `interrupt`, `fault`), refreshes CSS, and syncs Waybar colors if enabled."
+verbose = "Updates `theme.toml` live across all 7 semantic axes (`structure`, `inactive`, `schema`, `focus`, `intent`, `vitality`, `attention`, `interrupt`, `fault`), refreshes CSS, and syncs status bar colors if enabled."
 
-["cc_pers:wb_apply_preset_palette"]
-title = "Apply Preset Palette to Waybar"
-short = "Syncs the active NC-UI theme colors into Waybar's `style.css` palette variables and reloads Waybar."
+["cc_pers:bar_apply_preset_palette"]
+title = "Apply Preset Palette to Status Bar"
+short = "Syncs active NC-UI theme colors into `~/.config/ncui/bar/style.css` and reloads the bar."
 
 ["cc_pers:load_theme:*"]
 title = "Load Saved Theme Profile"
@@ -157,13 +157,13 @@ short = "Sets the dark base surface background hex (`surface_bg`) and automatica
 title = "Custom Surface Hex.."
 short = "Opens inline hex input (`#RRGGBB`) for a custom `surface_bg` background color and refreshes companion `*_bg` tints."
 
-["cc_pers:wb_sync_op"]
-title = "Toggle Waybar Opacity Sync"
-short = "When enabled, applying Waybar transparency mirrors NC-UI's window opacity into Waybar's `style.css`."
+["cc_pers:bar_sync_op"]
+title = "Toggle Bar Opacity Sync"
+short = "When enabled, applying bar transparency mirrors NC-UI window opacity into `bar/style.css`."
 
-["cc_pers:wb_sync_col"]
-title = "Toggle Waybar Color Sync"
-short = "When enabled, theme preset or palette changes also update Waybar's color variables automatically."
+["cc_pers:bar_sync_col"]
+title = "Toggle Bar Color Sync"
+short = "When enabled, theme preset or palette changes also update status bar color tokens automatically."
 
 ["cc_pers:sys_notif_op*"]
 title = "System Notification Layer Opacity"
@@ -231,21 +231,21 @@ verbose = "Calls `derive_axis_companions()` against `surface_bg` so every semant
 title = "Custom Axis Hex Color.."
 short = "Opens inline `#RRGGBB` hex editor for this semantic color axis and updates `theme.toml` live."
 
-["cc_pers:wb_sync_from_theme"]
-title = "Sync Waybar Palette from NC-UI Theme"
-short = "Derives all Waybar color slots (`wb_bg`, `wb_pill_bg`, `wb_fg`, `wb_accent`, `wb_active`, `wb_warn`, `wb_crit`) from your active NC-UI theme."
+["cc_pers:bar_sync_from_theme"]
+title = "Sync Bar Palette from NC-UI Theme"
+short = "Derives all bar color slots (`bar_bg`, `bar_pill_bg`, `bar_fg`, `bar_accent`, `bar_active`, `bar_warn`, `bar_crit`) from your active NC-UI theme."
 
-["cc_pers:wb_apply_palette"]
-title = "Apply Palette to Waybar (`style.css`)"
-short = "Writes the configured Waybar palette variables into Waybar's `style.css` and reloads the Waybar process."
+["cc_pers:bar_apply_palette"]
+title = "Apply Palette to Status Bar (`style.css`)"
+short = "Writes the configured bar palette variables into `~/.config/ncui/bar/style.css` and reloads the active bar."
 
-["cc_pers:wb_color*"]
-title = "Set Waybar Color Swatch"
-short = "Sets this Waybar CSS color token (`wb_bg`, `wb_pill_bg`, `wb_fg`, `wb_accent`, `wb_active`, `wb_warn`, `wb_crit`) to the chosen hex preset."
+["cc_pers:bar_color*"]
+title = "Set Status Bar Color Swatch"
+short = "Sets this bar CSS color token (`bar_bg`, `bar_pill_bg`, `bar_fg`, `bar_accent`, `bar_active`, `bar_warn`, `bar_crit`) to the chosen hex preset."
 
-["cc_pers:inline_wb_col*"]
-title = "Custom Waybar Hex Color.."
-short = "Opens inline `#RRGGBB` hex input for this Waybar palette token."
+["cc_pers:inline_bar_col*"]
+title = "Custom Status Bar Hex Color.."
+short = "Opens inline `#RRGGBB` hex input for this status bar palette token."
 
 ["cc_pers:box_style:*"]
 title = "Set Box Border Style"
@@ -563,9 +563,29 @@ short = "Opens inline 6-digit hex input to tint `nc-matrix` rain with an arbitra
 title = "Trail Head Color (White / Shader / Blend)"
 short = "Choose how the leading character of every `nc-matrix` trail is colored: bright **White**, the active **Shader Color**, or a per-trail **Random Blend** between the shader color and bright white (whose upper white range scales with `Speed Luminescence` according to trail speed)."
 
-["cc_desk:cm_spd:*"]
+["cc_desk:cm_preset:*"]
+title = "NC-Matrix Visual Preset"
+short = "Applies a calibrated preset (`Minimal`, `Classic`, `Nightcity`, or `Meteor`), automatically toggling the matching feature modules and sliders."
+
+["cc_desk:cm_mod:*"]
+title = "Toggle NC-Matrix Feature Module"
+short = "Enables or disables an optional physics/optics module while preserving your tuned slider values when turned off."
+
+["cc_desk:cm_spd*"]
 title = "NC-Matrix Rain Speed (1–10)"
-short = "Sets the base animation fall cadence on a perceptual curve (`1` = `520 ms` slowest, `5` = `200 ms` balanced default, up to `10` = `20 ms` fastest) for `nc-matrix`."
+short = "Scroll or click `[-]`/`[+]` to set the base fall cadence on a perceptual curve (`1` = `520 ms` slowest, `5` = `200 ms`, `10` = `20 ms` fastest)."
+
+["cc_desk:cm_burn*"]
+title = "Meteor Burnout Fade Strength (0%–100%)"
+short = "Controls how strongly falling trails cool down and extinguish as they descend across the screen (including cooling white heads into shader color)."
+
+["cc_desk:cm_burn_spd*"]
+title = "Meteor Burnout Speed Impact (-100%..+100%)"
+short = "Bipolar speed coupling: positive values burn fast trails out earlier (atmospheric entry); `0%` affects all speeds equally; negative values fade slow trails earlier."
+
+["cc_desk:cm_burn_rnd*"]
+title = "Meteor Burnout Randomization (0%–100%)"
+short = "Adds per-trail variation to burnout altitude and leaves a fraction of trails immune so streaks dissolve organically."
 
 ["cc_desk:cm_spawn*"]
 title = "Trail Spawn Rate (0.0x–3.0x)"
@@ -622,7 +642,7 @@ title = "Close Embedded Yazi Browser"
 short = "Terminates the embedded Yazi PTY session and hides the file-picker card."
 
 # ==============================================================================
-# WAYBAR POPUP -> DISPLAY (`panels/wp_display.py`)
+# BAR PLUGIN -> DISPLAY (`panels/plugin_display.py`)
 # ==============================================================================
 ["disp:next:*"]
 title = "Next Wallpaper"
@@ -647,3 +667,66 @@ short = "Launches green ASCII `nc-matrix` live wallpaper on this monitor."
 ["disp:matrix_jp:*"]
 title = "Start NC-Matrix JP (Katakana)"
 short = "Launches Japanese Katakana green `nc-matrix` live wallpaper on this monitor (`-c -C green -j`)."
+
+# ==============================================================================
+# CUSTOMIZATIONS -> WINDOW SURFACES, BAR & UI GEOMETRY
+# ==============================================================================
+["cc_pers:winbw:*"]
+title = "Outer Window Border Width"
+short = "Sets the thickness (`0px`–`2px`) of the semantic outer border frame around NC-UI windows and popups."
+
+["cc_pers:cc_side:*"]
+title = "Control Center Anchor Side"
+short = "Moves the Control Center drawer cleanly to the left or right screen edge."
+
+["cc_pers:cc_width:*"]
+title = "Control Center Panel Width"
+short = "Selects Compact (`840px`), Standard (`960px`), or Wide (`1120px`) drawer width for the Control Center."
+
+["cc_pers:bar_pos:*"]
+title = "Status Bar Edge Position"
+short = "Places `nc-bar` along the top or bottom screen edge live without restarting the bar daemon."
+
+["cc_pers:bar_height*"]
+title = "Status Bar Height (px)"
+short = "Adjusts `nc-bar` vertical height (`24px`–`48px`) in real time."
+
+["cc_pers:bar_layout:*"]
+title = "Bar Layout Style (Floating / Docked)"
+short = "Switches between a floating rounded bar with screen margins and a full-width flush docked bar (`0px` margins & radius)."
+
+["cc_pers:bar_center:*"]
+title = "Bar Center Anchor"
+short = "Chooses whether `custom/calendar` stays dead-center with surrounding modules wrapped around it, or centers the whole block together."
+
+["cc_pers:bar_spacing:*"]
+title = "Bar Module Spacing"
+short = "Sets the horizontal gap (`px`) between adjacent modules across `nc-bar`."
+
+["cc_pers:bar_pill_style:*"]
+title = "Module Pill Shape"
+short = "Sets module background geometry (`Pill`, `Rounded`, `Sharp`, or `Flat` transparent) live via CSS overrides."
+
+["cc_pers:bar_bg_op*"]
+title = "Bar Surface Opacity"
+short = "Adjusts status bar background opacity independently when `Sync Bar Transparency` is disabled."
+
+["cc_pers:bar_pill_op*"]
+title = "Module Pill Opacity"
+short = "Adjusts module pill container background opacity (`0%`–`100%`) independently from the bar surface."
+
+["cc_pers:bar_font_*"]
+title = "Bar Font Sync & Size"
+short = "Synchronizes `nc-bar`'s font family with NC-UI typography and tunes bar font size (`11px`–`15px`)."
+
+["cc_pers:bar_focus_ring:*"]
+title = "Keyboard Focus Ring Style"
+short = "Selects how focused pills look during Super-key navigation (`Glow`, `Border` crisp outline, or `Solid` high-contrast fill)."
+
+["cc_pers:bar_anim:*"]
+title = "Bar Animations & Glow Pulse"
+short = "Enables or disables CSS hover transitions and glow pulse animations on `nc-bar`."
+
+["cc_pers:bar_ws_icon:*"]
+title = "Workspace Indicator Style"
+short = "Renders virtual desktops in multi-pill mode as `Dots`, `Numbers`, or sleek horizontal `Bars`."

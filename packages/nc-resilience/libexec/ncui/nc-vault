@@ -43,11 +43,15 @@ usage() {
     ui_help_row "pkglist-stdin" "Export installed packages list using stdin label" 22
     ui_help_row "pkglist-tsv" "List saved pkglists as TSV" 22
     ui_help_row "config-stdin" "Update [vault] / [identity] in ${CONF_FILE} & sync /etc/nc.profile" 22
+    ui_help_row "automount" "Mount session-enabled shares across Vault & [nas.*] on TRUSTED host" 22
+    ui_help_row "profile-op-stdin" "Multi-NAS profile operation/config dispatcher on stdin" 22
     ui_help_row "-h, --help" "Show this help" 22
     echo ""
     exit 0
 }
 
+CFG_PROFILE="vault"
+CFG_NAME=""
 CFG_SYS_ALIAS=""
 CFG_HOSTNAME=""
 CFG_HW_UUID=""
@@ -59,6 +63,8 @@ CFG_SSH_USER=""
 CFG_REMOTE_PATH=""
 CFG_SMB_CREDS="/etc/samba/nas-cred"
 CFG_SHARES=()
+CFG_AUTOMOUNT="0"
+CFG_AUTOMOUNT_SHARES=()
 CFG_BACKUP_SUBDIR=""
 CFG_PKGLIST_SUBDIR=""
 CFG_MOUNT_VISIBILITY="symlink"
@@ -134,9 +140,10 @@ gvfs_opts_for_label() {
     esac
 }
 
-parse_toml_array() {
-    local raw="$1"
-    CFG_SHARES=()
+parse_toml_array_into() {
+    local -n _dst_arr="$1"
+    local raw="$2"
+    _dst_arr=()
     raw="${raw#[}"; raw="${raw%]}"
     local item
     while IFS= read -r -d ',' item || [[ -n "$item" ]]; do
@@ -144,13 +151,47 @@ parse_toml_array() {
         item="${item#\"}"; item="${item%\"}"
         item="${item#\'}"; item="${item%\'}"
         if [[ -n "$item" ]]; then
-            CFG_SHARES+=("$item")
+            _dst_arr+=("$item")
         fi
     done <<< "${raw},"
     return 0
 }
 
+normalize_profile_id() {
+    local raw="${1:-vault}"
+    raw="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    if [[ -z "$raw" || "$raw" == "vault" ]]; then
+        printf 'vault'
+        return 0
+    fi
+    raw="${raw#nas.}"
+    [[ "$raw" =~ ^[a-z0-9][a-z0-9_-]{0,23}$ ]] || return 1
+    printf 'nas.%s' "$raw"
+}
+
+list_all_nas_profiles() {
+    printf 'vault\n'
+    [[ -r "$CONF_FILE" ]] || return 0
+    local line
+    local -A seen=([vault]=1)
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line%%#*}"
+        line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+        if [[ "$line" =~ ^\[nas\.([a-z0-9][a-z0-9_-]{0,23})\]$ ]]; then
+            local sec="nas.${BASH_REMATCH[1]}"
+            if [[ -z "${seen[$sec]:-}" ]]; then
+                seen["$sec"]=1
+                printf '%s\n' "$sec"
+            fi
+        fi
+    done < "$CONF_FILE"
+}
+
 load_vault_config() {
+    local target_sec
+    target_sec="$(normalize_profile_id "${1:-vault}")" || target_sec="vault"
+    CFG_PROFILE="$target_sec"
+
     local host_def os_id="linux"
     host_def="$(uname -n 2>/dev/null | cut -d. -f1 || true)"
     if [[ -r /etc/os-release ]]; then
@@ -161,6 +202,31 @@ load_vault_config() {
     CFG_HOSTNAME="${host_def:-linux}"
     CFG_SYS_ALIAS="$(printf '%s' "$CFG_HOSTNAME" | tr '[:upper:]' '[:lower:]' | cut -c1-8)"
     CFG_SYS_FOLDER="${CFG_HOSTNAME}-${os_id}"
+
+    local nas_id="${target_sec#nas.}"
+    CFG_NAME=""
+    CFG_PROTOCOL="smb"
+    CFG_HOST=""
+    CFG_MOUNTPOINT="/nas"
+    CFG_SSH_USER=""
+    CFG_REMOTE_PATH=""
+    CFG_SMB_CREDS="/etc/samba/nas-cred"
+    CFG_SHARES=()
+    CFG_AUTOMOUNT="0"
+    CFG_AUTOMOUNT_SHARES=()
+    CFG_BACKUP_SUBDIR=""
+    CFG_PKGLIST_SUBDIR=""
+    CFG_MOUNT_VISIBILITY="symlink"
+    CFG_USER_SYMLINK_DIR="~/NAS"
+    CFG_SMB_VERSION="auto"
+    CFG_PORT=""
+    CFG_MOUNT_OPTS=""
+
+    if [[ "$target_sec" != "vault" ]]; then
+        CFG_NAME="$nas_id"
+        CFG_MOUNTPOINT="/nas/${nas_id}"
+        CFG_SMB_CREDS="/etc/samba/nas-cred-${nas_id}"
+    fi
 
     toml_has_alias=0
     toml_has_folder=0
@@ -185,14 +251,24 @@ load_vault_config() {
                 esac
                 continue
             fi
-            [[ "$sec" == "vault" ]] || continue
+            [[ "$sec" == "$target_sec" ]] || continue
             if [[ "$line" =~ ^shares[[:space:]]*=[[:space:]]*(\[.*\])$ ]]; then
-                parse_toml_array "${BASH_REMATCH[1]}"
+                parse_toml_array_into CFG_SHARES "${BASH_REMATCH[1]}"
+                continue
+            fi
+            if [[ "$line" =~ ^automount_shares[[:space:]]*=[[:space:]]*(\[.*\])$ ]]; then
+                parse_toml_array_into CFG_AUTOMOUNT_SHARES "${BASH_REMATCH[1]}"
+                continue
+            fi
+            if [[ "$line" =~ ^automount[[:space:]]*=[[:space:]]*(true|false|\"true\"|\"false\")$ ]]; then
+                v="${BASH_REMATCH[1]//\"/}"
+                [[ "$v" == "true" ]] && CFG_AUTOMOUNT="1" || CFG_AUTOMOUNT="0"
                 continue
             fi
             if [[ "$line" =~ ^([a-z_]+)[[:space:]]*=[[:space:]]*\"([^\"]*)\"$ ]]; then
                 k="${BASH_REMATCH[1]}"; v="${BASH_REMATCH[2]}"
                 case "$k" in
+                    name)               CFG_NAME="$v" ;;
                     protocol)           CFG_PROTOCOL="${v,,}" ;;
                     host)               CFG_HOST="$v" ;;
                     mountpoint)         CFG_MOUNTPOINT="$v"; [[ -n "$v" ]] && toml_has_mp=1 ;;
@@ -211,8 +287,8 @@ load_vault_config() {
         done < "$CONF_FILE"
     fi
 
-    # Fallback / backfill from /etc/nc.profile and active /proc/self/mountinfo
-    if [[ -r "$NC_PROFILE_FILE" ]]; then
+    # Fallback / backfill from /etc/nc.profile and active /proc/self/mountinfo (vault only)
+    if [[ "$target_sec" == "vault" && -r "$NC_PROFILE_FILE" ]]; then
         local pk pv
         while IFS='=' read -r pk pv || [[ -n "$pk" ]]; do
             pk="$(printf '%s' "$pk" | tr -d '[:space:]')"
@@ -253,8 +329,8 @@ load_vault_config() {
         USER_NAS_DIR=""
     fi
 
-    # Auto-detect live CIFS/NFS/SSHFS mounts when TOML vault is still unpopulated
-    if [[ ( -z "$CFG_HOST" || ${#CFG_SHARES[@]} -eq 0 ) && -r "$MOUNTINFO_PATH" ]]; then
+    # Auto-detect live CIFS/NFS/SSHFS mounts when [vault] TOML is still unpopulated
+    if [[ "$target_sec" == "vault" && ( -z "$CFG_HOST" || ${#CFG_SHARES[@]} -eq 0 ) && -r "$MOUNTINFO_PATH" ]]; then
         local _id _pid _maj _rt _mp _rest _fs _src _opts det_host="" det_proto=""
         local -a det_shares=()
         local media_prefix="/run/media/${CALLING_USER}/"
@@ -625,9 +701,12 @@ probe_host_port() {
 
 mount_smb_with_creds() {
     local creds_path="$1"
+    shift || true
+    local -a target_shares=("${CFG_SHARES[@]}")
+    (( $# > 0 )) && target_shares=("$@")
     command -v mount.cifs >/dev/null 2>&1 || { log_err "mount.cifs not installed (install cifs-utils)."; exit 1; }
     [[ -n "$CFG_HOST" ]] || { log_err "Vault host not configured."; exit 1; }
-    (( ${#CFG_SHARES[@]} > 0 )) || { log_err "No SMB shares configured."; exit 1; }
+    (( ${#target_shares[@]} > 0 )) || { log_err "No SMB shares configured."; exit 1; }
     local smb_port="${CFG_PORT:-445}"
     probe_host_port "$CFG_HOST" "$smb_port" || { log_err "SMB host ${CFG_HOST}:${smb_port} unreachable."; exit 1; }
 
@@ -644,7 +723,7 @@ mount_smb_with_creds() {
     [[ -n "$CFG_MOUNT_OPTS" ]] && extra_opt=",${CFG_MOUNT_OPTS}"
 
     local failed=0 sh rem_sh sh_dir lbl actimeo gvfs_opt
-    for sh in "${CFG_SHARES[@]}"; do
+    for sh in "${target_shares[@]}"; do
         rem_sh="$(share_remote_part "$sh")"
         sh_dir="$(share_target_dir "$sh" "$EFFECTIVE_MP")"
         lbl="$(share_label_name "$sh" "$EFFECTIVE_MP")"
@@ -675,23 +754,25 @@ mount_smb_with_creds() {
 }
 
 cmd_mount_smb() {
+    local -a target_shares=("${CFG_SHARES[@]}")
+    (( $# > 0 )) && target_shares=("$@")
     refresh_mounted_map
     local missing=0 sh sh_tgt
-    for sh in "${CFG_SHARES[@]}"; do
+    for sh in "${target_shares[@]}"; do
         sh_tgt="$(share_target_dir "$sh" "$EFFECTIVE_MP")"
         is_mounted "$sh_tgt" || missing=$(( missing + 1 ))
     done
-    if (( ${#CFG_SHARES[@]} > 0 && missing == 0 )); then
+    if (( ${#target_shares[@]} > 0 && missing == 0 )); then
         sync_user_symlinks_shares
         log_ok "All SMB shares already mounted in ${EFFECTIVE_MP}."
         return 0
     fi
     if [[ "${CFG_SMB_CREDS,,}" == "guest" ]]; then
-        mount_smb_with_creds ""
+        mount_smb_with_creds "" "${target_shares[@]}"
         return 0
     fi
     if [[ "$SYS_TRUST" == "TRUSTED" && -f "$CFG_SMB_CREDS" ]]; then
-        mount_smb_with_creds "$CFG_SMB_CREDS"
+        mount_smb_with_creds "$CFG_SMB_CREDS" "${target_shares[@]}"
         return 0
     fi
     if [[ -t 0 ]]; then
@@ -753,9 +834,11 @@ cmd_creds_stdin() {
 }
 
 cmd_mount_nfs() {
+    local -a target_shares=("${CFG_SHARES[@]}")
+    (( $# > 0 )) && target_shares=("$@")
     command -v mount.nfs >/dev/null 2>&1 || command -v mount.nfs4 >/dev/null 2>&1 || { log_err "nfs-utils not installed."; exit 1; }
     [[ -n "$CFG_HOST" ]] || { log_err "NFS host not configured."; exit 1; }
-    (( ${#CFG_SHARES[@]} > 0 )) || { log_err "No NFS exports configured in shares[]."; exit 1; }
+    (( ${#target_shares[@]} > 0 )) || { log_err "No NFS exports configured in shares[]."; exit 1; }
     local nfs_port="${CFG_PORT:-2049}"
     probe_host_port "$CFG_HOST" "$nfs_port" || { log_err "NFS host ${CFG_HOST}:${nfs_port} unreachable."; exit 1; }
 
@@ -764,7 +847,7 @@ cmd_mount_nfs() {
     chmod 755 "$EFFECTIVE_MP"
     local port_opt="${CFG_PORT:+,port=${CFG_PORT}}" extra_opt="${CFG_MOUNT_OPTS:+,${CFG_MOUNT_OPTS}}"
     local sh rem_sh sh_dir lbl failed=0 exp gvfs_opt
-    for sh in "${CFG_SHARES[@]}"; do
+    for sh in "${target_shares[@]}"; do
         rem_sh="$(share_remote_part "$sh")"
         sh_dir="$(share_target_dir "$sh" "$EFFECTIVE_MP")"
         lbl="$(share_label_name "$sh" "$EFFECTIVE_MP")"
@@ -823,7 +906,12 @@ cmd_mount_ssh() {
         chown "$MOUNT_UID:$MOUNT_GID" "${EFFECTIVE_MP}/.ncui_ssh_mounted" 2>/dev/null || true
         log_ok "Staged SSH/Rsync vault ${target} -> ${EFFECTIVE_MP}"
     fi
-    sync_user_symlink_single "$EFFECTIVE_MP" "vault"
+    local sym_lbl="vault"
+    if [[ "$CFG_PROFILE" != "vault" ]]; then
+        sym_lbl="$(printf '%s' "${CFG_NAME:-${CFG_PROFILE#nas.}}" | tr -cd 'a-zA-Z0-9_.-')"
+        [[ -n "$sym_lbl" ]] || sym_lbl="${CFG_PROFILE#nas.}"
+    fi
+    sync_user_symlink_single "$EFFECTIVE_MP" "$sym_lbl"
 }
 
 cmd_ssh_push() {
@@ -841,20 +929,27 @@ cmd_ssh_push() {
 cmd_mount_local() {
     mkdir -p "${EFFECTIVE_MP}/${CFG_BACKUP_SUBDIR}" "${EFFECTIVE_MP}/${CFG_PKGLIST_SUBDIR}"
     chown -R "$MOUNT_UID:$MOUNT_GID" "${EFFECTIVE_MP}" 2>/dev/null || true
-    sync_user_symlink_single "$EFFECTIVE_MP" "vault"
+    local sym_lbl="vault"
+    if [[ "$CFG_PROFILE" != "vault" ]]; then
+        sym_lbl="$(printf '%s' "${CFG_NAME:-${CFG_PROFILE#nas.}}" | tr -cd 'a-zA-Z0-9_.-')"
+        [[ -n "$sym_lbl" ]] || sym_lbl="${CFG_PROFILE#nas.}"
+    fi
+    sync_user_symlink_single "$EFFECTIVE_MP" "$sym_lbl"
     log_ok "Local vault ready at ${EFFECTIVE_MP}"
 }
 
 cmd_mount() {
     case "$CFG_PROTOCOL" in
-        smb)   cmd_mount_smb ;;
-        nfs)   cmd_mount_nfs ;;
+        smb)   cmd_mount_smb "$@" ;;
+        nfs)   cmd_mount_nfs "$@" ;;
         ssh)   cmd_mount_ssh ;;
         local) cmd_mount_local ;;
     esac
 }
 
 cmd_umount() {
+    local -a target_shares=("${CFG_SHARES[@]}")
+    (( $# > 0 )) && target_shares=("$@")
     refresh_mounted_map
     if [[ "$CFG_PROTOCOL" == "ssh" ]]; then
         if is_mounted "$EFFECTIVE_MP"; then
@@ -877,14 +972,14 @@ cmd_umount() {
     fi
 
     local base sh sh_name sh_tgt sd failed=0
-    for sh in "${CFG_SHARES[@]}"; do
+    for sh in "${target_shares[@]}"; do
         sh_tgt="$(share_target_dir "$sh" "$EFFECTIVE_MP")"
         if is_mounted "$sh_tgt"; then
             umount "$sh_tgt" 2>/dev/null || umount -l "$sh_tgt" 2>/dev/null || failed=1
         fi
     done
     for base in "$EFFECTIVE_MP" "/nas" "/run/nas"; do
-        for sh in "${CFG_SHARES[@]}"; do
+        for sh in "${target_shares[@]}"; do
             sh_name="$(share_label_name "$sh" "$base")"
             sd="${base}/${sh_name}"
             if is_mounted "$sd"; then
@@ -898,8 +993,8 @@ cmd_umount() {
     done
     refresh_mounted_map
     cleanup_user_symlinks
-    (( failed == 0 )) || exit 1
-    log_ok "Unmounted all shares."
+    (( failed == 0 )) || return 1
+    log_ok "Unmounted shares."
 }
 
 cmd_pkglist_stdin() {
@@ -1035,9 +1130,11 @@ apply_toml_kv_section() {
             if (!done_k[k]) { print k " = " upd[k]; done_k[k] = 1 }
         }
     }
-    /^\[.*\]/ {
+    /^[[:space:]]*\[.*\][[:space:]]*$/ {
+        hdr = $0
+        gsub(/^[[:space:]]*\[|\][[:space:]]*$/, "", hdr)
         if (in_sec) flush_missing()
-        in_sec = ($0 ~ "^\\[" sec_name "\\]") ? 1 : 0
+        in_sec = (hdr == sec_name) ? 1 : 0
         if (in_sec) saw_sec = 1
         print; next
     }
@@ -1056,10 +1153,128 @@ apply_toml_kv_section() {
     mv -f "$tmp_conf" "$CONF_FILE"
 }
 
+remove_toml_section() {
+    local target_sec="$1"
+    [[ -f "$CONF_FILE" ]] || return 0
+    local tmp_conf="${CONF_FILE}.tmp.$$"
+    awk -v sec_name="$target_sec" '
+    BEGIN { skip = 0 }
+    /^[[:space:]]*\[.*\][[:space:]]*$/ {
+        hdr = $0
+        gsub(/^[[:space:]]*\[|\][[:space:]]*$/, "", hdr)
+        skip = (hdr == sec_name) ? 1 : 0
+        if (!skip) print
+        next
+    }
+    { if (!skip) print }
+    ' "$CONF_FILE" > "$tmp_conf"
+    chmod 0644 "$tmp_conf"
+    chown root:root "$tmp_conf" 2>/dev/null || true
+    mv -f "$tmp_conf" "$CONF_FILE"
+}
+
+sync_nc_profile_from_vault() {
+    load_vault_config "vault"
+    detect_hardware_trust
+    cat > "${NC_PROFILE_FILE}.tmp.$$" <<EOF
+# Managed by NC-UI nc-vault
+NC_SYS_ALIAS="${CFG_SYS_ALIAS}"
+NC_SYS_FOLDER="${CFG_SYS_FOLDER}"
+NC_SYS_HOSTNAME="${CFG_HOSTNAME}"
+NC_SYS_UUID="${CFG_HW_UUID:-$CURRENT_UUID}"
+NC_SYS_IS_WSL="false"
+NC_NAS_MOUNTPOINT="${CFG_MOUNTPOINT}"
+EOF
+    chmod 0644 "${NC_PROFILE_FILE}.tmp.$$"
+    chown root:root "${NC_PROFILE_FILE}.tmp.$$" 2>/dev/null || true
+    mv -f "${NC_PROFILE_FILE}.tmp.$$" "$NC_PROFILE_FILE"
+}
+
+format_toml_kv_assignment() {
+    local k="$1" v="$2" target_sec="${3:-vault}" arr_v
+    case "$k" in
+        name)
+            [[ ${#v} -le 48 && "$v" != *"\""* && "$v" != *"\\"* ]] || { log_err "Invalid name: $v"; return 2; }
+            printf 'profile\t%s="%s"' "$k" "$v" ;;
+        protocol)
+            v="${v,,}"
+            [[ "$v" =~ ^(smb|nfs|ssh|local)$ ]] || { log_err "Invalid protocol: $v"; return 2; }
+            printf 'profile\t%s="%s"' "$k" "$v" ;;
+        host|ssh_user)
+            [[ -z "$v" || "$v" =~ ^[a-zA-Z0-9_.:-]{1,64}$ ]] || { log_err "Invalid $k: $v"; return 2; }
+            printf 'profile\t%s="%s"' "$k" "$v" ;;
+        mountpoint|remote_path)
+            [[ -z "$v" || ( "$v" != *".."* && "$v" =~ ^/[a-zA-Z0-9_./{}\$-]{1,96}$ ) ]] || { log_err "Invalid path $k: $v"; return 2; }
+            printf 'profile\t%s="%s"' "$k" "$v" ;;
+        mount_visibility)
+            v="${v,,}"
+            [[ "$v" =~ ^(symlink|filemanager|both|none)$ ]] || { log_err "Invalid mount_visibility: $v"; return 2; }
+            printf 'profile\t%s="%s"' "$k" "$v" ;;
+        user_symlink_dir)
+            [[ -z "$v" || ( "$v" != *".."* && "$v" =~ ^(~/[a-zA-Z0-9_./{}\$-]{1,62}|/[a-zA-Z0-9_./{}\$-]{1,63})$ ) ]] || { log_err "Invalid user_symlink_dir: $v"; return 2; }
+            printf 'profile\t%s="%s"' "$k" "$v" ;;
+        smb_version)
+            v="${v,,}"
+            [[ "$v" =~ ^(auto|3\.1\.1|3\.0|2\.1|2\.0|1\.0)$ ]] || { log_err "Invalid smb_version: $v"; return 2; }
+            printf 'profile\t%s="%s"' "$k" "$v" ;;
+        port)
+            [[ -z "$v" || ( "$v" =~ ^[0-9]{1,5}$ && "$v" -ge 1 && "$v" -le 65535 ) ]] || { log_err "Invalid port: $v"; return 2; }
+            printf 'profile\t%s="%s"' "$k" "$v" ;;
+        mount_opts)
+            [[ -z "$v" || ( "$v" != *".."* && "$v" =~ ^[a-zA-Z0-9_.,=:/-]{1,128}$ ) ]] || { log_err "Invalid mount_opts: $v"; return 2; }
+            printf 'profile\t%s="%s"' "$k" "$v" ;;
+        smb_creds_file)
+            [[ -z "$v" || "${v,,}" == "guest" || ( "$v" != *".."* && "$v" =~ ^/etc/[a-zA-Z0-9_./-]{1,80}$ ) ]] || { log_err "Invalid creds path: $v"; return 2; }
+            [[ "${v,,}" == "guest" ]] && v="guest"
+            printf 'profile\t%s="%s"' "$k" "$v" ;;
+        shares|automount_shares)
+            arr_v=$(toml_format_str_array "$v") || { log_err "Invalid $k list"; return 2; }
+            printf 'profile\t%s=%s' "$k" "$arr_v" ;;
+        automount)
+            v="${v,,}"
+            [[ "$v" =~ ^(1|0|true|false|yes|no|on|off)$ ]] || { log_err "Invalid automount bool: $v"; return 2; }
+            case "$v" in
+                1|true|yes|on) printf 'profile\tautomount=true' ;;
+                *)             printf 'profile\tautomount=false' ;;
+            esac ;;
+        backup_root_subdir|pkglist_subdir)
+            [[ "$target_sec" == "vault" ]] || { log_err "$k only supported on [vault]"; return 2; }
+            [[ -z "$v" || ( "$v" != *".."* && "$v" =~ ^[a-zA-Z0-9_./-]{1,96}$ ) ]] || { log_err "Invalid subdir $k: $v"; return 2; }
+            printf 'profile\t%s="%s"' "$k" "$v" ;;
+        sys_alias)
+            [[ "$v" =~ ^[a-z0-9_-]{1,16}$ ]] || { log_err "Invalid sys_alias: $v"; return 2; }
+            printf 'identity\t%s="%s"' "$k" "$v" ;;
+        sys_folder)
+            [[ "$v" =~ ^[a-zA-Z0-9_.-]{1,64}$ && "$v" != *".."* ]] || { log_err "Invalid sys_folder: $v"; return 2; }
+            printf 'identity\t%s="%s"' "$k" "$v" ;;
+        *)
+            log_err "Unknown config key: $k"; return 2 ;;
+    esac
+}
+
+_array_to_csv() {
+    local IFS=","
+    printf '%s' "$*"
+}
+
+_build_profile_spec() {
+    local shares_csv am_csv am_bool="false"
+    shares_csv="$(_array_to_csv "${CFG_SHARES[@]}")"
+    am_csv="$(_array_to_csv "${CFG_AUTOMOUNT_SHARES[@]}")"
+    (( CFG_AUTOMOUNT == 1 )) && am_bool="true"
+    local shares_toml am_toml
+    shares_toml="$(toml_format_str_array "$shares_csv")"
+    am_toml="$(toml_format_str_array "$am_csv")"
+    printf 'name="%s"\nprotocol="%s"\nhost="%s"\nport="%s"\nmountpoint="%s"\nmount_visibility="%s"\nuser_symlink_dir="%s"\nssh_user="%s"\nremote_path="%s"\nsmb_creds_file="%s"\nsmb_version="%s"\nmount_opts="%s"\nshares=%s\nautomount=%s\nautomount_shares=%s\n' \
+        "$CFG_NAME" "$CFG_PROTOCOL" "$CFG_HOST" "$CFG_PORT" "$CFG_MOUNTPOINT" \
+        "$CFG_MOUNT_VISIBILITY" "$CFG_USER_SYMLINK_DIR" "$CFG_SSH_USER" "$CFG_REMOTE_PATH" \
+        "$CFG_SMB_CREDS" "$CFG_SMB_VERSION" "$CFG_MOUNT_OPTS" "$shares_toml" "$am_bool" "$am_toml"
+}
+
 cmd_config_stdin() {
     local -A upd_vault=() upd_ident=()
-    local count=0 line k v arr_v
-    while IFS= read -r line && (( count < 20 )); do
+    local count=0 line k v formatted scope assign
+    while IFS= read -r line && (( count < 24 )); do
         count=$((count + 1))
         line="${line//$'\r'/}"
         line="$(printf '%s' "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
@@ -1068,52 +1283,14 @@ cmd_config_stdin() {
         k="${line%%=*}"; v="${line#*=}"
         k="$(printf '%s' "$k" | tr -d '[:space:]')"
         v="$(printf '%s' "$v" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-        case "$k" in
-            protocol)
-                [[ "$v" =~ ^(smb|nfs|ssh|local)$ ]] || { log_err "Invalid protocol: $v"; exit 2; }
-                upd_vault["$k"]="\"$v\"" ;;
-            host|ssh_user)
-                [[ -z "$v" || "$v" =~ ^[a-zA-Z0-9_.:-]{1,64}$ ]] || { log_err "Invalid $k: $v"; exit 2; }
-                upd_vault["$k"]="\"$v\"" ;;
-            mountpoint|remote_path)
-                [[ -z "$v" || ( "$v" != *".."* && "$v" =~ ^/[a-zA-Z0-9_./{}\$-]{1,96}$ ) ]] || { log_err "Invalid path $k: $v"; exit 2; }
-                upd_vault["$k"]="\"$v\"" ;;
-            mount_visibility)
-                v="${v,,}"
-                [[ "$v" =~ ^(symlink|filemanager|both|none)$ ]] || { log_err "Invalid mount_visibility: $v"; exit 2; }
-                upd_vault["$k"]="\"$v\"" ;;
-            user_symlink_dir)
-                [[ -z "$v" || ( "$v" != *".."* && "$v" =~ ^(~/[a-zA-Z0-9_./{}\$-]{1,62}|/[a-zA-Z0-9_./{}\$-]{1,63})$ ) ]] || { log_err "Invalid user_symlink_dir: $v"; exit 2; }
-                upd_vault["$k"]="\"$v\"" ;;
-            smb_version)
-                v="${v,,}"
-                [[ "$v" =~ ^(auto|3\.1\.1|3\.0|2\.1|2\.0|1\.0)$ ]] || { log_err "Invalid smb_version: $v"; exit 2; }
-                upd_vault["$k"]="\"$v\"" ;;
-            port)
-                [[ -z "$v" || ( "$v" =~ ^[0-9]{1,5}$ && "$v" -ge 1 && "$v" -le 65535 ) ]] || { log_err "Invalid port: $v"; exit 2; }
-                upd_vault["$k"]="\"$v\"" ;;
-            mount_opts)
-                [[ -z "$v" || ( "$v" != *".."* && "$v" =~ ^[a-zA-Z0-9_.,=:/-]{1,128}$ ) ]] || { log_err "Invalid mount_opts: $v"; exit 2; }
-                upd_vault["$k"]="\"$v\"" ;;
-            smb_creds_file)
-                [[ -z "$v" || "${v,,}" == "guest" || ( "$v" != *".."* && "$v" =~ ^/etc/[a-zA-Z0-9_./-]{1,80}$ ) ]] || { log_err "Invalid creds path: $v"; exit 2; }
-                [[ "${v,,}" == "guest" ]] && v="guest"
-                upd_vault["$k"]="\"$v\"" ;;
-            shares)
-                arr_v=$(toml_format_str_array "$v") || { log_err "Invalid shares list"; exit 2; }
-                upd_vault["shares"]="$arr_v" ;;
-            backup_root_subdir|pkglist_subdir)
-                [[ -z "$v" || ( "$v" != *".."* && "$v" =~ ^[a-zA-Z0-9_./-]{1,96}$ ) ]] || { log_err "Invalid subdir $k: $v"; exit 2; }
-                upd_vault["$k"]="\"$v\"" ;;
-            sys_alias)
-                [[ "$v" =~ ^[a-z0-9_-]{1,16}$ ]] || { log_err "Invalid sys_alias: $v"; exit 2; }
-                upd_ident["$k"]="\"$v\"" ;;
-            sys_folder)
-                [[ "$v" =~ ^[a-zA-Z0-9_.-]{1,64}$ && "$v" != *".."* ]] || { log_err "Invalid sys_folder: $v"; exit 2; }
-                upd_ident["$k"]="\"$v\"" ;;
-            *)
-                log_err "Unknown config key: $k"; exit 2 ;;
-        esac
+        formatted="$(format_toml_kv_assignment "$k" "$v" "vault")" || exit 2
+        scope="${formatted%%$'\t'*}"
+        assign="${formatted#*$'\t'}"
+        if [[ "$scope" == "identity" ]]; then
+            upd_ident["$k"]="${assign#*=}"
+        else
+            upd_vault["$k"]="${assign#*=}"
+        fi
     done
 
     if (( ${#upd_vault[@]} > 0 )); then
@@ -1128,21 +1305,265 @@ cmd_config_stdin() {
     fi
     (( ${#upd_vault[@]} + ${#upd_ident[@]} > 0 )) || { log_err "No valid updates."; exit 2; }
 
-    load_vault_config
-    detect_hardware_trust
-    cat > "${NC_PROFILE_FILE}.tmp.$$" <<EOF
-# Managed by NC-UI nc-vault
-NC_SYS_ALIAS="${CFG_SYS_ALIAS}"
-NC_SYS_FOLDER="${CFG_SYS_FOLDER}"
-NC_SYS_HOSTNAME="${CFG_HOSTNAME}"
-NC_SYS_UUID="${CFG_HW_UUID:-$CURRENT_UUID}"
-NC_SYS_IS_WSL="false"
-NC_NAS_MOUNTPOINT="${CFG_MOUNTPOINT}"
-EOF
-    chmod 0644 "${NC_PROFILE_FILE}.tmp.$$"
-    chown root:root "${NC_PROFILE_FILE}.tmp.$$" 2>/dev/null || true
-    mv -f "${NC_PROFILE_FILE}.tmp.$$" "$NC_PROFILE_FILE"
+    sync_nc_profile_from_vault
     log_ok "Updated vault configuration in ${CONF_FILE}."
+}
+
+resolve_single_share_spec() {
+    local req="$1" sh rem
+    for sh in "${CFG_SHARES[@]}"; do
+        rem="$(share_remote_part "$sh")"
+        if [[ "$sh" == "$req" || "$rem" == "$req" ]]; then
+            printf '%s' "$sh"
+            return 0
+        fi
+    done
+    return 1
+}
+
+cmd_automount() {
+    detect_hardware_trust
+    if [[ "$SYS_TRUST" != "TRUSTED" ]]; then
+        log_info "Skipping NAS automount on non-TRUSTED runtime (SYS_TRUST=${SYS_TRUST})."
+        return 0
+    fi
+
+    local -a profiles=()
+    mapfile -t profiles < <(list_all_nas_profiles)
+    (( ${#profiles[@]} > 0 )) || return 0
+
+    local need_net=0 p
+    for p in "${profiles[@]}"; do
+        load_vault_config "$p"
+        if (( CFG_AUTOMOUNT == 1 )) && [[ "$CFG_PROTOCOL" != "local" ]]; then
+            need_net=1
+            break
+        fi
+    done
+
+    if (( need_net == 1 )) && command -v ip >/dev/null 2>&1; then
+        local wait_i=0
+        while (( wait_i < 15 )); do
+            if [[ -n "$(ip route show default 2>/dev/null || true)" ]]; then
+                break
+            fi
+            sleep 1
+            wait_i=$(( wait_i + 1 ))
+        done
+    fi
+
+    local sh rem am_item matched
+    local -a sel_shares=()
+    for p in "${profiles[@]}"; do
+        load_vault_config "$p"
+        detect_hardware_trust
+        (( CFG_AUTOMOUNT == 1 )) || continue
+        case "$CFG_PROTOCOL" in
+            smb|nfs)
+                sel_shares=()
+                for sh in "${CFG_SHARES[@]}"; do
+                    rem="$(share_remote_part "$sh")"
+                    matched=0
+                    for am_item in "${CFG_AUTOMOUNT_SHARES[@]}"; do
+                        if [[ "$am_item" == "$sh" || "$am_item" == "$rem" ]]; then
+                            matched=1
+                            break
+                        fi
+                    done
+                    (( matched == 1 )) && sel_shares+=("$sh")
+                done
+                (( ${#sel_shares[@]} > 0 )) || continue
+                if [[ "$CFG_PROTOCOL" == "smb" ]]; then
+                    if [[ "${CFG_SMB_CREDS,,}" == "guest" ]]; then
+                        ( mount_smb_with_creds "" "${sel_shares[@]}" ) || log_warn "Automount skipped for ${p}"
+                    elif [[ -r "$CFG_SMB_CREDS" ]]; then
+                        ( mount_smb_with_creds "$CFG_SMB_CREDS" "${sel_shares[@]}" ) || log_warn "Automount skipped for ${p}"
+                    else
+                        log_warn "Automount skipped for ${p}: credentials not saved (${CFG_SMB_CREDS})."
+                    fi
+                else
+                    ( cmd_mount_nfs "${sel_shares[@]}" ) || log_warn "Automount skipped for ${p}"
+                fi
+                ;;
+            ssh)
+                ( cmd_mount_ssh ) || log_warn "Automount skipped for ${p}"
+                ;;
+            local)
+                ( cmd_mount_local ) || true
+                ;;
+        esac
+    done
+    return 0
+}
+
+cmd_profile_op_stdin() {
+    local op="" raw_prof="vault" share_arg="" new_id="" new_name="" cfg_key="" cfg_val=""
+    local smb_user="" smb_pass="" persist="1"
+    local -A extra_kv=()
+    local count=0 line k v
+    while IFS= read -r line && (( count < 40 )); do
+        count=$((count + 1))
+        line="${line//$'\r'/}"
+        [[ -n "$line" ]] || continue
+        [[ "$line" == *"="* ]] || { log_err "Invalid profile op line"; exit 2; }
+        k="${line%%=*}"; v="${line#*=}"
+        k="$(printf '%s' "$k" | tr -d '[:space:]')"
+        if [[ "$k" != "smb_pass" ]]; then
+            v="$(printf '%s' "$v" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+        else
+            v="${v%$'\r'}"
+        fi
+        case "$k" in
+            op)        op="$v" ;;
+            profile)   raw_prof="$v" ;;
+            share)     share_arg="$v" ;;
+            id)        new_id="$v" ;;
+            name)      new_name="$v" ;;
+            cfg_key)   cfg_key="$v" ;;
+            cfg_val)   cfg_val="$v" ;;
+            smb_user)  smb_user="$v" ;;
+            smb_pass)  smb_pass="$v" ;;
+            persist)   persist="$v" ;;
+            set_*)     extra_kv["${k#set_}"]="$v" ;;
+            *)         log_err "Unknown profile-op key: $k"; exit 2 ;;
+        esac
+    done
+
+    local prof_sec
+    prof_sec="$(normalize_profile_id "$raw_prof")" || { log_err "Invalid profile id: $raw_prof"; exit 2; }
+
+    case "$op" in
+        mount|remount|umount|ssh-push)
+            load_vault_config "$prof_sec"
+            detect_hardware_trust
+            case "$op" in
+                mount)    cmd_mount ;;
+                remount)  cmd_umount || true; cmd_mount ;;
+                umount)   cmd_umount ;;
+                ssh-push) cmd_ssh_push ;;
+            esac
+            ;;
+        mount-share|umount-share)
+            [[ -n "$share_arg" ]] || { log_err "Share argument required."; exit 2; }
+            load_vault_config "$prof_sec"
+            detect_hardware_trust
+            local matched_sh
+            matched_sh="$(resolve_single_share_spec "$share_arg")" || { log_err "Share not found in ${prof_sec}: ${share_arg}"; exit 2; }
+            if [[ "$op" == "mount-share" ]]; then
+                cmd_mount "$matched_sh"
+            else
+                cmd_umount "$matched_sh"
+            fi
+            ;;
+        creds)
+            load_vault_config "$prof_sec"
+            detect_hardware_trust
+            if [[ "${CFG_SMB_CREDS,,}" == "guest" ]]; then
+                if [[ "$prof_sec" == "vault" ]]; then
+                    CFG_SMB_CREDS="/etc/samba/nas-cred"
+                else
+                    CFG_SMB_CREDS="/etc/samba/nas-cred-${prof_sec#nas.}"
+                fi
+                apply_toml_kv_section "$prof_sec" "smb_creds_file=\"${CFG_SMB_CREDS}\""$'\n'
+            fi
+            printf '%s\n%s\n%s\n' "$smb_user" "$smb_pass" "$persist" | cmd_creds_stdin
+            ;;
+        config)
+            local -A upd_prof=() upd_ident=()
+            local formatted scope assign ek
+            if [[ -n "$cfg_key" ]]; then
+                extra_kv["$cfg_key"]="$cfg_val"
+            fi
+            for ek in "${!extra_kv[@]}"; do
+                formatted="$(format_toml_kv_assignment "$ek" "${extra_kv[$ek]}" "$prof_sec")" || exit 2
+                scope="${formatted%%$'\t'*}"
+                assign="${formatted#*$'\t'}"
+                if [[ "$scope" == "identity" ]]; then
+                    upd_ident["$ek"]="${assign#*=}"
+                else
+                    upd_prof["$ek"]="${assign#*=}"
+                fi
+            done
+            if (( ${#upd_prof[@]} > 0 )); then
+                local sp=""
+                for ek in "${!upd_prof[@]}"; do sp+="${ek}=${upd_prof[$ek]}"$'\n'; done
+                apply_toml_kv_section "$prof_sec" "$sp"
+            fi
+            if (( ${#upd_ident[@]} > 0 )); then
+                local sp=""
+                for ek in "${!upd_ident[@]}"; do sp+="${ek}=${upd_ident[$ek]}"$'\n'; done
+                apply_toml_kv_section "identity" "$sp"
+            fi
+            (( ${#upd_prof[@]} + ${#upd_ident[@]} > 0 )) || { log_err "No valid updates."; exit 2; }
+            [[ "$prof_sec" == "vault" ]] && sync_nc_profile_from_vault
+            log_ok "Updated ${prof_sec} configuration in ${CONF_FILE}."
+            ;;
+        add-nas)
+            local slug
+            if [[ -n "$new_id" ]]; then
+                slug="$(printf '%s' "$new_id" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-' | cut -c1-24)"
+            else
+                slug="$(printf '%s' "$new_name" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g; s/-\+/-/g; s/^-//; s/-$//' | cut -c1-24)"
+            fi
+            [[ -n "$slug" && "$slug" != "vault" && "$slug" =~ ^[a-z0-9][a-z0-9_-]{0,23}$ ]] || { log_err "Invalid NAS profile id/name."; exit 2; }
+            local new_sec="nas.${slug}"
+            local existing_p
+            while IFS= read -r existing_p; do
+                if [[ "$existing_p" == "$new_sec" ]]; then
+                    log_err "NAS profile '${slug}' already exists."
+                    exit 2
+                fi
+            done < <(list_all_nas_profiles)
+            local disp="${new_name:-$slug}"
+            [[ ${#disp} -le 48 && "$disp" != *"\""* && "$disp" != *"\\"* ]] || { log_err "Invalid NAS display name."; exit 2; }
+            local sp=""
+            sp+="name=\"${disp}\""$'\n'
+            sp+="protocol=\"smb\""$'\n'
+            sp+="host=\"\""$'\n'
+            sp+="port=\"\""$'\n'
+            sp+="mountpoint=\"/nas/${slug}\""$'\n'
+            sp+="mount_visibility=\"symlink\""$'\n'
+            sp+="user_symlink_dir=\"~/NAS\""$'\n'
+            sp+="smb_creds_file=\"/etc/samba/nas-cred-${slug}\""$'\n'
+            sp+="smb_version=\"auto\""$'\n'
+            sp+="mount_opts=\"\""$'\n'
+            sp+="shares=[]"$'\n'
+            sp+="automount=false"$'\n'
+            sp+="automount_shares=[]"$'\n'
+            apply_toml_kv_section "$new_sec" "$sp"
+            printf 'OK|nas.%s\n' "$slug"
+            ;;
+        remove-nas)
+            [[ "$prof_sec" != "vault" ]] || { log_err "Cannot remove active Vault profile; assign Vault to another NAS first."; exit 2; }
+            load_vault_config "$prof_sec"
+            detect_hardware_trust
+            local creds_to_rm="$CFG_SMB_CREDS"
+            cmd_umount || true
+            remove_toml_section "$prof_sec"
+            load_vault_config "vault"
+            if [[ -n "$creds_to_rm" && "$creds_to_rm" == /etc/samba/nas-cred-* && "$creds_to_rm" != "$CFG_SMB_CREDS" && -f "$creds_to_rm" ]]; then
+                rm -f "$creds_to_rm" 2>/dev/null || true
+            fi
+            log_ok "Removed NAS profile ${prof_sec}."
+            ;;
+        set-vault)
+            [[ "$prof_sec" != "vault" ]] || { log_ok "Profile is already Vault."; return 0; }
+            load_vault_config "vault"
+            [[ -n "$CFG_NAME" ]] || CFG_NAME="${CFG_HOST:-Vault}"
+            local old_vault_spec
+            old_vault_spec="$(_build_profile_spec)"
+            load_vault_config "$prof_sec"
+            local new_vault_spec
+            new_vault_spec="$(_build_profile_spec)"
+            apply_toml_kv_section "vault" "$new_vault_spec"
+            apply_toml_kv_section "$prof_sec" "$old_vault_spec"
+            sync_nc_profile_from_vault
+            log_ok "Promoted ${prof_sec} to active Vault."
+            ;;
+        *)
+            log_err "Unknown profile operation: $op"
+            exit 2 ;;
+    esac
 }
 
 # ==============================================================================
@@ -1178,13 +1599,15 @@ exec 201>"${RUN_DIR}/nc-vault.lock"
 flock -n 201 || { log_err "Another ${0##*/} instance is running."; exit 1; }
 
 case "$ACTION" in
-    mount)          cmd_mount ;;
-    remount|-r)     cmd_umount || true; cmd_mount ;;
-    umount|-u)      cmd_umount ;;
-    creds-stdin)    cmd_creds_stdin ;;
-    ssh-push)       cmd_ssh_push ;;
-    pkglist)        cmd_pkglist_stdin <<< "${2:-snapshot}" ;;
-    pkglist-stdin)  cmd_pkglist_stdin ;;
-    config-stdin)   cmd_config_stdin ;;
-    *)              log_err "Unknown action: $ACTION"; exit 1 ;;
+    mount)            cmd_mount ;;
+    remount|-r)       cmd_umount || true; cmd_mount ;;
+    umount|-u)        cmd_umount ;;
+    creds-stdin)      cmd_creds_stdin ;;
+    ssh-push)         cmd_ssh_push ;;
+    pkglist)          cmd_pkglist_stdin <<< "${2:-snapshot}" ;;
+    pkglist-stdin)    cmd_pkglist_stdin ;;
+    config-stdin)     cmd_config_stdin ;;
+    automount)        cmd_automount ;;
+    profile-op-stdin) cmd_profile_op_stdin ;;
+    *)                log_err "Unknown action: $ACTION"; exit 1 ;;
 esac

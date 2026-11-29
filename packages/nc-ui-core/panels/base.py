@@ -130,7 +130,7 @@ class BasePanel:
     def on_key_release(self, event) -> bool:
         return False
 
-    # --- Waybar Integration ---
+    # --- Bar Plugin Integration ---
     def get_bar_pill(self) -> dict:
         return {"text": f"{self.icon} {self.title}", "tooltip": "", "class": "module-nc"}
 
@@ -144,8 +144,8 @@ def load_panel(panel_id: str, shell=None, mode: str = "popup") -> BasePanel:
         return create_panel(panel_id, shell=shell)
     pid = str(panel_id or "network").strip()
 
-    raw_name = pid[3:] if pid.startswith(("wp_", "ww_")) else pid
-    base_mod_name = "wp_system" if raw_name in ("cpu", "ram", "gpu", "system") else f"wp_{raw_name}"
+    raw_name = pid[len("plugin_"):] if pid.startswith("plugin_") else pid
+    base_mod_name = "plugin_system" if raw_name in ("cpu", "ram", "gpu", "system") else f"plugin_{raw_name}"
 
     target_path = find_panel_file(f"{base_mod_name}.py")
 

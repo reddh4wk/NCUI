@@ -27,7 +27,7 @@ _DEFAULT_ECOSYSTEM_CFG: dict = {
     "niri": {
         "auto_sync": True,
         "focus_ring_style": "solid",
-        "focus_ring_width": 2,
+        "focus_ring_width": 1,
         "corner_radius": "sync",
         "sync_tab_indicator": True,
         "sync_insert_hint": True,

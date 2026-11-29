@@ -62,6 +62,7 @@ from core import wallpaper as _wp
 from core.paths import CORE_ROOT, find_bin, find_package_file
 from core.config import (
     BOX_STYLES,
+    CONFIG,
     DEFAULT_THEME,
     NOTIF_STYLES,
     THEME,
@@ -72,21 +73,40 @@ from core.config import (
     _theme_path,
     _unique_existing_paths,
     _update_toml_key_in_section,
-    apply_waybar_palette,
-    apply_waybar_transparency,
+    apply_bar_palette,
+    apply_bar_transparency,
     derive_axis_companions,
+    get_bar_bg_opacity_pct,
+    get_bar_font_size_px,
+    get_bar_pill_opacity_pct,
+    get_bar_sync_color,
+    get_bar_sync_opacity,
     get_cache_dir,
     get_config_dir,
     get_layout_margins,
     get_surface_bg_hex,
     get_ui_transparency_pct,
-    get_waybar_sync_color,
-    get_waybar_sync_opacity,
     get_window_opacity,
+    is_live_bar_backend,
     is_ncmatrix_available,
     is_rounded_box_style,
+    refresh_bar_modules,
+    reload_active_bar,
     resolve_ncmatrix_bin,
     sanitize_theme_dict,
+    schedule_live_bar_css,
+    set_bar_animations_enabled,
+    set_bar_bg_opacity_pct,
+    set_bar_center_mode,
+    set_bar_focus_ring_style,
+    set_bar_font_size_px,
+    set_bar_font_sync_ui,
+    set_bar_layout_style,
+    set_bar_pill_opacity_pct,
+    set_bar_pill_style,
+    set_bar_sync_color,
+    set_bar_sync_opacity,
+    set_bar_workspace_icon_style,
     set_box_opacity_pct,
     set_hover_help_opacity_pct,
     set_hover_help_style,
@@ -99,18 +119,24 @@ from core.config import (
     set_toast_style,
     set_ui_transparency_pct,
     set_volume_overdrive_style,
-    set_waybar_sync_color,
-    set_waybar_sync_opacity,
-    sync_waybar_colors_from_theme,
+    sync_bar_colors_from_theme,
+    sync_bar_outer_margin,
 )
 from core.i18n import get_active_language, t
 from core.state import STATE
 from panels.cc_engine_display import get_niri_outputs_data
 try:
-    from panels.cc_engine_waybar import handle_cc_waybar_link, handle_cc_waybar_prompt
+    from panels.cc_engine_bar import (
+        _read_bar_config,
+        _write_bar_config,
+        handle_cc_bar_link,
+        handle_cc_bar_prompt,
+    )
 except ImportError:
-    handle_cc_waybar_link = lambda *_a, **_k: False
-    handle_cc_waybar_prompt = lambda *_a, **_k: False
+    _read_bar_config = lambda: {}
+    _write_bar_config = lambda *_a, **_k: None
+    handle_cc_bar_link = lambda *_a, **_k: False
+    handle_cc_bar_prompt = lambda *_a, **_k: False
 from ui.canvas import Canvas
 from ui.kit import (
     PALETTE,
@@ -118,11 +144,13 @@ from ui.kit import (
     Badge,
     Box,
     Divider,
+    InlineField,
     ProgressBar,
     SelectPill,
     Slider,
     Sparkline,
     StateBadge,
+    SwatchTxt,
     Txt,
     cancel_inline_entry,
     feedback_cards,
@@ -175,6 +203,93 @@ def _fmt_cm_glow(raw, default: float = 0.80) -> str:
         v = default
     v = max(0.0, min(1.0, round(v * 20.0) / 20.0))
     return f"{v:.2f}"
+
+
+def _fmt_cm_burn(raw, default: float = 0.00) -> str:
+    """Format Meteor Burnout fade strength clamped to [0.00, 1.00] in 0.05 steps."""
+    try:
+        v = float(str(default if (raw is None or str(raw).strip() == "") else raw).strip().replace(",", "."))
+    except (TypeError, ValueError):
+        v = default
+    v = max(0.0, min(1.0, round(v * 20.0) / 20.0))
+    return f"{v:.2f}"
+
+
+def _fmt_cm_burn_speed(raw, default: float = 0.5) -> str:
+    """Format bipolar Meteor Burnout speed impact clamped to [-1.0, 1.0] in 0.1 steps."""
+    try:
+        v = float(str(default if (raw is None or str(raw).strip() == "") else raw).strip().replace(",", "."))
+    except (TypeError, ValueError):
+        v = default
+    v = max(-1.0, min(1.0, round(v, 1)))
+    return "0.0" if abs(v) < 1e-6 else f"{v:.1f}"
+
+
+def _fmt_cm_burn_random(raw, default: float = 0.45) -> str:
+    """Format Meteor Burnout randomization clamped to [0.00, 1.00] in 0.05 steps."""
+    try:
+        v = float(str(default if (raw is None or str(raw).strip() == "") else raw).strip().replace(",", "."))
+    except (TypeError, ValueError):
+        v = default
+    v = max(0.0, min(1.0, round(v * 20.0) / 20.0))
+    return f"{v:.2f}"
+
+
+CM_PRESETS: dict[str, dict] = {
+    "minimal": {
+        "charset": "ascii", "speed": "5", "size": "9", "spawn_rate": "1.0",
+        "mod_depth": False, "mod_burn": False, "mod_optics": False, "mod_glyphs": False,
+    },
+    "classic": {
+        "charset": "ascii", "speed": "7", "size": "9", "spawn_rate": "1.0",
+        "mod_depth": False, "mod_burn": False, "mod_optics": False, "mod_glyphs": False,
+    },
+    "nightcity": {
+        "charset": "katakana", "speed": "3", "size": "6", "spawn_rate": "0.7",
+        "mod_depth": True, "speed_variance": "6.0", "depth_parallax": "0.40", "overlap_mode": "hybrid",
+        "mod_burn": False,
+        "mod_optics": True, "glow": "0.80", "decay_mode": "exponential", "head_color": "blend", "tail_length": "normal",
+        "mod_glyphs": True, "shimmer": "insane", "mirror": "random", "col_density": "dense", "cm_trans": "flow",
+    },
+    "meteor": {
+        "charset": "katakana", "speed": "4", "size": "6", "spawn_rate": "0.9",
+        "mod_depth": True, "speed_variance": "6.0", "depth_parallax": "0.40", "overlap_mode": "hybrid",
+        "mod_burn": True, "burn_strength": "0.60", "burn_speed": "0.6", "burn_random": "0.45",
+        "mod_optics": True, "glow": "0.80", "decay_mode": "exponential", "head_color": "blend", "tail_length": "normal",
+        "mod_glyphs": True, "shimmer": "insane", "mirror": "random", "col_density": "dense", "cm_trans": "flow",
+    },
+}
+
+
+def detect_active_cm_preset(spec: dict) -> str:
+    """Return matching preset key ('minimal', 'classic', 'nightcity', 'meteor') or '' if custom."""
+    kata_ok = _wp.has_katakana_font()
+    for name, pr in CM_PRESETS.items():
+        exp_cs = "ascii" if (pr["charset"] == "katakana" and not kata_ok) else pr["charset"]
+        if str(spec.get("charset") or "") != exp_cs:
+            continue
+        if str(spec.get("speed") or "") != pr["speed"] or str(spec.get("size") or "") != pr["size"]:
+            continue
+        if _fmt_cm_spawn(spec.get("spawn_rate", "0.7")) != pr["spawn_rate"]:
+            continue
+        exp_depth = (pr.get("speed_variance", "0.0"), pr.get("depth_parallax", "0.00"), pr.get("overlap_mode", "hybrid")) if pr["mod_depth"] else ("0.0", "0.00", "hybrid")
+        cur_depth = (_fmt_cm_var(spec.get("speed_variance", "0.0")), _fmt_cm_parallax(spec.get("depth_parallax", "0.00")), _norm_cm_overlap(spec.get("overlap_mode", "hybrid")))
+        if cur_depth != exp_depth:
+            continue
+        exp_burn = (pr.get("burn_strength", "0.00"), pr.get("burn_speed", "0.0"), pr.get("burn_random", "0.00")) if pr["mod_burn"] else ("0.00", "0.0", "0.00")
+        cur_burn = (_fmt_cm_burn(spec.get("burn_strength", "0.00")), _fmt_cm_burn_speed(spec.get("burn_speed", "0.0")), _fmt_cm_burn_random(spec.get("burn_random", "0.00")))
+        if cur_burn != exp_burn:
+            continue
+        exp_opt = (pr.get("glow", "0.00"), pr.get("decay_mode", "linear"), pr.get("head_color", "white"), pr.get("tail_length", "normal")) if pr["mod_optics"] else ("0.00", "linear", "white", "normal")
+        cur_opt = (_fmt_cm_glow(spec.get("glow", "0.00")), _norm_cm_decay(spec.get("decay_mode", "linear")), _norm_cm_head(spec.get("head_color", "white")), _norm_cm_tail(spec.get("tail_length", "normal")))
+        if cur_opt != exp_opt:
+            continue
+        exp_gly = (pr.get("shimmer", "off"), pr.get("mirror", "off"), pr.get("col_density", "classic"), pr.get("cm_trans", "flow")) if pr["mod_glyphs"] else ("off", "off", "classic", "flow")
+        cur_gly = (_norm_cm_shimmer(spec.get("shimmer", "off")), _norm_cm_mirror(spec.get("mirror", "off")), _norm_cm_density(spec.get("col_density", "classic")), str(spec.get("cm_trans") or "flow"))
+        if cur_gly != exp_gly:
+            continue
+        return name
+    return ""
 
 
 def _norm_cm_overlap(raw) -> str:
@@ -555,6 +670,48 @@ def _feedback_cards() -> list:
     return feedback_cards("personalization", "cc_personalization.theme_personalization_status")
 
 
+def render_color_studio_table(
+    target_box: Box,
+    colors: dict,
+    canvas: Canvas,
+    specs: list,
+    sel_pref: str,
+    fld_pref: str,
+    uri_pref: str,
+) -> None:
+    """Render shared 4-column semantic/bar swatch + custom hex studio table."""
+    n_sw = 3 if canvas.inner_cols >= 96 else (2 if canvas.inner_cols >= 80 else 1)
+    c_rows = []
+    for c_key, c_desc, swatches in specs:
+        cur_hx = str(colors.get(c_key, "#ffffff")).lower()
+        vis_sw = list(swatches[:n_sw])
+        if cur_hx in swatches and cur_hx not in vis_sw:
+            vis_sw[-1] = cur_hx
+        is_custom_sw = cur_hx not in vis_sw
+        sw_btns = " ".join(
+            SelectPill(hx.upper(), f"{sel_pref}:{c_key}:{hx}", selected=(cur_hx == hx.lower()))
+            for hx in vis_sw
+        )
+        c_rows.append([
+            Txt(c_key, role="focus"),
+            Txt(c_desc, role="schema"),
+            SwatchTxt(cur_hx),
+            f"{sw_btns} "
+            f"{InlineField(f'{fld_pref}_{c_key}', f'{uri_pref}:{c_key}', value=cur_hx.upper() if is_custom_sw else '', empty_label=t('cc_personalization.hex_2'), placeholder=cur_hx.upper(), width=9, icon='', tone='neutral', is_hex_color=True, selected=is_custom_sw)}",
+        ])
+    target_box.add_table(
+        headers=[
+            t("cc_personalization.axis"),
+            t("cc_personalization.role"),
+            t("cc_personalization.current"),
+            t("cc_personalization.swatches_custom_hex"),
+        ],
+        widths=[10, 21, 10, "flex"],
+        rows=c_rows,
+        aligns=["left", "left", "left", "right"],
+    )
+
+
 def _persist_theme_key(section: str, key: str, raw_val: str) -> None:
     _update_toml_key_in_section(
         section,
@@ -650,12 +807,14 @@ def _apply_full_preset(cc_panel, pid: str) -> bool:
         if k in spec:
             asc[k] = list(spec[k]) if isinstance(spec[k], list) else spec[k]
     THEME.setdefault("colors", {}).update(copy.deepcopy(spec["colors"]))
-    sync_waybar_colors_from_theme(THEME["colors"])
+    sync_bar_colors_from_theme(THEME["colors"])
     win_op = float(THEME["colors"].get("window_opacity", 0.86))
     STATE.set("appearance", "transparency_pct", max(5, min(100, int(round(win_op * 100.0)))))
     _sync_theme_aliases()
     _save_theme_file(_theme_path(), THEME)
     _cur.sync_ncui_cursor_if_active()
+    if is_live_bar_backend():
+        apply_bar_palette(force_palette=True)
     if cc_panel and cc_panel.shell:
         cc_panel.shell._apply_css()
     _set_pers_fb(True, t("cc_personalization.applied_preset", p0=spec["label"]))
@@ -683,7 +842,7 @@ def _norm_hex_arg(raw: str, allow_alpha: bool = False) -> str | None:
 def handle_cc_personalization_link(cc_panel, uri: str) -> bool:
     if not isinstance(uri, str) or not uri:
         return False
-    if handle_cc_waybar_link(cc_panel, uri):
+    if handle_cc_bar_link(cc_panel, uri):
         return True
 
     if uri.startswith("cc_desk:"):
@@ -920,10 +1079,85 @@ def handle_cc_personalization_link(cc_panel, uri: str) -> bool:
             )
         elif act.startswith("cm_spd:"):
             try:
-                sp_v = max(1, min(10, int(act.split(":", 1)[1])))
-            except ValueError:
-                sp_v = 4
-            STATE.set("desktop", "cm_speed", str(sp_v))
+                sp_v = max(1, min(10, int(round(float(act.split(":", 1)[1])))))
+            except (TypeError, ValueError):
+                sp_v = 3
+            sp_s = str(sp_v)
+            STATE.set("desktop", "cm_speed", sp_s, immediate=False)
+            set_slider_meta_value("cc_desk:cm_spd", sp_s)
+            _media.set_wp_user_touched(True)
+            _media._stage_current_to_selected(fast_live=True)
+            if cc_panel:
+                cc_panel.request_throttled_refresh()
+            return True
+        elif act.startswith("cm_burn:"):
+            b_s = _fmt_cm_burn(act.split(":", 1)[1])
+            STATE.set("desktop", "cm_burn_strength", b_s, immediate=False)
+            set_slider_meta_value("cc_desk:cm_burn", b_s)
+            _media.set_wp_user_touched(True)
+            _media._stage_current_to_selected(fast_live=True)
+            if cc_panel:
+                cc_panel.request_throttled_refresh()
+            return True
+        elif act.startswith("cm_burn_spd:"):
+            bs_s = _fmt_cm_burn_speed(act.split(":", 1)[1])
+            STATE.set("desktop", "cm_burn_speed", bs_s, immediate=False)
+            set_slider_meta_value("cc_desk:cm_burn_spd", bs_s)
+            _media.set_wp_user_touched(True)
+            _media._stage_current_to_selected(fast_live=True)
+            if cc_panel:
+                cc_panel.request_throttled_refresh()
+            return True
+        elif act.startswith("cm_burn_rnd:"):
+            br_s = _fmt_cm_burn_random(act.split(":", 1)[1])
+            STATE.set("desktop", "cm_burn_random", br_s, immediate=False)
+            set_slider_meta_value("cc_desk:cm_burn_rnd", br_s)
+            _media.set_wp_user_touched(True)
+            _media._stage_current_to_selected(fast_live=True)
+            if cc_panel:
+                cc_panel.request_throttled_refresh()
+            return True
+        elif act.startswith("cm_mod:") and ":" in act[len("cm_mod:"):]:
+            mod_k, val_s = act[len("cm_mod:"):].split(":", 1)
+            if mod_k in ("depth", "burn", "optics", "glyphs") and val_s in ("0", "1"):
+                STATE.set("desktop", f"cm_mod_{mod_k}", val_s == "1")
+                if mod_k == "burn" and val_s == "1":
+                    cur_b = float(_fmt_cm_burn(STATE.get("desktop", "cm_burn_strength", "0.00")))
+                    if cur_b <= 0.01:
+                        STATE.set("desktop", "cm_burn_strength", "0.55")
+                _media.set_wp_user_touched(True)
+                _media._stage_current_to_selected()
+        elif act.startswith("cm_preset:"):
+            p_name = act.split(":", 1)[1]
+            pr = CM_PRESETS.get(p_name)
+            if not pr:
+                return False
+            cs_val = "ascii" if (pr["charset"] == "katakana" and not _wp.has_katakana_font()) else pr["charset"]
+            STATE.set("desktop", "cm_charset", cs_val)
+            STATE.set("desktop", "cm_speed", pr["speed"])
+            STATE.set("desktop", "cm_size", pr["size"])
+            STATE.set("desktop", "cm_spawn_rate", pr["spawn_rate"])
+            for mk in ("depth", "burn", "optics", "glyphs"):
+                STATE.set("desktop", f"cm_mod_{mk}", bool(pr[f"mod_{mk}"]))
+            k_map = {
+                "speed_variance": "cm_speed_variance",
+                "depth_parallax": "cm_parallax",
+                "overlap_mode": "cm_overlap",
+                "burn_strength": "cm_burn_strength",
+                "burn_speed": "cm_burn_speed",
+                "burn_random": "cm_burn_random",
+                "glow": "cm_glow",
+                "decay_mode": "cm_decay",
+                "head_color": "cm_head_color",
+                "tail_length": "cm_tail_len",
+                "shimmer": "cm_shimmer",
+                "mirror": "cm_mirror",
+                "col_density": "cm_col_density",
+                "cm_trans": "cm_trans",
+            }
+            for src_k, st_k in k_map.items():
+                if src_k in pr:
+                    STATE.set("desktop", st_k, pr[src_k])
             _media.set_wp_user_touched(True)
             _media._stage_current_to_selected()
         elif act.startswith("cm_head:"):
@@ -1242,40 +1476,50 @@ def handle_cc_personalization_link(cc_panel, uri: str) -> bool:
                 force=True,
             )
         return True
-    elif act == "wb_sync_op":
-        set_waybar_sync_opacity(not get_waybar_sync_opacity())
-    elif act == "wb_sync_col":
-        set_waybar_sync_color(not get_waybar_sync_color())
-    elif act == "wb_apply_preset_palette":
-        sync_waybar_colors_from_theme(THEME["colors"])
+    elif act == "bar_sync_op":
+        enabled = not get_bar_sync_opacity()
+        set_bar_sync_opacity(enabled)
+        if enabled and is_live_bar_backend():
+            apply_bar_transparency()
+    elif act == "bar_sync_col":
+        enabled = not get_bar_sync_color()
+        set_bar_sync_color(enabled)
+        if enabled and is_live_bar_backend():
+            apply_bar_transparency()
+    elif act == "bar_apply_preset_palette":
+        sync_bar_colors_from_theme(THEME["colors"])
         _save_theme_file(_theme_path(), THEME)
-        apply_waybar_palette(force_palette=True)
-        _set_pers_fb(True, t("cc_personalization.wb_palette_applied"))
-    elif act == "wb_apply_palette":
-        apply_waybar_palette(force_palette=True)
-        _set_pers_fb(True, t("cc_personalization.wb_palette_applied"))
-    elif act == "wb_sync_from_theme":
-        sync_waybar_colors_from_theme(THEME["colors"])
+        apply_bar_palette(force_palette=True)
+        _set_pers_fb(True, t("cc_personalization.bar_palette_applied"))
+    elif act == "bar_apply_palette":
+        apply_bar_palette(force_palette=True)
+        _set_pers_fb(True, t("cc_personalization.bar_palette_applied"))
+    elif act == "bar_sync_from_theme":
+        sync_bar_colors_from_theme(THEME["colors"])
         _save_theme_file(_theme_path(), THEME)
-        _set_pers_fb(True, t("cc_personalization.wb_palette_synced"))
-    elif act.startswith("wb_color:"):
+        if is_live_bar_backend():
+            apply_bar_palette(force_palette=True)
+        _set_pers_fb(True, t("cc_personalization.bar_palette_synced"))
+    elif act.startswith("bar_color:"):
         parts = act.split(":", 2)
         if len(parts) != 3 or not parts[1] or not parts[2]:
             return False
         _, wk, hx = parts
         hx_norm = _norm_hex_arg(hx, allow_alpha=True)
-        if wk not in ("wb_bg", "wb_pill_bg", "wb_fg", "wb_accent", "wb_active", "wb_warn", "wb_crit") or not hx_norm:
+        if wk not in ("bar_bg", "bar_pill_bg", "bar_fg", "bar_accent", "bar_active", "bar_warn", "bar_crit") or not hx_norm:
             return False
         THEME.setdefault("colors", {})[wk] = hx_norm
         _sync_theme_aliases()
         _save_theme_file(_theme_path(), THEME)
+        if is_live_bar_backend():
+            apply_bar_palette(force_palette=True)
         _set_pers_fb(True, t("cc_personalization.color_updated_to", p0=wk, p1=hx_norm.upper()))
-    elif act.startswith("inline_wb_col:"):
+    elif act.startswith("inline_bar_col:"):
         wk = act.split(":", 1)[1]
-        if wk not in ("wb_bg", "wb_pill_bg", "wb_fg", "wb_accent", "wb_active", "wb_warn", "wb_crit") or not cc_panel or not cc_panel.shell:
+        if wk not in ("bar_bg", "bar_pill_bg", "bar_fg", "bar_accent", "bar_active", "bar_warn", "bar_crit") or not cc_panel or not cc_panel.shell:
             return False
         start_inline_input(
-            entry_id=f"cc_wb_col_{wk}",
+            entry_id=f"cc_bar_col_{wk}",
             shell=cc_panel.shell,
             trigger_uri=uri,
             initial_text=str(THEME["colors"].get(wk, "#080a0f")),
@@ -1283,7 +1527,7 @@ def handle_cc_personalization_link(cc_panel, uri: str) -> bool:
             strip_leading_hash=True,
             uppercase=True,
             validator=lambda s: bool(re.match(r"^[0-9a-fA-F]{6}$", s.strip())),
-            on_commit=lambda s, key=wk: handle_cc_personalization_prompt(cc_panel, f"cc_pers_wb_col|{key}", "#" + s.strip().lower()),
+            on_commit=lambda s, key=wk: handle_cc_personalization_prompt(cc_panel, f"cc_pers_bar_col|{key}", "#" + s.strip().lower()),
         )
         return True
     elif act.startswith("row_gap:"):
@@ -1308,9 +1552,10 @@ def handle_cc_personalization_link(cc_panel, uri: str) -> bool:
         _persist_theme_key("geometry", "window_border_radius", str(rad_v))
         _sync_theme_aliases()
         _save_theme_file(_theme_path(), THEME)
-        apply_waybar_transparency(
-            sync_opacity=get_waybar_sync_opacity(),
-            sync_color=get_waybar_sync_color(),
+        apply_bar_transparency(
+            sync_opacity=get_bar_sync_opacity(),
+            sync_color=get_bar_sync_color(),
+            sync_radius=True,
         )
         if cc_panel and cc_panel.shell:
             cc_panel.shell._apply_css()
@@ -1391,9 +1636,11 @@ def handle_cc_personalization_link(cc_panel, uri: str) -> bool:
         if k not in valid_color_keys or not val_rgb:
             return False
         if k == "surface_bg":
-            norm_hx = set_surface_bg(val_rgb, sync_waybar=False)
+            norm_hx = set_surface_bg(val_rgb, sync_bar=False)
             _refresh_surface_companions(norm_hx)
             _save_theme_file(_theme_path(), THEME)
+            if is_live_bar_backend() and get_bar_sync_color():
+                apply_bar_transparency()
             if cc_panel and cc_panel.shell:
                 cc_panel.shell._apply_css()
             _set_pers_fb(True, t("cc_personalization.color_updated_to", p0="surface_bg", p1=norm_hx))
@@ -1404,6 +1651,8 @@ def handle_cc_personalization_link(cc_panel, uri: str) -> bool:
             _save_theme_file(_theme_path(), THEME)
             if target_axis in ("intent", "fault"):
                 _cur.sync_ncui_cursor_if_active()
+            if is_live_bar_backend():
+                reload_active_bar(css_only=True)
             if cc_panel and cc_panel.shell:
                 cc_panel.shell._apply_css()
             _set_pers_fb(True, t("cc_personalization.color_updated_to", p0=target_axis, p1=val_rgb))
@@ -1436,6 +1685,8 @@ def handle_cc_personalization_link(cc_panel, uri: str) -> bool:
         _sync_theme_aliases()
         _save_theme_file(_theme_path(), THEME)
         _cur.sync_ncui_cursor_if_active()
+        if is_live_bar_backend():
+            apply_bar_palette(force_palette=True)
         if cc_panel and cc_panel.shell:
             cc_panel.shell._apply_css()
         _set_pers_fb(True, t("cc_personalization.reset_theme_to_cyberdeck_def"))
@@ -1606,11 +1857,171 @@ def handle_cc_personalization_link(cc_panel, uri: str) -> bool:
             rad = max(0, min(32, int(act.split(":", 1)[1])))
         except (ValueError, TypeError):
             return False
-        THEME["geometry"]["window_border_radius"] = rad
+        THEME.setdefault("geometry", {})["window_border_radius"] = rad
         _persist_theme_key("geometry", "window_border_radius", str(rad))
         _sync_theme_aliases()
         if cc_panel and cc_panel.shell:
             cc_panel.shell._apply_css()
+    elif act.startswith("winbw:"):
+        try:
+            bw = max(0, min(3, int(act.split(":", 1)[1])))
+        except (ValueError, TypeError):
+            return False
+        THEME.setdefault("geometry", {})["window_border_width"] = bw
+        _persist_theme_key("geometry", "window_border_width", str(bw))
+        _sync_theme_aliases()
+        if cc_panel and cc_panel.shell:
+            cc_panel.shell._apply_css()
+    elif act.startswith("cc_side:"):
+        s_val = act.split(":", 1)[1].strip().lower()
+        if s_val not in ("left", "right"):
+            return False
+        _update_toml_key_in_section("control_center", "side", f'"{s_val}"')
+        CONFIG.setdefault("control_center", {})["side"] = s_val
+        if cc_panel and cc_panel.shell and hasattr(cc_panel.shell, "apply_layout_margins"):
+            cc_panel.shell.apply_layout_margins()
+        _set_pers_fb(True, t("cc_personalization.fb_cc_side", p0=t(f"cc_settings.{s_val}")))
+    elif act.startswith("cc_width:"):
+        try:
+            w_px = max(680, min(1400, int(act.split(":", 1)[1])))
+        except (ValueError, TypeError):
+            return False
+        _update_toml_key_in_section("control_center", "width_px", str(w_px))
+        CONFIG.setdefault("control_center", {})["width_px"] = w_px
+        if cc_panel and cc_panel.shell and hasattr(cc_panel.shell, "apply_layout_margins"):
+            cc_panel.shell.apply_layout_margins()
+        _set_pers_fb(True, t("cc_personalization.fb_cc_width", p0=w_px))
+    elif act.startswith("bar_pos:"):
+        pos = act.split(":", 1)[1].strip().lower()
+        if pos not in ("top", "bottom"):
+            return False
+        data = _read_bar_config()
+        data["position"] = pos
+        _write_bar_config(data, reload_bar=is_live_bar_backend())
+        _set_pers_fb(True, t("cc_personalization.fb_bar_pos", p0=t(f"cc_personalization.bar_pos_{pos}")))
+    elif act.startswith("bar_height:") or act.startswith("bar_height_scroll:"):
+        if act.startswith("bar_height:"):
+            try:
+                bh = max(22, min(56, int(round(float(act.split(":", 1)[1])))))
+            except (TypeError, ValueError):
+                return False
+        else:
+            data_cur = _read_bar_config()
+            cur_bh = int(data_cur.get("height") or 30)
+            step = 2 if act.rsplit(":", 1)[1] == "up" else -2
+            bh = max(22, min(56, cur_bh + step))
+        data = _read_bar_config()
+        data["height"] = bh
+        _write_bar_config(data, reload_bar=False)
+        if is_live_bar_backend():
+            probe.enqueue_latest(
+                "ncbar_height_reload",
+                lambda: reload_active_bar(css_only=False),
+                debounce_ms=80,
+            )
+        if cc_panel:
+            cc_panel.request_throttled_refresh()
+        return True
+    elif act.startswith("bar_layout:"):
+        l_st = act.split(":", 1)[1].strip().lower()
+        if l_st not in ("floating", "docked"):
+            return False
+        chosen = set_bar_layout_style(l_st)
+        _in_p, out_m = get_layout_margins()
+        sync_bar_outer_margin(out_m, reload_bar=False)
+        data = _read_bar_config()
+        _write_bar_config(data, reload_bar=is_live_bar_backend())
+        if is_live_bar_backend():
+            reload_active_bar(css_only=True)
+        _set_pers_fb(True, t("cc_personalization.fb_bar_layout", p0=t(f"cc_personalization.bar_layout_{chosen}")))
+    elif act.startswith("bar_center:"):
+        cm = act.split(":", 1)[1].strip().lower()
+        if cm not in ("calendar", "block"):
+            return False
+        chosen = set_bar_center_mode(cm)
+        if is_live_bar_backend():
+            reload_active_bar(css_only=False)
+        _set_pers_fb(True, t("cc_settings.bar_center_mode_set", p0=t(f"cc_settings.bar_center_{chosen}")))
+    elif act.startswith("bar_spacing:"):
+        try:
+            sp_v = max(0, min(24, int(act.split(":", 1)[1])))
+        except (TypeError, ValueError):
+            return False
+        data = _read_bar_config()
+        data["spacing"] = sp_v
+        _write_bar_config(data, reload_bar=is_live_bar_backend())
+        _set_pers_fb(True, t("cc_personalization.fb_bar_spacing", p0=sp_v))
+    elif act.startswith("bar_pill_style:"):
+        ps = act.split(":", 1)[1].strip().lower()
+        if ps not in ("pill", "rounded", "sharp", "flat"):
+            return False
+        chosen = set_bar_pill_style(ps)
+        schedule_live_bar_css()
+        _set_pers_fb(True, t("cc_personalization.fb_bar_pill_style", p0=t(f"cc_personalization.bar_pill_{chosen}")))
+    elif act.startswith("bar_bg_op:") or act.startswith("bar_bg_op_scroll:"):
+        if act.startswith("bar_bg_op:"):
+            try:
+                pct = max(5, min(100, int(round(float(act.split(":", 1)[1])))))
+            except (TypeError, ValueError):
+                return False
+        else:
+            step = 5 if act.rsplit(":", 1)[1] == "up" else -5
+            pct = max(5, min(100, get_bar_bg_opacity_pct() + step))
+        set_bar_bg_opacity_pct(pct)
+        if is_live_bar_backend():
+            probe.enqueue_latest("ncbar_css_only", lambda: reload_active_bar(css_only=True), debounce_ms=40)
+        if cc_panel:
+            cc_panel.request_throttled_refresh()
+        return True
+    elif act.startswith("bar_pill_op:") or act.startswith("bar_pill_op_scroll:"):
+        if act.startswith("bar_pill_op:"):
+            try:
+                pct = max(0, min(100, int(round(float(act.split(":", 1)[1])))))
+            except (TypeError, ValueError):
+                return False
+        else:
+            step = 5 if act.rsplit(":", 1)[1] == "up" else -5
+            pct = max(0, min(100, get_bar_pill_opacity_pct() + step))
+        set_bar_pill_opacity_pct(pct)
+        if is_live_bar_backend():
+            probe.enqueue_latest("ncbar_css_only", lambda: reload_active_bar(css_only=True), debounce_ms=40)
+        if cc_panel:
+            cc_panel.request_throttled_refresh()
+        return True
+    elif act.startswith("bar_font_sync:"):
+        val = (act.split(":", 1)[1].strip() == "1")
+        set_bar_font_sync_ui(val)
+        if is_live_bar_backend():
+            reload_active_bar(css_only=True)
+    elif act.startswith("bar_font_px:"):
+        try:
+            px = max(10, min(18, int(act.split(":", 1)[1])))
+        except (TypeError, ValueError):
+            return False
+        set_bar_font_size_px(px)
+        if is_live_bar_backend():
+            reload_active_bar(css_only=True)
+    elif act.startswith("bar_focus_ring:"):
+        ring = act.split(":", 1)[1].strip().lower()
+        if ring not in ("glow", "border", "solid"):
+            return False
+        chosen = set_bar_focus_ring_style(ring)
+        if is_live_bar_backend():
+            reload_active_bar(css_only=True)
+        _set_pers_fb(True, t("cc_personalization.fb_bar_focus_ring", p0=t(f"cc_personalization.bar_ring_{chosen}")))
+    elif act.startswith("bar_anim:"):
+        val = (act.split(":", 1)[1].strip() == "1")
+        set_bar_animations_enabled(val)
+        if is_live_bar_backend():
+            reload_active_bar(css_only=True)
+    elif act.startswith("bar_ws_icon:"):
+        ist = act.split(":", 1)[1].strip().lower()
+        if ist not in ("dots", "numbers", "bars"):
+            return False
+        set_bar_workspace_icon_style(ist)
+        refresh_bar_modules(["niri/workspaces", "hyprland/workspaces", "sway/workspaces", "i3/workspaces", "river/tags"])
+        if is_live_bar_backend():
+            reload_active_bar(css_only=False)
     elif act.startswith("spacing:"):
         try:
             sp = int(act.split(":", 1)[1])
@@ -1749,12 +2160,14 @@ def _apply_loaded_theme(cc_panel, loaded: dict, src_dir: str = "") -> None:
     else:
         _cur.sync_ncui_cursor_if_active()
     _save_theme_file(_theme_path(), THEME)
+    if is_live_bar_backend():
+        apply_bar_palette(force_palette=True)
     if cc_panel and cc_panel.shell:
         cc_panel.shell._apply_css()
 
 
 def handle_cc_personalization_prompt(cc_panel, action_id: str, text: str) -> bool:
-    if handle_cc_waybar_prompt(cc_panel, action_id, text):
+    if handle_cc_bar_prompt(cc_panel, action_id, text):
         return True
     val = str(text or "").strip()
     if not val:
@@ -1810,9 +2223,11 @@ def handle_cc_personalization_prompt(cc_panel, action_id: str, text: str) -> boo
         k = action_id.split("|", 1)[1]
         if re.match(r"^#[0-9a-fA-F]{6}$", val):
             if k == "surface_bg":
-                norm_hx = set_surface_bg(val.lower(), sync_waybar=False)
+                norm_hx = set_surface_bg(val.lower(), sync_bar=False)
                 _refresh_surface_companions(norm_hx)
                 _save_theme_file(_theme_path(), THEME)
+                if is_live_bar_backend() and get_bar_sync_color():
+                    apply_bar_transparency()
                 if cc_panel and cc_panel.shell:
                     cc_panel.shell._apply_css()
                 _set_pers_fb(True, t("cc_personalization.color_updated_to", p0="surface_bg", p1=norm_hx))
@@ -1823,18 +2238,22 @@ def handle_cc_personalization_prompt(cc_panel, action_id: str, text: str) -> boo
                 _save_theme_file(_theme_path(), THEME)
                 if target_axis in ("intent", "fault"):
                     _cur.sync_ncui_cursor_if_active()
+                if is_live_bar_backend():
+                    reload_active_bar(css_only=True)
                 if cc_panel and cc_panel.shell:
                     cc_panel.shell._apply_css()
                 _set_pers_fb(True, t("cc_personalization.updated", p0=target_axis, p1=val.lower()))
         else:
             _set_pers_fb(False, t("cc_personalization.invalid_hex_color", p0=val))
         return True
-    if action_id.startswith("cc_pers_wb_col|"):
+    if action_id.startswith("cc_pers_bar_col|"):
         wk = action_id.split("|", 1)[1]
-        if wk in ("wb_bg", "wb_pill_bg", "wb_fg", "wb_accent", "wb_active", "wb_warn", "wb_crit") and re.match(r"^#[0-9a-fA-F]{6}$", val):
+        if wk in ("bar_bg", "bar_pill_bg", "bar_fg", "bar_accent", "bar_active", "bar_warn", "bar_crit") and re.match(r"^#[0-9a-fA-F]{6}$", val):
             THEME.setdefault("colors", {})[wk] = val.lower()
             _sync_theme_aliases()
             _save_theme_file(_theme_path(), THEME)
+            if is_live_bar_backend():
+                apply_bar_palette(force_palette=True)
             _set_pers_fb(True, t("cc_personalization.color_updated_to", p0=wk, p1=val.upper()))
         else:
             _set_pers_fb(False, t("cc_personalization.invalid_hex_color", p0=val))

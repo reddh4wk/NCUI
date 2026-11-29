@@ -3,15 +3,25 @@ import os
 import re
 from core.config import (
     CONFIG,
+    get_bar_backend,
+    get_esc_returns_to_bar,
     get_hide_unavailable_settings,
     get_hover_tooltip_delay,
     get_hover_tooltips_enabled,
+    get_show_hotkeys_at_startup,
+    get_super_bar_focus_enabled,
+    get_super_focus_target,
 )
 from core.i18n import get_active_language, list_available_languages, t
 from core.state import STATE
 from ui.canvas import Canvas
-from ui.kit import ActionBtn, Box, SelectPill, Slider, Txt, get_semantic_palette
-from panels.cc_engine_settings import _feedback_cards, _read_log_window
+from ui.kit import ActionBtn, Badge, Box, SelectPill, Slider, StateBadge, Txt, get_semantic_palette
+from panels.cc_engine_settings import (
+    _feedback_cards,
+    _read_log_window,
+    get_bar_target_choices,
+    get_keyd_super_status,
+)
 
 _HERO_LOGO_LINES = (
     "███╗   ██╗ ██████╗      ██╗   ██╗██╗",
@@ -53,8 +63,6 @@ def _build_hero_banner_box(canvas: Canvas) -> Box:
 def _build_interface_standard(cc_panel, canvas: Canvas) -> list:
     hide_unavail = get_hide_unavailable_settings()
     gen = CONFIG.get("general", {})
-    cc_cfg = CONFIG.get("control_center", {})
-    side = str(cc_cfg.get("side", gen.get("side", "right")))
     log_lvl = int(gen.get("log_level", 3))
     lang = get_active_language()
     cards = _feedback_cards()
@@ -69,9 +77,6 @@ def _build_interface_standard(cc_panel, canvas: Canvas) -> list:
 
     hd_pills = f"{SelectPill(t('cc_settings.hide_unavailable'), 'cc_set:hide_unavail:1', selected=hide_unavail)} {SelectPill(t('cc_settings.show_missing_badge'), 'cc_set:hide_unavail:0', selected=not hide_unavail)}"
     b.add_kv(t("cc_settings.missing_tools_filter"), hd_pills)
-
-    sd_pills = f"{SelectPill(t('cc_settings.left'), 'cc_set:side:left', selected=(side == 'left'))} {SelectPill(t('cc_settings.right'), 'cc_set:side:right', selected=(side == 'right'))}"
-    b.add_kv(t("cc_settings.window_anchor_side"), sd_pills)
 
     lang_names = {"en": "English", "it": "Italiano"}
     lg_pills = " ".join(SelectPill(lang_names.get(lg, lg.upper()), f"cc_set:lang:{lg}", selected=(lang == lg)) for lg in list_available_languages())
@@ -103,8 +108,75 @@ def _build_interface_standard(cc_panel, canvas: Canvas) -> list:
         f"{hd_slider} {Txt(f'{help_delay:.1f}s', role='val' if help_on else 'inactive')}",
     )
 
+    hk_on = get_show_hotkeys_at_startup()
+    hk_pills = (
+        f"{SelectPill(t('common.on'), 'cc_set:startup_hotkeys:1', selected=hk_on)} "
+        f"{SelectPill(t('common.off'), 'cc_set:startup_hotkeys:0', selected=not hk_on)}"
+    )
+    b.add_kv(
+        t("cc_settings.startup_hotkeys"),
+        hk_pills,
+        right_markup=Txt(t("cc_settings.startup_hotkeys_hint"), role="schema"),
+    )
+
     b.add_row(" ")
     cards.append(b)
+
+    sf_on = get_super_bar_focus_enabled()
+    sf_tgt = get_super_focus_target()
+    esc_bar = get_esc_returns_to_bar()
+    k_st = get_keyd_super_status()
+    if k_st["active"] and k_st["configured"]:
+        k_badge = StateBadge(True, t("cc_settings.keyd_active"), on_tone="ok")
+        k_btn = ActionBtn(t("cc_settings.keyd_disable_btn"), "cc_set:keyd:disable", tone="danger_soft")
+    elif k_st["installed"]:
+        k_badge = Badge(t("cc_settings.keyd_inactive"), style="warn")
+        k_btn = ActionBtn(t("cc_settings.keyd_enable_btn"), "cc_set:keyd:enable", tone="apply")
+    else:
+        k_badge = Badge(t("cc_settings.keyd_missing"), style="inactive")
+        k_btn = ""
+
+    b_kbd = Box(
+        t("cc_settings.kbd_nav_sec"),
+        icon="\uf11c",
+        actions=[k_badge, k_btn] if k_btn else [k_badge],
+        highlighted=False,
+    )
+    b_kbd.add_row(" ")
+    sf_pills = (
+        f"{SelectPill(t('common.on'), 'cc_set:super_focus:1', selected=sf_on)} "
+        f"{SelectPill(t('common.off'), 'cc_set:super_focus:0', selected=not sf_on)}"
+    )
+    b_kbd.add_kv(
+        t("cc_settings.super_focus_lbl"),
+        sf_pills,
+        right_markup=Txt(t("cc_settings.super_focus_hint"), role="schema"),
+    )
+
+    tgt_choices = get_bar_target_choices()
+    tgt_pills = " ".join(
+        SelectPill(lbl, f"cc_set:super_target:{cid}", selected=(sf_tgt == cid))
+        for cid, lbl in tgt_choices
+    )
+    b_kbd.add_kv(t("cc_settings.super_target_lbl"), tgt_pills)
+
+    esc_pills = (
+        f"{SelectPill(t('cc_settings.esc_to_desktop'), 'cc_set:esc_bar:0', selected=not esc_bar)} "
+        f"{SelectPill(t('cc_settings.esc_to_bar'), 'cc_set:esc_bar:1', selected=esc_bar)}"
+    )
+    b_kbd.add_kv(
+        t("cc_settings.esc_bar_lbl"),
+        esc_pills,
+    )
+    if get_bar_backend() == "waybar":
+        b_kbd.add_kv(
+            t("cc_settings.bar_backend_note_lbl"),
+            Txt(t("cc_settings.bar_backend_waybar_warn"), role="attention"),
+            right_markup=ActionBtn(t("cc_settings.open_bar_options_btn"), "cc:section:bar:options", tone="neutral"),
+        )
+    b_kbd.add_row(f"  {Txt(t('cc_settings.kbd_nav_hint'), role='inactive')}")
+    b_kbd.add_row(" ")
+    cards.append(b_kbd)
 
     b_bak = Box(
         t("cc_settings.sec_ui_backup"),

@@ -9,7 +9,8 @@ from core import probe
 from core.config import (
     CONFIG,
     _update_toml_key_in_section,
-    get_waybar_config_dir,
+    ensure_bar_config_seeded,
+    reload_active_bar,
 )
 from core.i18n import t
 from core.state import STATE
@@ -233,7 +234,7 @@ def save_nut_config(**kwargs) -> dict:
         val = max(1, min(3600, int(kwargs["poll_interval"])))
         STATE.set("power", "nut_poll_interval", val)
         _save_nut_toml("poll_interval", str(val), val)
-        _sync_waybar_ups_interval(val)
+        _sync_bar_ups_interval(val)
     if "low_pct" in kwargs:
         val = max(1, min(99, int(kwargs["low_pct"])))
         STATE.set("power", "ups_low_pct", val)
@@ -282,9 +283,9 @@ def _find_jsonc_object_span(raw: str, key: str) -> tuple[int, int] | None:
     return None
 
 
-def _sync_waybar_ups_interval(sec: int) -> None:
-    """Update `custom/ups` interval in-place in the user's Waybar JSONC config."""
-    rp = os.path.join(get_waybar_config_dir(), "config.jsonc")
+def _sync_bar_ups_interval(sec: int) -> None:
+    """Update `custom/ups` interval in-place in the user's status bar JSONC config."""
+    rp = os.path.join(ensure_bar_config_seeded(), "config.jsonc")
     if os.path.isfile(rp):
         try:
             with open(rp, "r", encoding="utf-8") as f:
@@ -301,7 +302,7 @@ def _sync_waybar_ups_interval(sec: int) -> None:
                         f.write(raw[:s_idx] + new_block + raw[e_idx:])
         except Exception:
             pass
-    probe.run_cmd(["pkill", "-SIGUSR2", "waybar"], timeout=0.6)
+    reload_active_bar()
 
 
 def _format_nut_target(cfg: dict) -> str:
@@ -556,7 +557,7 @@ def _build_ups_connection_rows(b: Box, u: dict) -> None:
         tone="neutral",
         selected=bool(poll_custom),
     )
-    b.add_kv(t("cc_power.waybar_polling"), poll_pills)
+    b.add_kv(t("cc_power.bar_polling"), poll_pills)
 
 
 def _append_ups_status_section(b: Box, cc_panel, u: dict) -> None:
@@ -644,14 +645,14 @@ def _build_ups_electrical_box(u: dict) -> Box | None:
     return eb
 
 
-def _build_ups_waybar_box(cc_panel, u: dict) -> Box:
-    wb = Box(t("cc_power.waybar_popup_settings"), icon="\uf075", highlighted=False)
+def _build_ups_bar_box(cc_panel, u: dict) -> Box:
+    wb = Box(t("cc_power.bar_popup_settings"), icon="\uf075", highlighted=False)
     flds = u["popup_fields"]
     pills = " ".join(
         SelectPill(t(f"cc_power.popup_fld_{key}"), f"cc_pwr:wb_fld:{key}", selected=bool(flds.get(key, False)))
         for key, _ in POPUP_FIELD_DEFS
     )
-    wb.add_row(f"  {Txt(t('cc_power.visible_rows_in_waybar_popup'), role='schema')}")
+    wb.add_row(f"  {Txt(t('cc_power.visible_rows_in_bar_popup'), role='schema')}")
     wb.add_row(f"  {pills}")
     low_pills = " ".join(SelectPill(f"{p}%", f"cc_pwr:ups_low:{p}", selected=(u["low_pct"] == p)) for p in (10, 15, 20, 30, 50))
     wb.add_kv(t("cc_power.low_battery_threshold"), low_pills)
@@ -690,7 +691,7 @@ def handle_cc_ups_link(cc_panel, uri: str) -> bool:
         cancel_inline_entry(refresh=False)
         en = act.split(":", 1)[1] == "1"
         save_nut_config(enabled=en)
-        probe.run_cmd(["pkill", "-SIGUSR2", "waybar"], timeout=0.6)
+        reload_active_bar()
         state_lbl = t("common.enabled").lower() if en else t("common.disabled").lower()
         _set_ups_fb(True, t("cc_power.nut_ups_monitor", p0=state_lbl))
     elif act == "inline_host":
@@ -733,7 +734,7 @@ def handle_cc_ups_link(cc_panel, uri: str) -> bool:
         try:
             sec = int(act.split(":", 1)[1])
             save_nut_config(poll_interval=sec)
-            _set_ups_fb(True, t("cc_power.waybar_ups_polling_interval_set_to", p0=sec))
+            _set_ups_fb(True, t("cc_power.bar_ups_polling_interval_set_to", p0=sec))
         except Exception:
             pass
     elif act.startswith("wb_fld:"):
@@ -797,7 +798,7 @@ def handle_cc_ups_prompt(cc_panel, action_id: str, text: str) -> bool:
     if action_id == "cc_pwr_poll":
         if val.isdigit() and 1 <= int(val) <= 3600:
             save_nut_config(poll_interval=int(val))
-            _set_ups_fb(True, t("cc_power.waybar_ups_polling_set_to_s", p0=val))
+            _set_ups_fb(True, t("cc_power.bar_ups_polling_set_to_s", p0=val))
         else:
             _set_ups_fb(False, t("cc_power.invalid_polling_interval_1_3600s"))
         return True

@@ -104,7 +104,7 @@ enum {
     CS_LAMBDA = 4
 };
 
-/* Compact 16-byte autonomous trail state */
+/* Compact autonomous trail state */
 typedef struct {
     int16_t  head_row;
     int16_t  len;
@@ -118,6 +118,7 @@ typedef struct {
     uint8_t  is_bold;      /* 0 or 1 */
     uint8_t  speed_rel_u8; /* 0..255 relative speed percentile */
     uint8_t  head_wh_u8;   /* 0..255 precomputed HEAD_BLEND white weight */
+    uint8_t  burn_seed_u8; /* 0..255 per-trail atmospheric burnout draw */
 } MatrixTrail;
 
 typedef struct {
@@ -164,6 +165,9 @@ typedef struct {
     int overlap_mode;    /* OVERLAP_HYBRID, OVERLAP_PARALLAX, OVERLAP_ADDITIVE */
     float depth_parallax;/* 0.0..1.0: slowness-to-darkness luminescence attenuation */
     float glow;          /* CRT phosphor halo intensity (0.0..1.0) */
+    float burn_strength; /* 0.0..1.0: atmospheric fade/burnout strength (0=off) */
+    float burn_speed;    /* -1.0..1.0: >0 fast trails burn faster, <0 slow trails burn faster */
+    float burn_random;   /* 0.0..1.0: randomization & immune-trail fraction */
     int decay_mode;      /* DECAY_EXP or DECAY_LINEAR */
     int shimmer_mode;    /* SHIMMER_OFF..SHIMMER_INSANE */
     int has_shimmer;
@@ -366,8 +370,9 @@ static inline uint16_t pick_glyph_cs(int charset, const Config *cfg, uint64_t *r
 static bool parse_float_clamped(const char *s, float lo, float hi, float *out) {
     if (!s || !out) return false;
     while (*s && isspace((unsigned char)*s)) s++;
-    if (!*s || *s == '-') {
-        if (*s == '-') *out = lo;
+    if (!*s) return false;
+    if (*s == '-' && lo >= 0.0f) {
+        *out = lo;
         return false;
     }
     char buf[48];
@@ -643,6 +648,7 @@ static void sim_spawn_trail(MatrixSim *s, const Config *cfg, int k, int ti, int 
     tr->head_mix     = (uint8_t)rng_u32(rng, 256u);
     tr->is_bold      = is_bold;
     tr->speed_rel_u8 = (uint8_t)lroundf(rel * 255.0f);
+    tr->burn_seed_u8 = (uint8_t)rng_u32(rng, 256u);
     update_trail_luminescence(tr, cfg);
 
     int r_lo = init_head_row - len;
@@ -1148,6 +1154,37 @@ static void atlas_build(GlyphAtlas *a, const Config *cfg, int scale) {
     cairo_surface_destroy(tmp);
 }
 
+static inline float trail_burn_rate(const MatrixTrail *tr, const Config *cfg) {
+    float b = fmaxf(0.0f, fminf(1.0f, cfg->burn_strength));
+    if (b <= 0.001f) return 0.0f;
+
+    float rel = (float)tr->speed_rel_u8 * (1.0f / 255.0f);
+    float abs_rel = 1.0f - fmaxf(0.0f, fminf(1.0f, ((float)tr->step_ms - 20.0f) * (1.0f / 380.0f)));
+    float var = effective_speed_variance(cfg);
+    float eff_rel = (var > 0.01f) ? (0.78f * rel + 0.22f * abs_rel) : abs_rel;
+
+    float v = fmaxf(-1.0f, fminf(1.0f, cfg->burn_speed));
+    float spd_mult;
+    if (v >= 0.0f) {
+        spd_mult = (1.0f - v) + v * (0.15f + 1.85f * eff_rel);
+    } else {
+        float av = -v;
+        spd_mult = (1.0f - av) + av * (0.15f + 1.85f * (1.0f - eff_rel));
+    }
+
+    float r_coef = fmaxf(0.0f, fminf(1.0f, cfg->burn_random));
+    float rand_mult = 1.0f;
+    if (r_coef > 0.001f) {
+        float u = (float)tr->burn_seed_u8 * (1.0f / 255.0f);
+        float cutoff = 0.45f * r_coef;
+        if (u <= cutoff)
+            return 0.0f;
+        float t_u = (u - cutoff) / fmaxf(0.05f, 1.0f - cutoff);
+        rand_mult = (1.0f - r_coef) + r_coef * (t_u * 1.9f);
+    }
+    return b * spd_mult * rand_mult;
+}
+
 static inline void composite_column(const MatrixSim *s, const Config *cfg, int k, int max_r,
                                     bool eight_col, uint16_t row_cp[MAX_SIM_ROWS],
                                     uint8_t row_cid[MAX_SIM_ROWS], uint8_t row_fade[MAX_SIM_ROWS],
@@ -1175,6 +1212,7 @@ static inline void composite_column(const MatrixSim *s, const Config *cfg, int k
         const uint16_t *tg = &col_gl[(size_t)ti * (size_t)s->glyph_stride];
         const bool tr_rb = (tr->flags & TRAIL_RAINBOW) != 0u;
         const uint32_t inv_spd = (tr->step_ms < 1000u) ? (1000u - tr->step_ms) : 1u;
+        const float burn_rate = trail_burn_rate(tr, cfg);
 
         for (int r = r_start; r <= r_end; r++) {
             int dist = (int)tr->head_row - r;
@@ -1192,10 +1230,21 @@ static inline void composite_column(const MatrixSim *s, const Config *cfg, int k
                 fade_u8 = (uint8_t)(((uint32_t)decay_lut[li] * (uint32_t)tr->bright_u8 + 127u) >> 8);
             }
 
+            float burn_life = 1.0f;
+            if (burn_rate > 0.001f) {
+                float y_n = (max_r > 1) ? ((float)r / (float)(max_r - 1)) : 0.0f;
+                float bd = y_n * (burn_rate * 2.15f);
+                if (bd >= 1.0f) continue;
+                burn_life = powf(1.0f - bd, 1.65f);
+                uint32_t bf = (uint32_t)lroundf((float)fade_u8 * burn_life);
+                if (bf < 4u) continue;
+                fade_u8 = (uint8_t)(bf > 255u ? 255u : bf);
+            }
+
             uint8_t is_bold = (uint8_t)(is_hd ? (cfg->bold != -1) : (tr->is_bold != 0));
             uint8_t cid;
             uint8_t wh_u8 = 0;
-            if (is_hd && cfg->head_mode == HEAD_WHITE) {
+            if (is_hd && cfg->head_mode == HEAD_WHITE && burn_life >= 0.85f) {
                 cid = eight_col ? (uint8_t)COLOR_WHITE : 255u;
             } else {
                 if (tr_rb) {
@@ -1206,8 +1255,13 @@ static inline void composite_column(const MatrixSim *s, const Config *cfg, int k
                     cid = eight_col ? (uint8_t)(cfg->mcolor & 7)
                                     : (uint8_t)(cfg->mcolor % PALETTE_COLORS);
                 }
-                if (is_hd && cfg->head_mode == HEAD_BLEND)
-                    wh_u8 = tr->head_wh_u8;
+                if (is_hd && cfg->head_mode == HEAD_WHITE) {
+                    long wh_l = lroundf(burn_life * burn_life * 255.0f);
+                    wh_u8 = (uint8_t)(wh_l < 0L ? 0 : (wh_l > 255L ? 255 : wh_l));
+                } else if (is_hd && cfg->head_mode == HEAD_BLEND) {
+                    long wh_l = lroundf((float)tr->head_wh_u8 * burn_life * burn_life);
+                    wh_u8 = (uint8_t)(wh_l < 0L ? 0 : (wh_l > 255L ? 255 : wh_l));
+                }
             }
 
             uint8_t mir = 0;
@@ -2326,6 +2380,30 @@ static void wp_reload_config(WallpaperApp *app, bool force_drain) {
             float gl = 0.60f;
             if (parse_float_clamped(v, 0.0f, 1.0f, &gl))
                 next.glow = gl;
+        } else if (!strcasecmp(k, "burn_strength") || !strcasecmp(k, "burn")) {
+            float bs = 0.0f;
+            if (parse_float_clamped(v, 0.0f, 1.0f, &bs))
+                next.burn_strength = bs;
+        } else if (!strcasecmp(k, "burn_speed")) {
+            float bsp = 0.50f;
+            if (parse_float_clamped(v, -1.0f, 1.0f, &bsp))
+                next.burn_speed = bsp;
+        } else if (!strcasecmp(k, "burn_random")) {
+            float br = 0.45f;
+            if (parse_float_clamped(v, 0.0f, 1.0f, &br))
+                next.burn_random = br;
+        } else if (!strcasecmp(k, "burn_strength") || !strcasecmp(k, "burn")) {
+            float bs = 0.0f;
+            if (parse_float_clamped(v, 0.0f, 1.0f, &bs))
+                next.burn_strength = bs;
+        } else if (!strcasecmp(k, "burn_speed")) {
+            float bv = 0.50f;
+            if (parse_float_clamped(v, -1.0f, 1.0f, &bv))
+                next.burn_speed = bv;
+        } else if (!strcasecmp(k, "burn_random")) {
+            float br = 0.45f;
+            if (parse_float_clamped(v, 0.0f, 1.0f, &br))
+                next.burn_random = br;
         } else if (!strcasecmp(k, "decay_mode") || !strcasecmp(k, "decay")) {
             int dm = DECAY_EXP;
             if (parse_enum_table(v, k_decay_tbl, &dm))
@@ -2388,7 +2466,10 @@ static void wp_reload_config(WallpaperApp *app, bool force_drain) {
                            (app->cfg.overlap_mode != next.overlap_mode) ||
                            (app->cfg.decay_mode != next.decay_mode) ||
                            (app->cfg.mirror_mode != next.mirror_mode) ||
-                           (fabsf(app->cfg.glow - next.glow) > 1e-4f);
+                           (fabsf(app->cfg.glow - next.glow) > 1e-4f) ||
+                           (fabsf(app->cfg.burn_strength - next.burn_strength) > 1e-4f) ||
+                           (fabsf(app->cfg.burn_speed - next.burn_speed) > 1e-4f) ||
+                           (fabsf(app->cfg.burn_random - next.burn_random) > 1e-4f);
         app->sim.draining = false;
         app->has_pending_cfg = false;
         app->cfg = next;
@@ -3229,50 +3310,113 @@ done:
  * CLI Argument Parsing & Main
  * ============================================================================ */
 
+static bool apply_preset(Config *cfg, const char *name) {
+    if (!cfg || !name) return false;
+    if (!strcasecmp(name, "minimal")) {
+        cfg->charset = CS_ASCII;
+        cfg->dense_cols = 0;
+        cfg->speed = 5;
+        cfg->spawn_rate = 1.0f;
+        cfg->head_mode = HEAD_WHITE;
+        cfg->speed_variance = 0.0f;
+        cfg->has_speed_var = 1;
+        cfg->overlap_mode = OVERLAP_HYBRID;
+        cfg->depth_parallax = 0.0f;
+        cfg->glow = 0.0f;
+        cfg->burn_strength = 0.0f;
+        cfg->burn_speed = 0.0f;
+        cfg->burn_random = 0.0f;
+        cfg->decay_mode = DECAY_LINEAR;
+        cfg->shimmer_mode = SHIMMER_OFF;
+        cfg->has_shimmer = 1;
+        cfg->mirror_mode = MIRROR_OFF;
+        cfg->tail_mode = TAIL_NORMAL;
+        cfg->bold = 1;
+        cfg->asynch = 0;
+        return true;
+    }
+    if (!strcasecmp(name, "classic")) {
+        apply_preset(cfg, "minimal");
+        cfg->speed = 7;
+        return true;
+    }
+    if (!strcasecmp(name, "nightcity")) {
+        cfg->charset = CS_KATAKANA;
+        cfg->dense_cols = 1;
+        cfg->speed = 3;
+        cfg->spawn_rate = 0.7f;
+        cfg->head_mode = HEAD_BLEND;
+        cfg->speed_variance = 6.0f;
+        cfg->has_speed_var = 1;
+        cfg->overlap_mode = OVERLAP_HYBRID;
+        cfg->depth_parallax = 0.40f;
+        cfg->glow = 0.80f;
+        cfg->burn_strength = 0.0f;
+        cfg->burn_speed = 0.50f;
+        cfg->burn_random = 0.45f;
+        cfg->decay_mode = DECAY_EXP;
+        cfg->shimmer_mode = SHIMMER_INSANE;
+        cfg->has_shimmer = 1;
+        cfg->mirror_mode = MIRROR_RANDOM;
+        cfg->tail_mode = TAIL_NORMAL;
+        cfg->bold = 2;
+        cfg->asynch = 1;
+        return true;
+    }
+    if (!strcasecmp(name, "meteor")) {
+        apply_preset(cfg, "nightcity");
+        cfg->speed = 4;
+        cfg->spawn_rate = 0.9f;
+        cfg->burn_strength = 0.60f;
+        cfg->burn_speed = 0.60f;
+        cfg->burn_random = 0.45f;
+        return true;
+    }
+    return false;
+}
+
 static void print_usage(void) {
     printf("%s\n\n", NCMATRIX_VERSION);
     printf("Usage: nc-matrix [OPTIONS]\n\n");
-    printf("Classic cmatrix-compatible flags:\n");
-    printf("  -a                  Asynchronous trail speeds (default: on)\n");
-    printf("  -b / -B / -n        Partial bold / all bold (default) / no bold characters\n");
-    printf("  -c                  Japanese half-width Katakana + digits (default)\n");
-    printf("  -C <color|hex|rb>   Color: green, cyan, yellow, white, red, blue, magenta,\n");
-    printf("                      #RRGGBB, or rainbow (default: green)\n");
-    printf("  -f                  Force linux TERM type\n");
-    printf("  -l                  Linux console matrix font\n");
-    printf("  -L                  Lock mode (disable 'q' quit)\n");
-    printf("  -M <message>        Display centered locked message\n");
-    printf("  -m                  Lambda (λ) glyph mode\n");
-    printf("  -o                  Use old-style scrolling\n");
-    printf("  -r                  Rainbow color mode\n");
-    printf("  -s                  Screensaver mode (exit on any key)\n");
-    printf("  -t <tty>            Render onto a specific TTY device\n");
-    printf("  -u <0..20>          Override cadence via cmatrix delay (delay * 10 ms)\n");
-    printf("  -x                  X window matrix font mode\n");
-    printf("  -k                  Toggle / cycle glyph shimmer\n");
-    printf("  -h, --help          Show this help message and exit\n");
-    printf("  -V, --version       Print version and exit\n\n");
-    printf("Preset & Rain Physics Options (default tuned to optimal Matrix look):\n");
-    printf("  --classic                 Restore vintage sparse cmatrix defaults\n");
+    printf("Presets:\n");
+    printf("  --preset <NAME>           minimal, classic, nightcity, meteor\n");
+    printf("  --classic                 Alias for --preset classic (sparse ASCII cmatrix)\n\n");
+    printf("Core Rain Controls:\n");
     printf("  --charset <MODE>          katakana (default), ascii, binary, hex, lambda\n");
-    printf("  --color <COL>             green (default), cyan, yellow, white, red, blue,\n");
+    printf("  --color, -C <COL>         green (default), cyan, yellow, white, red, blue,\n");
     printf("                            magenta, rainbow, or #RRGGBB\n");
-    printf("  --head-color <MODE>       white, match (shader), or blend (default)\n");
     printf("  --speed <1..10>           Base speed: 1=520ms .. 5=200ms (default) .. 10=20ms\n");
     printf("  --spawn-rate <0.0..3.0>   Trail spawn multiplier (default: 1.5)\n");
-    printf("  --speed-variance <0..10>  Per-trail geometric spread (default: 5.0)\n");
-    printf("  --overlap <MODE>          hybrid (default), parallax, additive\n");
-    printf("  --parallax <0.0..1.0>     Speed luminescence & blend attenuation (default: 0.50)\n");
-    printf("  --glow <0.0..1.0>         CRT phosphor halo intensity (default: 0.60)\n");
+    printf("  --font-size <5..32>       Glyph size in pt (default: 9)\n\n");
+    printf("Depth & Speed Physics:\n");
+    printf("  --speed-variance <0..10>  Per-trail geometric spread (default: 5.0; --no-variance)\n");
+    printf("  --parallax <0.0..1.0>     Speed luminescence attenuation (default: 0.50; --no-parallax)\n");
+    printf("  --overlap <MODE>          hybrid (default), parallax, additive\n\n");
+    printf("Meteor Burnout (Atmospheric Fade):\n");
+    printf("  --burn <0.0..1.0>         Fade/burnout strength (default: 0.0; --no-burn)\n");
+    printf("  --burn-speed <-1.0..1.0>  Speed impact: >0 fast burn out, <0 slow burn out\n");
+    printf("  --burn-random <0.0..1.0>  Per-trail burnout variance & immune fraction\n\n");
+    printf("CRT Optics & Tails:\n");
+    printf("  --glow <0.0..1.0>         CRT phosphor halo intensity (default: 0.60; --no-glow)\n");
     printf("  --decay <MODE>            exponential (default) or linear\n");
-    printf("  --shimmer <MODE>          off, low (0.5/s), med (1/s), high (2/s), insane (default)\n");
-    printf("  --mirror <MODE>           off, on, random (default)\n");
-    printf("  --tail-length <MODE>      short, normal, long (default)\n");
+    printf("  --head-color <MODE>       white, match (shader), or blend (default)\n");
+    printf("  --tail-length <MODE>      short, normal, long (default)\n\n");
+    printf("Glyph Effects & Grid:\n");
+    printf("  --shimmer <MODE>          off, low, med, high, insane (default; --no-shimmer)\n");
+    printf("  --mirror <MODE>           off, on, random (default; --no-mirror)\n");
     printf("  --dense <0|1|on|off>      0=classic gutter, 1=every column (default: 1)\n\n");
-    printf("Wayland Layer-Shell Wallpaper & Hot-Reload Options:\n");
+    printf("Classic cmatrix-Compatible Flags:\n");
+    printf("  -a                        Asynchronous trail speeds (default: on)\n");
+    printf("  -b / -B / -n              Partial bold / all bold (default) / no bold\n");
+    printf("  -c / -m                   Katakana (default) / Lambda (λ)\n");
+    printf("  -f / -l / -x              Force linux TERM / console font / X font\n");
+    printf("  -L / -M <message>         Lock mode / centered locked message\n");
+    printf("  -o / -r / -s / -k         Old-style / rainbow / screensaver / shimmer\n");
+    printf("  -t <tty> / -u <0..20>     Target TTY / cmatrix delay * 10 ms\n");
+    printf("  -h, --help / -V, --version\n\n");
+    printf("Wayland Layer-Shell Wallpaper & Benchmark:\n");
     printf("  --wallpaper               Run fullscreen on wlr-layer-shell background\n");
     printf("  --output <NAME>           Target monitor output (e.g. DP-1)\n");
-    printf("  --font-size <5..32>       Glyph size in pt (default: 9)\n");
     printf("  --x <X> --y <Y>           Monitor logical origin\n");
     printf("  --width <W> --height <H>  Monitor pixel dimensions\n");
     printf("  --pid-file <PATH>         Write daemon PID file\n");
@@ -3282,21 +3426,17 @@ static void print_usage(void) {
     printf("Hot-Reload Signals (Wallpaper mode):\n");
     printf("  Reads /tmp/nc-matrix_<output>.conf on SIGUSR1 (flow) or SIGUSR2 (drain).\n\n");
     printf("Interactive TTY Keys:\n");
-    printf("  q         Quit (unless -L)      p/P       Pause / resume\n");
-    printf("  +/-       Faster / slower       v/V       Decrease / increase speed variance\n");
-    printf("  0-9       cmatrix delay * 10ms  c         Cycle charset\n");
-    printf("  k         Cycle shimmer mode    h         Cycle trail head mode\n");
-    printf("  d         Toggle dense grid     r         Toggle rainbow\n");
-    printf("  ! @ # $ %% ^ &   Set color (Red Green Yellow Blue Magenta Cyan White)\n\n");
+    printf("  q Quit (unless -L)  p/P Pause  +/- Speed  v/V Variance  0-9 Delay\n");
+    printf("  c Charset  k Shimmer  h Head  d Dense  r Rainbow  !@#$%%^& Color\n\n");
     printf("Examples:\n");
-    printf("  nc-matrix                                  # Full Matrix rain in terminal\n");
-    printf("  nc-matrix --classic -C cyan                # Classic sparse cyan terminal\n");
-    printf("  nc-matrix --wallpaper --output DP-1        # Live EGL desktop wallpaper\n");
-    printf("  nc-matrix --benchmark 120 --width 2560 --height 1440\n");
+    printf("  nc-matrix --preset meteor -C cyan\n");
+    printf("  nc-matrix --preset minimal --burn 0.65 --burn-speed 0.7\n");
+    printf("  nc-matrix --wallpaper --output DP-1\n");
 }
 
 enum {
     OPT_WALLPAPER = 1000,
+    OPT_PRESET,
     OPT_CLASSIC,
     OPT_OUTPUT,
     OPT_CHARSET,
@@ -3308,6 +3448,15 @@ enum {
     OPT_OVERLAP,
     OPT_PARALLAX,
     OPT_GLOW,
+    OPT_BURN,
+    OPT_BURN_SPEED,
+    OPT_BURN_RANDOM,
+    OPT_NO_GLOW,
+    OPT_NO_PARALLAX,
+    OPT_NO_SHIMMER,
+    OPT_NO_MIRROR,
+    OPT_NO_VARIANCE,
+    OPT_NO_BURN,
     OPT_DECAY,
     OPT_SHIMMER,
     OPT_MIRROR,
@@ -3348,6 +3497,9 @@ int main(int argc, char *argv[]) {
     app->cfg.overlap_mode = OVERLAP_HYBRID;
     app->cfg.depth_parallax = 0.50f;
     app->cfg.glow = 0.60f;
+    app->cfg.burn_strength = 0.0f;
+    app->cfg.burn_speed = 0.50f;
+    app->cfg.burn_random = 0.45f;
     app->cfg.decay_mode = DECAY_EXP;
     app->cfg.shimmer_mode = SHIMMER_INSANE;
     app->cfg.has_shimmer = 1;
@@ -3357,6 +3509,7 @@ int main(int argc, char *argv[]) {
 
     static const struct option long_opts[] = {
         {"wallpaper",      no_argument,       NULL, OPT_WALLPAPER},
+        {"preset",         required_argument, NULL, OPT_PRESET},
         {"classic",        no_argument,       NULL, OPT_CLASSIC},
         {"output",         required_argument, NULL, OPT_OUTPUT},
         {"charset",        required_argument, NULL, OPT_CHARSET},
@@ -3368,6 +3521,16 @@ int main(int argc, char *argv[]) {
         {"overlap",        required_argument, NULL, OPT_OVERLAP},
         {"parallax",       required_argument, NULL, OPT_PARALLAX},
         {"glow",           required_argument, NULL, OPT_GLOW},
+        {"burn",           required_argument, NULL, OPT_BURN},
+        {"burn-strength",  required_argument, NULL, OPT_BURN},
+        {"burn-speed",     required_argument, NULL, OPT_BURN_SPEED},
+        {"burn-random",    required_argument, NULL, OPT_BURN_RANDOM},
+        {"no-glow",        no_argument,       NULL, OPT_NO_GLOW},
+        {"no-parallax",    no_argument,       NULL, OPT_NO_PARALLAX},
+        {"no-shimmer",     no_argument,       NULL, OPT_NO_SHIMMER},
+        {"no-mirror",      no_argument,       NULL, OPT_NO_MIRROR},
+        {"no-variance",    no_argument,       NULL, OPT_NO_VARIANCE},
+        {"no-burn",        no_argument,       NULL, OPT_NO_BURN},
         {"decay",          required_argument, NULL, OPT_DECAY},
         {"shimmer",        required_argument, NULL, OPT_SHIMMER},
         {"mirror",         required_argument, NULL, OPT_MIRROR},
@@ -3442,22 +3605,15 @@ int main(int argc, char *argv[]) {
             }
             break;
         case OPT_WALLPAPER:  app->cfg.wallpaper = 1; break;
+        case OPT_PRESET:
+            if (!apply_preset(&app->cfg, optarg)) {
+                fprintf(stderr, "nc-matrix: unknown preset '%s' (use minimal, classic, nightcity, meteor)\n", optarg);
+                free(app);
+                return 1;
+            }
+            break;
         case OPT_CLASSIC:
-            app->cfg.charset = CS_ASCII;
-            app->cfg.dense_cols = 0;
-            app->cfg.speed = 7;
-            app->cfg.spawn_rate = 1.0f;
-            app->cfg.head_mode = HEAD_WHITE;
-            app->cfg.speed_variance = 0.0f;
-            app->cfg.has_speed_var = 1;
-            app->cfg.depth_parallax = 0.0f;
-            app->cfg.glow = 0.0f;
-            app->cfg.decay_mode = DECAY_LINEAR;
-            app->cfg.shimmer_mode = SHIMMER_OFF;
-            app->cfg.mirror_mode = MIRROR_OFF;
-            app->cfg.tail_mode = TAIL_NORMAL;
-            app->cfg.bold = 1;
-            app->cfg.asynch = 0;
+            apply_preset(&app->cfg, "classic");
             break;
         case OPT_OUTPUT:     snprintf(app->cfg.output_name, sizeof(app->cfg.output_name), "%s", optarg); break;
         case OPT_CHARSET:    app->cfg.charset = charset_from_name(optarg); break;
@@ -3483,6 +3639,21 @@ int main(int argc, char *argv[]) {
         case OPT_GLOW:
             parse_float_clamped(optarg, 0.0f, 1.0f, &app->cfg.glow);
             break;
+        case OPT_BURN:
+            parse_float_clamped(optarg, 0.0f, 1.0f, &app->cfg.burn_strength);
+            break;
+        case OPT_BURN_SPEED:
+            parse_float_clamped(optarg, -1.0f, 1.0f, &app->cfg.burn_speed);
+            break;
+        case OPT_BURN_RANDOM:
+            parse_float_clamped(optarg, 0.0f, 1.0f, &app->cfg.burn_random);
+            break;
+        case OPT_NO_GLOW:     app->cfg.glow = 0.0f; break;
+        case OPT_NO_PARALLAX: app->cfg.depth_parallax = 0.0f; break;
+        case OPT_NO_SHIMMER:  app->cfg.shimmer_mode = SHIMMER_OFF; app->cfg.has_shimmer = 1; break;
+        case OPT_NO_MIRROR:   app->cfg.mirror_mode = MIRROR_OFF; break;
+        case OPT_NO_VARIANCE: app->cfg.speed_variance = 0.0f; app->cfg.has_speed_var = 1; break;
+        case OPT_NO_BURN:     app->cfg.burn_strength = 0.0f; break;
         case OPT_DECAY:
             parse_enum_table(optarg, k_decay_tbl, &app->cfg.decay_mode);
             break;

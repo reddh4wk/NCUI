@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# /usr/lib/ncui/sbin/nc-keyd
+# Least-privilege helper configuring keyd single-tap Super (LeftMeta -> F13)
+# without interfering with Mod+* compositor shortcuts.
+# ==============================================================================
+set -euo pipefail
+
+ACTION="${1:-status}"
+KEYD_CONF="${NC_KEYD_CONF:-/etc/keyd/ncui-super.conf}"
+DRY_RUN="${NC_KEYD_DRY_RUN:-0}"
+
+_write_conf() {
+    mkdir -p "$(dirname "$KEYD_CONF")"
+    cat > "${KEYD_CONF}.tmp.$$" <<'EOF'
+# Managed by NC-UI nc-keyd (Super tap -> F13, hold -> Meta)
+[ids]
+*
+
+[main]
+leftmeta = overload(meta, f13)
+EOF
+    chmod 0644 "${KEYD_CONF}.tmp.$$"
+    mv -f "${KEYD_CONF}.tmp.$$" "$KEYD_CONF"
+}
+
+case "$ACTION" in
+    status)
+        inst=0
+        active=0
+        conf=0
+        command -v keyd >/dev/null 2>&1 && inst=1
+        if [[ -f "$KEYD_CONF" ]]; then
+            conf=1
+        fi
+        if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet keyd 2>/dev/null; then
+            active=1
+        fi
+        printf 'INSTALLED=%d\nACTIVE=%d\nCONFIGURED=%d\n' "$inst" "$active" "$conf"
+        ;;
+    enable)
+        if [[ "$DRY_RUN" != "1" ]] && ! command -v keyd >/dev/null 2>&1; then
+            printf 'ERROR: keyd package is not installed.\n' >&2
+            exit 2
+        fi
+        _write_conf
+        if [[ "$DRY_RUN" != "1" ]] && command -v systemctl >/dev/null 2>&1; then
+            systemctl enable keyd >/dev/null 2>&1 || true
+            if systemctl is-active --quiet keyd 2>/dev/null; then
+                keyd reload >/dev/null 2>&1 || systemctl restart keyd
+            else
+                systemctl start keyd
+            fi
+        fi
+        printf 'OK: keyd single-tap Super enabled (%s).\n' "$KEYD_CONF"
+        ;;
+    disable)
+        rm -f "$KEYD_CONF"
+        if [[ "$DRY_RUN" != "1" ]] && command -v systemctl >/dev/null 2>&1; then
+            if systemctl is-active --quiet keyd 2>/dev/null; then
+                has_other=0
+                conf_dir="$(dirname "$KEYD_CONF")"
+                shopt -s nullglob
+                for f in "$conf_dir"/*.conf; do
+                    has_other=1
+                    break
+                done
+                shopt -u nullglob
+                if [[ "$has_other" == "1" ]]; then
+                    keyd reload >/dev/null 2>&1 || systemctl restart keyd
+                else
+                    systemctl disable --now keyd >/dev/null 2>&1 || systemctl stop keyd >/dev/null 2>&1 || true
+                fi
+            fi
+        fi
+        printf 'OK: keyd single-tap Super disabled.\n'
+        ;;
+    *)
+        printf 'Usage: %s {status|enable|disable}\n' "${0##*/}" >&2
+        exit 2
+        ;;
+esac
