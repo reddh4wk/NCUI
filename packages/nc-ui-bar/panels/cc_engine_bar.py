@@ -95,11 +95,12 @@ def _pick_meta_text(val, lang: str) -> str:
     return str(val or "").strip()
 
 
-def _normalize_user_plugin_meta(meta: dict, panel_id: str, fpath: str) -> dict:
+def _normalize_user_plugin_meta(meta: dict, panel_id: str, fpath: str, has_options: bool = False) -> dict:
     out = dict(meta)
     out["_panel_id"] = panel_id
     out["_path"] = fpath
     out["_realpath"] = os.path.realpath(fpath)
+    out["_has_options"] = bool(has_options)
 
     raw_def = meta.get("bar")
     if not isinstance(raw_def, dict) and get_waybar_compat_enabled():
@@ -128,6 +129,7 @@ def _inspect_plugin_ast(fpath: str) -> tuple[bool, dict | str]:
 
     meta_raw = None
     has_panel = False
+    has_options = False
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(
             isinstance(tgt, ast.Name) and tgt.id == "PLUGIN_META"
@@ -141,8 +143,13 @@ def _inspect_plugin_ast(fpath: str) -> tuple[bool, dict | str]:
                 meta_raw = None
         elif isinstance(node, ast.ClassDef) and node.name == "Panel":
             has_panel = True
+            for member in node.body:
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)) and member.name == "build_options_card":
+                    has_options = True
         elif isinstance(node, ast.FunctionDef) and node.name == "create_panel":
             has_panel = True
+        elif isinstance(node, ast.FunctionDef) and node.name == "build_options_card":
+            has_options = True
 
     if meta_raw is None:
         return False, t("cc_bar.err_plugin_no_meta")
@@ -171,10 +178,11 @@ def _inspect_plugin_ast(fpath: str) -> tuple[bool, dict | str]:
     else:
         panel_id = mod_slug
 
-    return True, _normalize_user_plugin_meta(meta_raw, panel_id, fpath)
+    return True, _normalize_user_plugin_meta(meta_raw, panel_id, fpath, has_options=has_options)
 
 
 _USER_PLUGINS_CACHE: tuple | None = None
+_USER_OPT_PANEL_CACHE: dict[str, tuple[str, int, object]] = {}
 _BAR_JSONC_CACHE: dict[str, tuple[tuple[int, int], dict]] = {}
 
 
@@ -217,6 +225,52 @@ def _discover_user_bar_plugins() -> dict[str, dict]:
                 out[mod_id] = meta
     _USER_PLUGINS_CACHE = (sig, out)
     return dict(out)
+
+
+def _get_user_options_panel(panel_id: str, meta: dict, shell=None):
+    """Load and mtime-cache a custom plugin Panel instance for Plug-in Options."""
+    rp = str(meta.get("_realpath") or meta.get("_path") or "")
+    try:
+        mt = os.stat(rp).st_mtime_ns if rp else 0
+    except OSError:
+        mt = 0
+    cached = _USER_OPT_PANEL_CACHE.get(panel_id)
+    if cached is not None and cached[0] == rp and cached[1] == mt:
+        panel = cached[2]
+        if shell is not None:
+            panel.shell = shell
+        return panel
+    from panels.base import BasePanel, load_panel
+
+    panel = load_panel(panel_id, shell=shell, mode="popup")
+    if type(panel) is BasePanel:
+        return None
+    _USER_OPT_PANEL_CACHE[panel_id] = (rp, mt, panel)
+    return panel
+
+
+def iter_user_plugin_option_cards(cc_panel, canvas) -> list:
+    """Collect optional configuration cards exposed by drop-in custom bar plugins."""
+    cards = []
+    shell = getattr(cc_panel, "shell", None)
+    for _mod_id, meta in sorted(_discover_user_bar_plugins().items()):
+        if not meta.get("_has_options"):
+            continue
+        panel_id = str(meta.get("_panel_id") or "").strip()
+        if not panel_id:
+            continue
+        try:
+            panel = _get_user_options_panel(panel_id, meta, shell=shell)
+            if panel is None:
+                continue
+            built = panel.build_options_card(cc_panel, canvas)
+            if isinstance(built, (list, tuple)):
+                cards.extend(c for c in built if c is not None)
+            elif built is not None:
+                cards.append(built)
+        except Exception:
+            continue
+    return cards
 
 
 def _bar_plugin_meta(m_id: str) -> tuple[str, str, str]:
@@ -364,6 +418,32 @@ def handle_cc_bar_link(cc_panel, uri: str) -> bool:
         if cc_panel.shell:
             cc_panel.shell.refresh_view()
         return True
+
+    if act.startswith("plugopt:"):
+        parts = act.split(":", 2)
+        if len(parts) != 3:
+            return False
+        panel_id, sub_act = parts[1].strip(), parts[2]
+        if not _CUSTOM_SLUG_RE.fullmatch(panel_id):
+            return False
+        shell = getattr(cc_panel, "shell", None)
+        for mod_id, meta in _discover_user_bar_plugins().items():
+            if meta.get("_panel_id") == panel_id:
+                panel = _get_user_options_panel(panel_id, meta, shell=shell)
+                if panel is None:
+                    return False
+                try:
+                    handled = bool(panel.on_options_link(sub_act, cc_panel))
+                except Exception:
+                    return False
+                if handled:
+                    refresh_bar_modules([mod_id, panel_id])
+                    if shell:
+                        shell.refresh_view()
+                    elif cc_panel:
+                        cc_panel.request_throttled_refresh()
+                return handled
+        return False
 
     if act.startswith("backend:"):
         if not is_waybar_compat_available():

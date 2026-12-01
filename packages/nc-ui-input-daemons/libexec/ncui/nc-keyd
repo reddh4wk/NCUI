@@ -17,8 +17,12 @@ _write_conf() {
 [ids]
 *
 
+[global]
+overload_tap_timeout = 220
+
 [main]
 leftmeta = overload(meta, f13)
+rightmeta = overload(meta, f13)
 EOF
     chmod 0644 "${KEYD_CONF}.tmp.$$"
     mv -f "${KEYD_CONF}.tmp.$$" "$KEYD_CONF"

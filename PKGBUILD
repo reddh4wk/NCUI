@@ -18,6 +18,7 @@ pkgname=(
     'nc-asciifier'
     'nc-video-wallpaper'
     'nc-matrix'
+    'nc-windows'
 )
 pkgver=1.0.0
 pkgrel=6
@@ -44,6 +45,10 @@ build() {
     rm -rf "$srcdir/nc-matrix"
     cp -r "$startdir/packages/nc-wallpapers/nc-matrix" "$srcdir/nc-matrix"
     make -C "$srcdir/nc-matrix" OPT_FLAGS="" TARGET=nc-matrix
+
+    gcc -shared -fPIC -O2 $(pkg-config --cflags sdl3 freerdp3) \
+        "$startdir/packages/nc-ui-tools/nc-windows/src/multimon_fix.c" \
+        -o "$srcdir/libw365_multimon_fix.so" -ldl
 }
 
 _compile_pkg_py() {
@@ -56,6 +61,7 @@ package_nc-ui() {
     arch=('any')
     pkgdesc='NC-UI complete desktop Control Center, native status bar, popups and resilience suite (meta-package)'
     depends=("${NC_DEPS_META[@]}")
+    optdepends=("${NC_OPTDEPS_META[@]}")
     :
 }
 
@@ -321,4 +327,37 @@ package_nc-matrix() {
     replaces=('ncmatrix')
 
     make -C "$srcdir/nc-matrix" DESTDIR="$pkgdir" PREFIX=/usr TARGET=nc-matrix install
+}
+
+package_nc-windows() {
+    arch=('x86_64')
+    groups=('ncui-optional')
+    pkgdesc='NC-UI Windows Tools & Utilities: Windows 365 Cloud PC, ultrawide multimon shim & dedicated TTY launcher'
+    depends=("${NC_DEPS_WINDOWS[@]}")
+    optdepends=("${NC_OPTDEPS_WINDOWS[@]}")
+
+    local _wsrc="$startdir/packages/nc-ui-tools/nc-windows"
+
+    install -Dm755 "$_wsrc/bin/w365" "$pkgdir/usr/bin/w365"
+    install -Dm755 "$_wsrc/libexec/ncui/nc-w365-tty" "$pkgdir/usr/lib/ncui/sbin/nc-w365-tty"
+    install -Dm755 "$srcdir/libw365_multimon_fix.so" "$pkgdir/usr/lib/ncui/libw365_multimon_fix.so"
+
+    _install_py_dir "$_wsrc/panels" "panels"
+    _compile_pkg_py
+
+    install -d "$pkgdir/usr/share/ncui/plugins"
+    ln -s "/usr/lib/ncui/panels/plugin_w365.py" "$pkgdir/usr/share/ncui/plugins/plugin_w365.py"
+
+    install -d "$pkgdir/usr/share/ncui/w365/windows"
+    install -m644 \
+        "$_wsrc/share/w365/windows/setup-teams-bridge.ps1" \
+        "$_wsrc/share/w365/windows/open-clipboard-in-linux-teams.cmd" \
+        "$pkgdir/usr/share/ncui/w365/windows/"
+
+    install -d "$pkgdir/usr/share/applications"
+    install -m644 \
+        "$_wsrc/applications/w365-cloudpc.desktop" \
+        "$_wsrc/applications/w365-multimon.desktop" \
+        "$_wsrc/applications/w365-teams.desktop" \
+        "$pkgdir/usr/share/applications/"
 }

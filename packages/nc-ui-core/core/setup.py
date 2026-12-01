@@ -175,6 +175,10 @@ def _build_ncui_kdl(existing_kdl: str, bar_bin: str = "nc-bar") -> str:
         binds.append('    Mod+Space { spawn "nc-ctl" "bar" "focus-toggle" "--force"; }')
     if not re.search(r'(?m)^\s*(?:Mod\+)?Print\b|"capture"', txt):
         binds.append('    Mod+Print { spawn "nc-ctl" "action" "capture" "repeat"; }')
+    if not re.search(r'(?m)^\s*Mod\+WheelScrollDown\b', txt):
+        binds.append('    Mod+WheelScrollDown { focus-column-right; }')
+    if not re.search(r'(?m)^\s*Mod\+WheelScrollUp\b', txt):
+        binds.append('    Mod+WheelScrollUp   { focus-column-left; }')
     if binds:
         lines.append("binds {")
         lines.extend(binds)

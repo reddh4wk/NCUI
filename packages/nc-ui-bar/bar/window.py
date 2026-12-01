@@ -332,14 +332,37 @@ class BarWindow(Gtk.Window):
             self.exit_focus()
         return False
 
+    def _activate_item(self, item_id: str, ctrl, secondary: bool = False) -> None:
+        if callable(self._on_last_target):
+            base_id = item_id.split(":", 1)[0] if item_id.startswith("niri/workspaces:") else item_id
+            self._on_last_target(base_id)
+        self.exit_focus()
+        if secondary:
+            ctrl.trigger_secondary(via_kbd=True)
+        else:
+            ctrl.trigger_primary(via_kbd=True)
+
     def _on_key_press(self, _widget, event) -> bool:
         if not self._kbd_focused:
             return False
         kv = event.keyval
         is_shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
+        is_ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        is_alt = bool(event.state & Gdk.ModifierType.MOD1_MASK)
 
         if kv == Gdk.KEY_Escape:
             self.exit_focus()
+            return True
+
+        if (kv == Gdk.KEY_slash and not is_shift and not is_alt) or (is_ctrl and kv in (Gdk.KEY_f, Gdk.KEY_F)):
+            self.exit_focus()
+            import os
+            import sys
+            from core import probe
+            from core.paths import CORE_ROOT, find_bin
+
+            nc_ctl = find_bin("nc-ctl") or os.path.join(CORE_ROOT, "bin", "nc-ctl")
+            probe.spawn_bg([sys.executable, nc_ctl, "settings", "--kbd", "--search"])
             return True
 
         items = self._collect_focus_items()
@@ -363,14 +386,12 @@ class BarWindow(Gtk.Window):
         if 0 <= self._focus_idx < len(items):
             item_id, _w, ctrl = items[self._focus_idx]
             if kv in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space):
-                if callable(self._on_last_target):
-                    base_id = item_id.split(":", 1)[0] if item_id.startswith("niri/workspaces:") else item_id
-                    self._on_last_target(base_id)
-                self.exit_focus()
-                if is_shift:
-                    ctrl.trigger_secondary(via_kbd=True)
-                else:
-                    ctrl.trigger_primary(via_kbd=True)
+                self._activate_item(item_id, ctrl, secondary=is_shift)
+                return True
+            pos = str(self.bar_cfg.get("position") or "top").lower()
+            open_kv = (Gdk.KEY_Up, Gdk.KEY_KP_Up) if pos == "bottom" else (Gdk.KEY_Down, Gdk.KEY_KP_Down)
+            if kv in open_kv and not (hasattr(ctrl, "has_scroll_action") and ctrl.has_scroll_action()):
+                self._activate_item(item_id, ctrl, secondary=False)
                 return True
             if kv == Gdk.KEY_Menu:
                 ctrl.trigger_secondary(via_kbd=True)

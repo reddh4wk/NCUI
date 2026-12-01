@@ -32,6 +32,8 @@ NC_MAKEDEPENDS=(
     'ncurses'         # Header ncursesw per backend TTY/console di nc-matrix
     'wayland'         # Header wayland-client/wayland-egl per nc-matrix
     'libglvnd'        # Header EGL per rendering hardware Wayland in nc-matrix
+    'sdl3'            # Header SDL3 per compilazione libw365_multimon_fix.so (nc-windows)
+    'freerdp'         # Header FreeRDP 3 per compilazione libw365_multimon_fix.so (nc-windows)
 )
 
 # ------------------------------------------------------------------------------
@@ -54,6 +56,10 @@ NC_DEPS_META=(
     'nc-asciifier'         # Renderer sfondi ASCII/ANSI art da immagini/frame — OBBLIGATORIA nella suite completa
     'nc-video-wallpaper'   # Daemon sfondi animati/video Wayland — OBBLIGATORIA nella suite completa
     'nc-matrix'            # Shader C11 Wayland/EGL & TTY Matrix digital rain — OBBLIGATORIA nella suite completa
+)
+
+NC_OPTDEPS_META=(
+    'nc-windows: Windows Tools & Utilities (Windows 365 FreeRDP 3 integration, monitor topology & dedicated TTY mode)'
 )
 
 # ------------------------------------------------------------------------------
@@ -331,6 +337,21 @@ NC_DEPS_MATRIX=(
 NC_OPTDEPS_MATRIX=(
     'otf-ipafont: Japanese Katakana glyph support (lightweight)'                             # Usato di default in Katakana mode (`has_katakana_font()`) — OPZIONALE: fallback automatico ad ASCII
     'noto-fonts-cjk: full CJK and Katakana glyph support'                                    # Copertura Katakana/CJK completa — OPZIONALE: fallback automatico ad ASCII
+)
+
+# ------------------------------------------------------------------------------
+# 16. `nc-windows` — Suite opzionale Windows 365 & Utility Windows (FreeRDP 3 + TTY)
+# ------------------------------------------------------------------------------
+NC_DEPS_WINDOWS=(
+    'nc-ui-core'   # Runtime UI kit, i18n, privilegi e helper — OBBLIGATORIA
+    'freerdp'      # Client `sdl-freerdp3` / `xfreerdp3` — OBBLIGATORIA: trasporto RDP Windows 365
+    'sdl3'         # Libreria `SDL3` per backend multi-monitor FreeRDP + shim `libw365_multimon_fix.so`
+    'webkit2gtk-4.1' # WebKit2GTK 4.1 per finestra SSO Microsoft Entra integrata (`_oauth`)
+    'niri'         # Compositor Wayland per modalità multi-monitor su TTY dedicata (`nc-w365-tty`)
+)
+NC_OPTDEPS_WINDOWS=(
+    'brave-bin: isolated Microsoft Teams Wayland web app profile (w365 teams)'               # `brave` in `w365 teams` — OPZIONALE
+    'freerdp-teams-redir: Teams VDI WebRTC media optimization DVC plugin (/dvc:teams-redir)' # `libteams-redir-client.so` — OPZIONALE
 )
 
 # ==============================================================================

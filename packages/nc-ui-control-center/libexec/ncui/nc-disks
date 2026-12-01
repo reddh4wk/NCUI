@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""/usr/lib/ncui/sbin/nc-disks — Root Disk, Partition Flag, LVM & SMART Health Probe."""
+"""/usr/lib/ncui/sbin/nc-disks — Disk SMART Probe, User Mounts, fstab Sync & Storage Helper."""
 
+import glob
 import json
 import os
+import pwd
 import re
 import shutil
 import subprocess
@@ -11,11 +13,36 @@ import tempfile
 import time
 
 SMART_CACHE_PATH = os.environ.get("NC_DISKS_CACHE", "/var/lib/ncui/disks-smart.json")
+DISKS_CONF_PATH = os.environ.get("NC_DISKS_CONF", "/etc/ncui/disks.json")
+FSTAB_PATH = os.environ.get("NC_DISKS_FSTAB", "/etc/fstab")
+MOUNTINFO_PATH = os.environ.get("NC_DISKS_MOUNTINFO", "/proc/self/mountinfo")
+
 LSBLK_COLS = (
     "NAME,KNAME,PATH,PKNAME,TYPE,SIZE,FSTYPE,FSVER,LABEL,PARTLABEL,"
-    "PARTTYPE,PARTFLAGS,UUID,PARTUUID,MOUNTPOINTS,FSUSE%,FSAVAIL,FSUSED,"
-    "MODEL,SERIAL,TRAN,ROTA,PTTYPE,RM,RO,STATE"
+    "PARTTYPE,PARTTYPENAME,PARTFLAGS,UUID,PARTUUID,MOUNTPOINTS,FSUSE%,FSAVAIL,FSUSED,"
+    "MODEL,SERIAL,TRAN,ROTA,PTTYPE,RM,RO,HOTPLUG,STATE"
 )
+
+_PROTECTED_EXACT = {
+    "/", "/boot", "/efi", "/boot/efi", "/home", "/var", "/usr", "/opt",
+    "/srv", "/tmp", "/etc", "/root", "/dev", "/proc", "/sys", "/run",
+    "[SWAP]", "SWAP",
+}
+_PROTECTED_PREFIXES = (
+    "/var/", "/boot/", "/efi/", "/usr/", "/etc/", "/proc/", "/sys/", "/dev/", "/run/ncui-",
+)
+_KNOWN_USER_FS = {
+    "ntfs", "ntfs3", "vfat", "fat", "msdos", "exfat",
+    "ext4", "ext3", "ext2", "btrfs", "xfs", "f2fs", "iso9660", "udf",
+}
+_POSIX_FS = {"ext4", "ext3", "ext2", "btrfs", "xfs", "f2fs"}
+
+_VOL_ID_RE = re.compile(r"^(?:PARTUUID=)?[A-Za-z0-9_-]{4,64}$")
+_DEV_PATH_RE = re.compile(r"^/dev/[a-zA-Z0-9._/-]{1,64}$")
+_DISK_NAME_RE = re.compile(r"^[a-zA-Z0-9._-]{1,32}$")
+_MP_RE = re.compile(r"^/[a-zA-Z0-9_./-]{1,96}$")
+_ALIAS_RE = re.compile(r"^[^/\\\"\x00-\x1f]{1,40}$")
+_EXTRA_OPTS_RE = re.compile(r"^[a-zA-Z0-9_.,=:-]{0,96}$")
 
 
 def _run_json(cmd: list[str], timeout: float = 4.0) -> dict | None:
@@ -94,7 +121,6 @@ def _extract_smart(dev_path: str) -> dict:
         info["unsafe_shutdowns"] = _parse_int(nvme.get("unsafe_shutdowns"))
         duw = _parse_int(nvme.get("data_units_written"))
         if duw is not None:
-            # NVMe data_units_written is in units of 1000 * 512 bytes = 512000 bytes
             info["bytes_written"] = duw * 512000
         m_err = _parse_int(nvme.get("media_errors")) or 0
         info["bad_detail"]["media"] = m_err
@@ -120,7 +146,6 @@ def _extract_smart(dev_path: str) -> dict:
             elif aid == 187:
                 rep_unc = rval
             elif aid in (190, 194) and info["temp_c"] is None:
-                # Mask off min/max packed high bytes in ATA temperature attributes
                 t_cand = rval & 0xFF
                 if 0 < t_cand < 120:
                     info["temp_c"] = t_cand
@@ -195,7 +220,7 @@ def probe_all() -> dict:
         for pnode, flgs in _extract_sfdisk_flags(path).items():
             part_flags[pnode] = flgs
 
-    payload = {
+    return {
         "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "timestamp": int(time.time()),
         "disks": disks_smart,
@@ -203,17 +228,16 @@ def probe_all() -> dict:
         "vgs": ((vgs_json or {}).get("report") or [{}])[0].get("vg", []) if isinstance(vgs_json, dict) else [],
         "lvs": ((lvs_json or {}).get("report") or [{}])[0].get("lv", []) if isinstance(lvs_json, dict) else [],
     }
-    return payload
 
 
-def write_cache_atomic(payload: dict, target: str) -> None:
-    d = os.path.dirname(target) or "/var/lib/ncui"
+def _atomic_write_text(target: str, text: str, mode: int = 0o644) -> None:
+    d = os.path.dirname(target) or "."
     os.makedirs(d, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".disks_smart_", dir=d)
+    fd, tmp = tempfile.mkstemp(prefix=".nc_disks_", dir=d)
     try:
-        os.fchmod(fd, 0o644)
+        os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2)
+            f.write(text)
         try:
             os.chown(tmp, 0, 0)
         except OSError:
@@ -227,10 +251,1080 @@ def write_cache_atomic(payload: dict, target: str) -> None:
         raise
 
 
+def write_cache_atomic(payload: dict, target: str) -> None:
+    _atomic_write_text(target, json.dumps(payload, indent=2), mode=0o644)
+
+
+def _resolve_calling_user(fallback: dict | None = None) -> tuple[int, int, str]:
+    uid_raw = os.environ.get("SUDO_UID") or os.environ.get("PKEXEC_UID")
+    if uid_raw and uid_raw.isdigit() and int(uid_raw) > 0:
+        try:
+            pw = pwd.getpwuid(int(uid_raw))
+            return pw.pw_uid, pw.pw_gid, pw.pw_dir
+        except KeyError:
+            pass
+    uname = os.environ.get("SUDO_USER")
+    if uname and uname != "root":
+        try:
+            pw = pwd.getpwnam(uname)
+            return pw.pw_uid, pw.pw_gid, pw.pw_dir
+        except KeyError:
+            pass
+    if fallback and _parse_int(fallback.get("uid")) and _parse_int(fallback.get("uid")) > 0:
+        u = int(fallback["uid"])
+        g = _parse_int(fallback.get("gid")) or u
+        h = str(fallback.get("user_home") or "")
+        if not h:
+            try:
+                h = pwd.getpwuid(u).pw_dir
+            except KeyError:
+                h = ""
+        return u, g, h
+    if os.geteuid() != 0:
+        try:
+            pw = pwd.getpwuid(os.geteuid())
+            return pw.pw_uid, pw.pw_gid, pw.pw_dir
+        except KeyError:
+            pass
+    for pw in pwd.getpwall():
+        if 1000 <= pw.pw_uid < 60000 and pw.pw_dir.startswith("/home/"):
+            return pw.pw_uid, pw.pw_gid, pw.pw_dir
+    return 0, 0, "/root"
+
+
+def _load_conf() -> dict:
+    base = {
+        "settings": {
+            "base_mountpoint": "/mnt",
+            "visibility": "both",
+            "symlink_dir": "~/Disks",
+        },
+        "volumes": {},
+    }
+    if not os.path.isfile(DISKS_CONF_PATH):
+        return base
+    try:
+        with open(DISKS_CONF_PATH, "r", encoding="utf-8", errors="ignore") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict):
+            st = raw.get("settings")
+            if isinstance(st, dict):
+                base["settings"].update(st)
+            vols = raw.get("volumes")
+            if isinstance(vols, dict):
+                base["volumes"] = vols
+    except Exception:
+        pass
+    return base
+
+
+def _save_conf(conf: dict) -> None:
+    _atomic_write_text(DISKS_CONF_PATH, json.dumps(conf, indent=2) + "\n", mode=0o644)
+
+
+def _expand_user_path(raw: str, user_home: str) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if s == "~":
+        return user_home or s
+    if s.startswith("~/") and user_home:
+        return os.path.join(user_home.rstrip("/"), s[2:])
+    return s
+
+
+def _is_protected_mount(mp: str) -> bool:
+    norm = (mp or "").rstrip("/") or "/"
+    if norm in _PROTECTED_EXACT:
+        return True
+    return any(norm.startswith(p) for p in _PROTECTED_PREFIXES)
+
+
+def _validate_user_mp(mp: str, user_home: str = "") -> tuple[bool, str]:
+    s = (mp or "").strip().rstrip("/")
+    if not s or ".." in s or not _MP_RE.match(s):
+        return False, f"Invalid mountpoint: {mp}"
+    if _is_protected_mount(s):
+        return False, f"Refusing protected system path: {s}"
+    if user_home and s == user_home.rstrip("/"):
+        return False, f"Refusing home root as mountpoint: {s}"
+    return True, s
+
+
+def _read_mountinfo() -> list[tuple[str, str, str]]:
+    """Return list of `(mountpoint, fstype, source)` from mountinfo."""
+    out: list[tuple[str, str, str]] = []
+    if not os.path.isfile(MOUNTINFO_PATH):
+        return out
+    try:
+        with open(MOUNTINFO_PATH, "r", encoding="utf-8", errors="ignore") as f:
+            for ln in f:
+                if " - " not in ln:
+                    continue
+                left, right = ln.split(" - ", 1)
+                lp = left.split()
+                rp = right.split()
+                if len(lp) >= 5 and len(rp) >= 2:
+                    mp = lp[4].replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\")
+                    out.append((mp, rp[0].lower(), rp[1]))
+    except Exception:
+        pass
+    return out
+
+
+def _is_mounted_path(mp: str) -> bool:
+    norm = (mp or "").rstrip("/") or "/"
+    return any((m.rstrip("/") or "/") == norm for m, _, _ in _read_mountinfo())
+
+
+def _flatten_lsblk() -> tuple[list[dict], dict[str, list[dict]]]:
+    data = _run_json(["lsblk", "-J", "-b", "-o", LSBLK_COLS], timeout=3.0) or {}
+    flat: list[dict] = []
+    by_disk: dict[str, list[dict]] = {}
+
+    def _walk(node: dict, disk_name: str, is_disk: bool = False) -> bool:
+        mps = [str(m) for m in (node.get("mountpoints") or []) if m]
+        prot_self = any(_is_protected_mount(m) for m in mps)
+        prot_child = False
+        children = node.get("children") or []
+        sub_nodes: list[dict] = []
+        for ch in children:
+            if _walk(ch, disk_name, False):
+                prot_child = True
+            sub_nodes.append(ch)
+        item = {
+            "name": str(node.get("name") or ""),
+            "kname": str(node.get("kname") or ""),
+            "path": str(node.get("path") or ""),
+            "pkname": str(node.get("pkname") or ""),
+            "disk": disk_name,
+            "is_disk": is_disk,
+            "type": str(node.get("type") or ""),
+            "fstype": str(node.get("fstype") or "").lower(),
+            "label": str(node.get("label") or node.get("partlabel") or ""),
+            "parttypename": str(node.get("parttypename") or ""),
+            "uuid": str(node.get("uuid") or ""),
+            "partuuid": str(node.get("partuuid") or ""),
+            "mountpoints": mps,
+            "tran": str(node.get("tran") or "").lower(),
+            "rm": bool(node.get("rm")),
+            "hotplug": bool(node.get("hotplug")),
+            "ro": bool(node.get("ro")),
+            "protected": bool(prot_self or prot_child),
+        }
+        flat.append(item)
+        by_disk.setdefault(disk_name, []).append(item)
+        return item["protected"]
+
+    for top in data.get("blockdevices") or []:
+        if not isinstance(top, dict):
+            continue
+        dname = str(top.get("name") or "")
+        if dname.startswith(("zram", "loop", "ram")):
+            continue
+        _walk(top, dname, True)
+    return flat, by_disk
+
+
+def _find_node(flat: list[dict], vol_id: str = "", dev_path: str = "") -> dict | None:
+    if vol_id:
+        if vol_id.startswith("PARTUUID="):
+            pu = vol_id.split("=", 1)[1].lower()
+            for n in flat:
+                if n["partuuid"].lower() == pu:
+                    return n
+        else:
+            for n in flat:
+                if n["uuid"].lower() == vol_id.lower():
+                    return n
+    if dev_path:
+        for n in flat:
+            if n["path"] == dev_path or n["name"] == dev_path:
+                return n
+    return None
+
+
+def _default_alias_slug(node: dict | None, vol_id: str) -> tuple[str, str]:
+    if node:
+        lbl = str(node.get("label") or "").strip()
+        ptn = str(node.get("parttypename") or "").lower()
+        fst = str(node.get("fstype") or "").lower()
+        ptag_m = re.search(r"(p?\d+)$", node["name"])
+        ptag_s = ptag_m.group(1) if ptag_m else node["name"].lower()
+        if lbl and lbl.lower() not in ("basic data partition", "efi system partition", "microsoft reserved partition"):
+            slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", lbl.lower()).strip("-") or node["name"]
+            return lbl[:40], slug[:32]
+        if fst in ("ntfs", "ntfs3") and "basic data" in ptn and "recovery" not in ptn:
+            return "Windows", "windows"
+        if "recovery" in ptn:
+            return "WinRE", f"winre-{ptag_s}"
+        if "efi" in ptn:
+            return "EFI", f"efi-{ptag_s}"
+        return node["name"], node["name"].lower()
+    short = vol_id.replace("PARTUUID=", "")[:8] or "disk"
+    return f"Disk-{short}", f"disk-{short}"
+
+
+def _ntfs_driver() -> str:
+    try:
+        with open("/proc/filesystems", "r", encoding="utf-8", errors="ignore") as f:
+            if "ntfs3" in f.read():
+                return "ntfs3"
+    except OSError:
+        pass
+    if shutil.which("modprobe"):
+        res = subprocess.run(["modprobe", "ntfs3"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if res.returncode == 0:
+            return "ntfs3"
+    if shutil.which("ntfs-3g") or shutil.which("mount.ntfs-3g"):
+        return "ntfs-3g"
+    return "ntfs3"
+
+
+def _safe_gvfs_name(alias: str) -> str:
+    safe = re.sub(r"[,:\s]+", "_", str(alias or "Disk").strip())
+    return safe[:36] or "Disk"
+
+
+def build_mount_spec(
+    fstype: str,
+    *,
+    uid: int,
+    gid: int,
+    rw_mode: str = "rw",
+    alias: str = "Disk",
+    visibility: str = "both",
+    extra_opts: str = "",
+    for_fstab: bool = False,
+) -> tuple[str, str]:
+    """Return `(mount_type, options_csv)` for manual mount or `/etc/fstab`."""
+    fs = (fstype or "").lower().strip()
+    ro = (rw_mode == "ro") or (fs in ("iso9660", "udf"))
+    mode_opt = "ro" if ro else "rw"
+    opts: list[str] = [mode_opt, "noatime", "nosuid", "nodev"]
+    if for_fstab:
+        opts.extend(["nofail", "x-systemd.device-timeout=5s"])
+
+    dmask = "0222" if ro else "0022"
+    fmask = "0333" if ro else "0133"
+
+    if fs in ("ntfs", "ntfs3"):
+        mtype = _ntfs_driver()
+        opts.extend([f"uid={uid}", f"gid={gid}", f"dmask={dmask}", f"fmask={fmask}", "iocharset=utf8"])
+        if mtype == "ntfs3":
+            opts.append("windows_names")
+    elif fs in ("vfat", "fat", "msdos"):
+        mtype = "vfat"
+        opts.extend([f"uid={uid}", f"gid={gid}", f"dmask={dmask}", f"fmask={fmask}", "utf8"])
+    elif fs == "exfat":
+        mtype = "exfat"
+        opts.extend([f"uid={uid}", f"gid={gid}", f"dmask={dmask}", f"fmask={fmask}", "iocharset=utf8"])
+    else:
+        mtype = fs or "auto"
+
+    if visibility in ("filemanager", "both"):
+        opts.extend(["x-gvfs-show", f"x-gvfs-name={_safe_gvfs_name(alias)}"])
+
+    if extra_opts:
+        for tok in extra_opts.split(","):
+            t_s = tok.strip()
+            if t_s and t_s not in opts:
+                opts.append(t_s)
+
+    return mtype, ",".join(opts)
+
+
+def _sync_user_symlinks(conf: dict, fallback_uid: int, fallback_gid: int, fallback_home: str) -> None:
+    st = conf.get("settings") or {}
+    vis = str(st.get("visibility") or "both").lower()
+    sym_raw = str(st.get("symlink_dir") or "~/Disks")
+    uid, gid, uhome = _resolve_calling_user({"uid": fallback_uid, "gid": fallback_gid, "user_home": fallback_home})
+    if not uhome or not os.path.isdir(uhome):
+        return
+    sym_dir = _expand_user_path(sym_raw, uhome).rstrip("/")
+    if not sym_dir or _is_protected_mount(sym_dir):
+        return
+
+    active_mps = {m.rstrip("/") or "/" for m, _, _ in _read_mountinfo()}
+    desired: dict[str, str] = {}
+    if vis in ("symlink", "both"):
+        for vcfg in (conf.get("volumes") or {}).values():
+            if not isinstance(vcfg, dict):
+                continue
+            mp = str(vcfg.get("mountpoint") or "").rstrip("/")
+            if not mp:
+                continue
+            if mp in active_mps or bool(vcfg.get("automount")):
+                name = _safe_gvfs_name(str(vcfg.get("alias") or os.path.basename(mp)))
+                desired[name] = mp
+
+    if os.path.isdir(sym_dir):
+        for entry in os.listdir(sym_dir):
+            ep = os.path.join(sym_dir, entry)
+            if os.path.islink(ep) and entry not in desired:
+                try:
+                    os.unlink(ep)
+                except OSError:
+                    pass
+
+    if desired:
+        os.makedirs(sym_dir, mode=0o755, exist_ok=True)
+        try:
+            os.chown(sym_dir, uid, gid)
+        except OSError:
+            pass
+        for name, target in desired.items():
+            lp = os.path.join(sym_dir, name)
+            if os.path.islink(lp):
+                if os.readlink(lp) != target:
+                    os.unlink(lp)
+                    os.symlink(target, lp)
+                    try:
+                        os.lchown(lp, uid, gid)
+                    except OSError:
+                        pass
+            elif not os.path.exists(lp):
+                os.symlink(target, lp)
+                try:
+                    os.lchown(lp, uid, gid)
+                except OSError:
+                    pass
+    elif os.path.isdir(sym_dir):
+        try:
+            if not os.listdir(sym_dir):
+                os.rmdir(sym_dir)
+        except OSError:
+            pass
+
+
+def _spec_for_vol_id(vol_id: str) -> str:
+    if vol_id.startswith("PARTUUID="):
+        return vol_id
+    return f"UUID={vol_id}"
+
+
+def sync_fstab(conf: dict, flat_nodes: list[dict] | None = None) -> tuple[bool, str]:
+    """Atomically synchronize `# ncui-disk:<id>` entries in FSTAB_PATH without touching any other line."""
+    lines: list[str] = []
+    if os.path.isfile(FSTAB_PATH):
+        with open(FSTAB_PATH, "r", encoding="utf-8", errors="ignore") as f:
+            lines = f.read().splitlines()
+
+    kept: list[str] = []
+    manual_specs: set[str] = set()
+    manual_mps: set[str] = set()
+    for ln in lines:
+        if "# ncui-disk:" in ln:
+            continue
+        kept.append(ln)
+        stripped = ln.split("#", 1)[0].strip()
+        if stripped:
+            parts = stripped.split()
+            if len(parts) >= 2:
+                manual_specs.add(parts[0])
+                manual_mps.add(parts[1].rstrip("/") or "/")
+
+    st = conf.get("settings") or {}
+    vis = str(st.get("visibility") or "both").lower()
+    vols = conf.get("volumes") or {}
+    if flat_nodes is None:
+        flat_nodes, _ = _flatten_lsblk()
+
+    managed_lines: list[str] = []
+    for vol_id, vcfg in sorted(vols.items()):
+        if not isinstance(vcfg, dict) or not vcfg.get("automount"):
+            continue
+        spec = _spec_for_vol_id(vol_id)
+        mp = str(vcfg.get("mountpoint") or "").rstrip("/")
+        uid, gid, uhome = _resolve_calling_user(vcfg)
+        ok_mp, clean_mp = _validate_user_mp(mp, uhome)
+        if not ok_mp:
+            return False, clean_mp
+        if spec in manual_specs or clean_mp in manual_mps:
+            return False, f"Conflict with existing manual /etc/fstab entry for {spec} or {clean_mp}"
+
+        node = _find_node(flat_nodes, vol_id=vol_id)
+        fst = (node["fstype"] if node else "") or str(vcfg.get("fstype") or "")
+        if not fst:
+            return False, f"Cannot determine filesystem type for {vol_id}"
+        mtype, mopts = build_mount_spec(
+            fst,
+            uid=uid,
+            gid=gid,
+            rw_mode=str(vcfg.get("rw_mode") or "rw"),
+            alias=str(vcfg.get("alias") or os.path.basename(clean_mp)),
+            visibility=vis,
+            extra_opts=str(vcfg.get("extra_opts") or ""),
+            for_fstab=True,
+        )
+        if os.geteuid() == 0 or os.access(os.path.dirname(clean_mp) or "/", os.W_OK):
+            os.makedirs(clean_mp, mode=0o755, exist_ok=True)
+        managed_lines.append(f"{spec}  {clean_mp}  {mtype}  {mopts}  0  0  # ncui-disk:{vol_id}")
+
+    while kept and kept[-1] == "":
+        kept.pop()
+    out_lines = kept + ([""] + managed_lines if managed_lines else [])
+    new_text = "\n".join(out_lines) + "\n"
+
+    if os.path.isfile(FSTAB_PATH):
+        try:
+            with open(FSTAB_PATH, "r", encoding="utf-8", errors="ignore") as f:
+                old_text = f.read()
+            if old_text == new_text:
+                return True, "FSTAB_UNCHANGED"
+            _atomic_write_text(f"{FSTAB_PATH}.ncui.bak", old_text, mode=0o644)
+        except OSError:
+            pass
+
+    _atomic_write_text(FSTAB_PATH, new_text, mode=0o644)
+    if FSTAB_PATH == "/etc/fstab" and shutil.which("systemctl"):
+        subprocess.run(["systemctl", "daemon-reload"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0)
+    return True, "FSTAB_SYNCED"
+
+
+def _mount_node(node: dict, vcfg: dict, conf: dict, uid: int, gid: int, uhome: str) -> tuple[bool, str, bool]:
+    """Mount `node` at configured mountpoint; return `(ok, message, ro_fallback)`."""
+    if node.get("protected"):
+        return False, f"Refusing protected system device {node['path']}", False
+    fst = str(node.get("fstype") or "").lower()
+    if fst not in _KNOWN_USER_FS:
+        return False, f"Unsupported or non-mountable filesystem: {fst or 'none'}", False
+
+    st = conf.get("settings") or {}
+    vis = str(st.get("visibility") or "both").lower()
+    base_mp = str(st.get("base_mountpoint") or "/mnt").rstrip("/") or "/mnt"
+    def_alias, def_slug = _default_alias_slug(node, str(vcfg.get("id") or ""))
+    alias = str(vcfg.get("alias") or def_alias)
+    raw_mp = str(vcfg.get("mountpoint") or os.path.join(base_mp, def_slug))
+    mp = _expand_user_path(raw_mp, uhome)
+    ok_mp, clean_mp = _validate_user_mp(mp, uhome)
+    if not ok_mp:
+        return False, clean_mp, False
+
+    if _is_mounted_path(clean_mp):
+        return True, clean_mp, False
+    for existing_mp in node.get("mountpoints") or []:
+        if existing_mp and not _is_protected_mount(existing_mp):
+            return True, existing_mp, False
+
+    if os.path.exists(clean_mp):
+        if not os.path.isdir(clean_mp):
+            return False, f"Target path is not a directory: {clean_mp}", False
+        if os.listdir(clean_mp):
+            return False, f"Target mountpoint is not empty: {clean_mp}", False
+    else:
+        os.makedirs(clean_mp, mode=0o755, exist_ok=True)
+        if fst in _POSIX_FS:
+            try:
+                os.chown(clean_mp, uid, gid)
+            except OSError:
+                pass
+
+    rw_mode = str(vcfg.get("rw_mode") or "rw")
+    extra_opts = str(vcfg.get("extra_opts") or "")
+    mtype, mopts = build_mount_spec(
+        fst, uid=uid, gid=gid, rw_mode=rw_mode, alias=alias, visibility=vis, extra_opts=extra_opts, for_fstab=False
+    )
+    res = subprocess.run(
+        ["mount", "-t", mtype, "-o", mopts, node["path"], clean_mp],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=10.0,
+    )
+    if res.returncode == 0 and _is_mounted_path(clean_mp):
+        return True, clean_mp, False
+
+    # Safe Windows Fast Startup / Dirty NTFS fallback -> mount read-only cleanly
+    if fst in ("ntfs", "ntfs3") and rw_mode == "rw":
+        mtype_ro, mopts_ro = build_mount_spec(
+            fst, uid=uid, gid=gid, rw_mode="ro", alias=alias, visibility=vis, extra_opts=extra_opts, for_fstab=False
+        )
+        res_ro = subprocess.run(
+            ["mount", "-t", mtype_ro, "-o", mopts_ro, node["path"], clean_mp],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=10.0,
+        )
+        if res_ro.returncode == 0 and _is_mounted_path(clean_mp):
+            return True, clean_mp, True
+
+    err_msg = (res.stdout or "").strip() or f"mount exited {res.returncode}"
+    return False, err_msg, False
+
+
+def _umount_node(node: dict, vcfg: dict, conf: dict) -> tuple[bool, str]:
+    if node.get("protected"):
+        return False, f"Refusing to unmount protected system device {node['path']}"
+    mps = [m for m in (node.get("mountpoints") or []) if m]
+    if not mps:
+        return True, "Already unmounted"
+    for mp in mps:
+        if _is_protected_mount(mp):
+            return False, f"Refusing protected system mountpoint {mp}"
+    for mp in mps:
+        res = subprocess.run(["umount", mp], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10.0)
+        if res.returncode != 0:
+            return False, (res.stdout or "").strip() or f"Failed to unmount {mp}"
+        if _is_mounted_path(mp):
+            return False, f"{mp} still mounted"
+        if not vcfg.get("automount") and mp.startswith(("/mnt/", "/run/media/")):
+            try:
+                if os.path.isdir(mp) and not os.listdir(mp):
+                    os.rmdir(mp)
+            except OSError:
+                pass
+    return True, mps[0]
+
+
+def _parse_kv_stdin() -> dict[str, str]:
+    out: dict[str, str] = {}
+    for ln in sys.stdin.read().splitlines():
+        if "=" not in ln:
+            continue
+        k, v = ln.split("=", 1)
+        out[k.strip()] = v.strip()
+    return out
+
+
+def _handle_op_stdin() -> int:
+    kv = _parse_kv_stdin()
+    op = kv.get("op", "").lower()
+    vol_id = kv.get("id", "")
+    dev_path = kv.get("dev", "")
+    if vol_id and not _VOL_ID_RE.match(vol_id):
+        print(f"Invalid volume ID: {vol_id}", file=sys.stderr)
+        return 2
+    if dev_path and not _DEV_PATH_RE.match(dev_path):
+        print(f"Invalid device path: {dev_path}", file=sys.stderr)
+        return 2
+
+    conf = _load_conf()
+    flat, by_disk = _flatten_lsblk()
+    node = _find_node(flat, vol_id=vol_id, dev_path=dev_path) if (vol_id or dev_path) else None
+    if not vol_id and node:
+        if node.get("uuid"):
+            vol_id = node["uuid"]
+        elif node.get("partuuid"):
+            vol_id = f"PARTUUID={node['partuuid']}"
+
+    stored_vcfg = dict((conf.get("volumes") or {}).get(vol_id, {})) if vol_id else {}
+    uid, gid, uhome = _resolve_calling_user(stored_vcfg)
+
+    if op == "mount":
+        if not node:
+            print("Block device not found", file=sys.stderr)
+            return 1
+        vcfg = dict(stored_vcfg)
+        vcfg["id"] = vol_id
+        ok, msg, ro_fb = _mount_node(node, vcfg, conf, uid, gid, uhome)
+        _sync_user_symlinks(conf, uid, gid, uhome)
+        if not ok:
+            print(msg, file=sys.stderr)
+            return 1
+        print(f"{'DISKS_RO_FALLBACK' if ro_fb else 'DISKS_MOUNTED'}|{msg}")
+        return 0
+
+    if op == "umount":
+        if not node:
+            print("Block device not found", file=sys.stderr)
+            return 1
+        ok, msg = _umount_node(node, stored_vcfg, conf)
+        _sync_user_symlinks(conf, uid, gid, uhome)
+        if not ok:
+            print(msg, file=sys.stderr)
+            return 1
+        print(f"DISKS_UMOUNTED|{msg}")
+        return 0
+
+    if op == "remount":
+        if not node:
+            print("Block device not found", file=sys.stderr)
+            return 1
+        if node.get("mountpoints"):
+            ok_u, msg_u = _umount_node(node, stored_vcfg, conf)
+            if not ok_u:
+                print(msg_u, file=sys.stderr)
+                return 1
+            flat, _ = _flatten_lsblk()
+            node = _find_node(flat, vol_id=vol_id, dev_path=dev_path) or node
+        vcfg = dict(stored_vcfg)
+        vcfg["id"] = vol_id
+        ok_m, msg_m, ro_fb = _mount_node(node, vcfg, conf, uid, gid, uhome)
+        _sync_user_symlinks(conf, uid, gid, uhome)
+        if not ok_m:
+            print(msg_m, file=sys.stderr)
+            return 1
+        print(f"{'DISKS_RO_FALLBACK' if ro_fb else 'DISKS_MOUNTED'}|{msg_m}")
+        return 0
+
+    if op == "config":
+        st = conf.setdefault("settings", {})
+        if "base_mountpoint" in kv:
+            bmp = _expand_user_path(kv["base_mountpoint"], uhome)
+            ok_b, clean_b = _validate_user_mp(bmp, uhome)
+            if not ok_b:
+                print(clean_b, file=sys.stderr)
+                return 2
+            st["base_mountpoint"] = clean_b
+        if "visibility" in kv:
+            vis = kv["visibility"].lower()
+            if vis not in ("both", "symlink", "filemanager", "none"):
+                print(f"Invalid visibility: {vis}", file=sys.stderr)
+                return 2
+            st["visibility"] = vis
+        if "symlink_dir" in kv:
+            sd = kv["symlink_dir"].strip()
+            exp_sd = _expand_user_path(sd, uhome)
+            if not sd or ".." in sd or not _MP_RE.match(exp_sd) or _is_protected_mount(exp_sd):
+                print(f"Invalid symlink directory: {sd}", file=sys.stderr)
+                return 2
+            st["symlink_dir"] = sd
+
+        need_remount = False
+        if vol_id:
+            if node and node.get("protected"):
+                print("Refusing protected system volume", file=sys.stderr)
+                return 1
+            vols = conf.setdefault("volumes", {})
+            vcfg = dict(vols.get(vol_id) or {})
+            def_alias, def_slug = _default_alias_slug(node, vol_id)
+            if not vcfg.get("alias"):
+                vcfg["alias"] = def_alias
+            if not vcfg.get("mountpoint"):
+                vcfg["mountpoint"] = os.path.join(str(st.get("base_mountpoint") or "/mnt"), def_slug)
+            if node and node.get("fstype"):
+                vcfg["fstype"] = node["fstype"]
+            elif "fstype" in kv and kv["fstype"].lower() in _KNOWN_USER_FS:
+                vcfg["fstype"] = kv["fstype"].lower()
+
+            if "alias" in kv and kv["alias"]:
+                if not _ALIAS_RE.match(kv["alias"]):
+                    print("Invalid volume alias", file=sys.stderr)
+                    return 2
+                if kv["alias"] != vcfg.get("alias"):
+                    need_remount = True
+                vcfg["alias"] = kv["alias"]
+            if "mountpoint" in kv and kv["mountpoint"]:
+                exp_mp = _expand_user_path(kv["mountpoint"], uhome)
+                ok_mp, clean_mp = _validate_user_mp(exp_mp, uhome)
+                if not ok_mp:
+                    print(clean_mp, file=sys.stderr)
+                    return 2
+                if clean_mp != vcfg.get("mountpoint"):
+                    need_remount = True
+                vcfg["mountpoint"] = clean_mp
+            if "automount" in kv:
+                vcfg["automount"] = kv["automount"].lower() in ("1", "true", "yes", "on")
+            if "rw_mode" in kv:
+                rwm = kv["rw_mode"].lower()
+                if rwm not in ("rw", "ro"):
+                    print("Invalid rw_mode", file=sys.stderr)
+                    return 2
+                if rwm != vcfg.get("rw_mode", "rw"):
+                    need_remount = True
+                vcfg["rw_mode"] = rwm
+            if "extra_opts" in kv:
+                eo = kv["extra_opts"].strip()
+                if not _EXTRA_OPTS_RE.match(eo):
+                    print("Invalid mount options", file=sys.stderr)
+                    return 2
+                if eo != vcfg.get("extra_opts", ""):
+                    need_remount = True
+                vcfg["extra_opts"] = eo
+
+            if uid > 0:
+                vcfg["uid"] = uid
+                vcfg["gid"] = gid
+                vcfg["user_home"] = uhome
+            vols[vol_id] = vcfg
+
+        ok_f, msg_f = sync_fstab(conf, flat)
+        if not ok_f:
+            print(msg_f, file=sys.stderr)
+            return 1
+        _save_conf(conf)
+
+        if node and node.get("mountpoints") and (need_remount or "visibility" in kv):
+            ok_u, msg_u = _umount_node(node, stored_vcfg, conf)
+            if not ok_u:
+                _sync_user_symlinks(conf, uid, gid, uhome)
+                print(f"DISKS_CFG_SAVED_BUSY|{msg_u}")
+                return 0
+            flat, _ = _flatten_lsblk()
+            node = _find_node(flat, vol_id=vol_id, dev_path=dev_path) or node
+            v_cur = dict((conf.get("volumes") or {}).get(vol_id, {}))
+            v_cur["id"] = vol_id
+            ok_m, msg_m, ro_fb = _mount_node(node, v_cur, conf, uid, gid, uhome)
+            _sync_user_symlinks(conf, uid, gid, uhome)
+            if not ok_m:
+                print(msg_m, file=sys.stderr)
+                return 1
+            print(f"{'DISKS_RO_FALLBACK' if ro_fb else 'DISKS_CFG_APPLIED'}|{msg_m}")
+            return 0
+
+        _sync_user_symlinks(conf, uid, gid, uhome)
+        print("DISKS_CFG_SAVED")
+        return 0
+
+    if op == "reset_vol":
+        if not vol_id:
+            print("Volume ID required", file=sys.stderr)
+            return 2
+        vols = conf.get("volumes") or {}
+        vols.pop(vol_id, None)
+        ok_f, msg_f = sync_fstab(conf, flat)
+        if not ok_f:
+            print(msg_f, file=sys.stderr)
+            return 1
+        _save_conf(conf)
+        _sync_user_symlinks(conf, uid, gid, uhome)
+        print(f"DISKS_RESET|{vol_id}")
+        return 0
+
+    if op == "take_ownership":
+        if not node or not node.get("mountpoints"):
+            print("Mounted volume required", file=sys.stderr)
+            return 1
+        if node.get("protected"):
+            print("Refusing protected system volume", file=sys.stderr)
+            return 1
+        if node["fstype"] not in _POSIX_FS:
+            print("Take ownership applies only to POSIX filesystems", file=sys.stderr)
+            return 1
+        mp = node["mountpoints"][0]
+        if _is_protected_mount(mp) or uid <= 0:
+            print("Refusing protected mountpoint or invalid user", file=sys.stderr)
+            return 1
+        os.chown(mp, uid, gid)
+        os.chmod(mp, 0o755)
+        print(f"DISKS_OWNED|{mp}")
+        return 0
+
+    if op == "trim":
+        if not node or not node.get("mountpoints"):
+            print("Mounted volume required for TRIM", file=sys.stderr)
+            return 1
+        mp = node["mountpoints"][0]
+        if not shutil.which("fstrim"):
+            print("fstrim binary missing", file=sys.stderr)
+            return 1
+        res = subprocess.run(["fstrim", "-v", mp], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30.0)
+        out_s = (res.stdout or "").strip()
+        if res.returncode != 0:
+            print(out_s or "fstrim failed", file=sys.stderr)
+            return 1
+        print(f"DISKS_TRIMMED|{out_s}")
+        return 0
+
+    if op == "eject":
+        dname = kv.get("disk", "").strip()
+        if not _DISK_NAME_RE.match(dname):
+            print("Invalid disk name", file=sys.stderr)
+            return 2
+        d_nodes = by_disk.get(dname) or []
+        d_top = next((n for n in d_nodes if n["is_disk"]), None)
+        if not d_top:
+            print("Disk not found", file=sys.stderr)
+            return 1
+        if not (d_top["rm"] or d_top["hotplug"]):
+            print("Refusing eject on non-removable internal disk", file=sys.stderr)
+            return 1
+        if any(n["protected"] for n in d_nodes):
+            print("Refusing eject on disk with protected system mounts", file=sys.stderr)
+            return 1
+        for n in d_nodes:
+            if n.get("mountpoints"):
+                ok_u, msg_u = _umount_node(n, (conf.get("volumes") or {}).get(n["uuid"], {}), conf)
+                if not ok_u:
+                    print(msg_u, file=sys.stderr)
+                    return 1
+        subprocess.run(["sync"], timeout=10.0)
+        if shutil.which("udisksctl"):
+            res = subprocess.run(["udisksctl", "power-off", "-b", d_top["path"]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10.0)
+            if res.returncode != 0:
+                print((res.stdout or "").strip() or "udisksctl power-off failed", file=sys.stderr)
+                return 1
+        elif shutil.which("blockdev"):
+            subprocess.run(["blockdev", "--flushbufs", d_top["path"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0)
+        _sync_user_symlinks(conf, uid, gid, uhome)
+        print(f"DISKS_EJECTED|{d_top['path']}")
+        return 0
+
+    if op == "luks_unlock":
+        pw = kv.get("passphrase", "")
+        if not node or node["fstype"] != "crypto_luks" or not pw:
+            print("LUKS device and passphrase required", file=sys.stderr)
+            return 2
+        if not shutil.which("cryptsetup"):
+            print("cryptsetup missing", file=sys.stderr)
+            return 1
+        mapper = f"ncui_{re.sub(r'[^a-zA-Z0-9_-]', '_', node['name'])}"
+        res = subprocess.run(
+            ["cryptsetup", "open", node["path"], mapper],
+            input=pw,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=15.0,
+        )
+        if res.returncode != 0:
+            print((res.stdout or "").strip() or "cryptsetup open failed", file=sys.stderr)
+            return 1
+        print(f"DISKS_LUKS_OPEN|/dev/mapper/{mapper}")
+        return 0
+
+    if op == "luks_lock":
+        if not node or node["protected"]:
+            print("Refusing lock on missing or protected LUKS device", file=sys.stderr)
+            return 1
+        # Unmount children and close mapper
+        d_nodes = by_disk.get(node["disk"], [])
+        children = [n for n in d_nodes if n["pkname"] == node["kname"] or n["path"] == node["path"]]
+        target_mapper = ""
+        if node["type"] == "crypt":
+            target_mapper = node["name"]
+            for n in d_nodes:
+                if n["pkname"] == node["kname"] and n.get("mountpoints"):
+                    ok_u, msg_u = _umount_node(n, {}, conf)
+                    if not ok_u:
+                        print(msg_u, file=sys.stderr)
+                        return 1
+            if node.get("mountpoints"):
+                ok_u, msg_u = _umount_node(node, {}, conf)
+                if not ok_u:
+                    print(msg_u, file=sys.stderr)
+                    return 1
+        else:
+            for n in children:
+                if n["type"] == "crypt":
+                    target_mapper = n["name"]
+                    for sub in d_nodes:
+                        if sub["pkname"] == n["kname"] and sub.get("mountpoints"):
+                            ok_u, msg_u = _umount_node(sub, {}, conf)
+                            if not ok_u:
+                                print(msg_u, file=sys.stderr)
+                                return 1
+                    if n.get("mountpoints"):
+                        ok_u, msg_u = _umount_node(n, {}, conf)
+                        if not ok_u:
+                            print(msg_u, file=sys.stderr)
+                            return 1
+        if not target_mapper:
+            print("No unlocked LUKS mapper found", file=sys.stderr)
+            return 1
+        res = subprocess.run(["cryptsetup", "close", target_mapper], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10.0)
+        if res.returncode != 0:
+            print((res.stdout or "").strip() or "cryptsetup close failed", file=sys.stderr)
+            return 1
+        _sync_user_symlinks(conf, uid, gid, uhome)
+        print(f"DISKS_LUKS_CLOSED|{target_mapper}")
+        return 0
+
+    if op == "usb_wake":
+        port = kv.get("port", "").strip()
+        if not re.match(r"^\d+-[0-9.]+$", port):
+            print(f"Invalid USB port: {port}", file=sys.stderr)
+            return 2
+        dev_dir = f"/sys/bus/usb/devices/{port}"
+        if not os.path.isdir(dev_dir):
+            print(f"USB port not present: {port}", file=sys.stderr)
+            return 1
+        is_ms = False
+        bcls_p = os.path.join(dev_dir, "bDeviceClass")
+        if os.path.isfile(bcls_p) and open(bcls_p, "r", encoding="utf-8", errors="ignore").read().strip() == "08":
+            is_ms = True
+        for icls_p in glob.glob(f"{dev_dir}/{port}:*/bInterfaceClass"):
+            if open(icls_p, "r", encoding="utf-8", errors="ignore").read().strip() == "08":
+                is_ms = True
+                break
+        if not is_ms:
+            print(f"Port {port} is not a USB Mass Storage device", file=sys.stderr)
+            return 1
+        auth_p = os.path.join(dev_dir, "authorized")
+        try:
+            if os.path.isfile(auth_p):
+                with open(auth_p, "w", encoding="utf-8") as f:
+                    f.write("0\n")
+                time.sleep(0.25)
+                with open(auth_p, "w", encoding="utf-8") as f:
+                    f.write("1\n")
+                time.sleep(0.35)
+            for scan_p in glob.glob(f"{dev_dir}/{port}:*/host*/scsi_host/host*/scan"):
+                with open(scan_p, "w", encoding="utf-8") as f:
+                    f.write("- - -\n")
+        except OSError as e:
+            print(f"USB wake failed: {e}", file=sys.stderr)
+            return 1
+        if shutil.which("udevadm"):
+            subprocess.run(["udevadm", "settle", "--timeout=4"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(f"DISKS_USB_WOKE|{port}")
+        return 0
+
+    if op == "usb_format":
+        dname = kv.get("disk", "").strip()
+        fmt_fs = kv.get("fstype", "vfat").strip().lower()
+        lbl_raw = kv.get("label", "").strip()
+        if not _DISK_NAME_RE.match(dname) or dname.startswith(("nvme", "vd", "zram", "loop", "dm-", "md")):
+            print(f"Refusing format on non-USB device name: {dname}", file=sys.stderr)
+            return 2
+        if fmt_fs not in ("vfat", "ext4", "exfat", "ntfs"):
+            print(f"Unsupported format filesystem: {fmt_fs}", file=sys.stderr)
+            return 2
+        if lbl_raw and not _ALIAS_RE.match(lbl_raw):
+            print("Invalid volume label", file=sys.stderr)
+            return 2
+        d_nodes = by_disk.get(dname) or []
+        d_top = next((n for n in d_nodes if n["is_disk"]), None)
+        sys_real = os.path.realpath(f"/sys/block/{dname}") if os.path.exists(f"/sys/block/{dname}") else ""
+        if not d_top or not (d_top["rm"] or d_top["hotplug"]) or d_top["tran"] != "usb" or "/usb" not in sys_real:
+            print(f"Safety lock: /dev/{dname} is not a removable USB drive", file=sys.stderr)
+            return 1
+        if any(n["protected"] for n in d_nodes):
+            print(f"Safety lock: /dev/{dname} contains protected system volumes", file=sys.stderr)
+            return 1
+        mkfs_map = {
+            "vfat": "mkfs.vfat",
+            "ext4": "mkfs.ext4",
+            "exfat": "mkfs.exfat",
+            "ntfs": "mkfs.ntfs",
+        }
+        mkfs_bin = shutil.which(mkfs_map[fmt_fs])
+        if not mkfs_bin or not shutil.which("sfdisk") or not shutil.which("wipefs"):
+            print(f"Required formatting tool missing ({mkfs_map[fmt_fs]} / sfdisk / wipefs)", file=sys.stderr)
+            return 1
+        for n in d_nodes:
+            if n.get("mountpoints"):
+                ok_u, msg_u = _umount_node(n, (conf.get("volumes") or {}).get(n["uuid"], {}), conf)
+                if not ok_u:
+                    print(msg_u, file=sys.stderr)
+                    return 1
+        dpath = d_top["path"]
+        subprocess.run(["wipefs", "-a", dpath], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15.0)
+        gpt_type = "0FC63DAF-8483-4772-8E79-3D69D8477DE4" if fmt_fs == "ext4" else "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
+        sf_res = subprocess.run(
+            ["sfdisk", "--wipe", "always", dpath],
+            input=f"label: gpt\n, , {gpt_type}\n",
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=20.0,
+        )
+        if sf_res.returncode != 0:
+            print((sf_res.stdout or "").strip() or "sfdisk partitioning failed", file=sys.stderr)
+            return 1
+        if shutil.which("udevadm"):
+            subprocess.run(["udevadm", "settle", "--timeout=5"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.4)
+        part_path = f"{dpath}p1" if dname[-1].isdigit() else f"{dpath}1"
+        if not os.path.exists(part_path):
+            flat2, by_d2 = _flatten_lsblk()
+            p_cand = next((n["path"] for n in (by_d2.get(dname) or []) if not n["is_disk"]), "")
+            if p_cand:
+                part_path = p_cand
+        if not os.path.exists(part_path):
+            print(f"Partition node {part_path} did not appear after sfdisk", file=sys.stderr)
+            return 1
+        subprocess.run(["wipefs", "-a", part_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10.0)
+        clean_lbl = re.sub(r"[^A-Za-z0-9_-]+", "_", lbl_raw).strip("_")
+        if fmt_fs == "vfat":
+            cmd_mk = [mkfs_bin, "-F", "32"] + (["-n", clean_lbl[:11].upper()] if clean_lbl else []) + [part_path]
+        elif fmt_fs == "ext4":
+            cmd_mk = [mkfs_bin, "-F"] + (["-L", clean_lbl[:16]] if clean_lbl else []) + [part_path]
+        elif fmt_fs == "exfat":
+            cmd_mk = [mkfs_bin] + (["-L", clean_lbl[:15]] if clean_lbl else []) + [part_path]
+        else:
+            cmd_mk = [mkfs_bin, "-Q"] + (["-L", clean_lbl[:32]] if clean_lbl else []) + [part_path]
+        mk_res = subprocess.run(cmd_mk, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60.0)
+        if mk_res.returncode != 0:
+            print((mk_res.stdout or "").strip() or "mkfs failed", file=sys.stderr)
+            return 1
+        if shutil.which("udevadm"):
+            subprocess.run(["udevadm", "settle", "--timeout=5"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _sync_user_symlinks(conf, uid, gid, uhome)
+        print(f"DISKS_FORMATTED|{part_path}")
+        return 0
+
+    if op == "set_label":
+        lbl_raw = kv.get("label", "").strip()
+        if not node or node.get("protected") or node.get("mountpoints"):
+            print("Unmounted non-system volume required to change label", file=sys.stderr)
+            return 1
+        if not lbl_raw or not _ALIAS_RE.match(lbl_raw):
+            print("Invalid filesystem label", file=sys.stderr)
+            return 2
+        clean_lbl = re.sub(r"[^A-Za-z0-9_ -]+", "_", lbl_raw).strip()
+        fst = node["fstype"]
+        if fst in ("vfat", "fat", "msdos") and shutil.which("fatlabel"):
+            lcmd = ["fatlabel", node["path"], clean_lbl[:11].upper()]
+        elif fst in ("ext4", "ext3", "ext2") and shutil.which("e2label"):
+            lcmd = ["e2label", node["path"], clean_lbl[:16]]
+        elif fst == "exfat" and shutil.which("exfatlabel"):
+            lcmd = ["exfatlabel", node["path"], clean_lbl[:15]]
+        elif fst in ("ntfs", "ntfs3") and shutil.which("ntfslabel"):
+            lcmd = ["ntfslabel", node["path"], clean_lbl[:32]]
+        else:
+            print(f"No label tool installed for {fst}", file=sys.stderr)
+            return 1
+        lres = subprocess.run(lcmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10.0)
+        if lres.returncode != 0:
+            print((lres.stdout or "").strip() or "label update failed", file=sys.stderr)
+            return 1
+        if shutil.which("udevadm"):
+            subprocess.run(["udevadm", "settle", "--timeout=3"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print(f"DISKS_LABELED|{clean_lbl}")
+        return 0
+
+    if op == "eject_optical":
+        if not node or node["type"] != "rom":
+            print("Optical ROM device required", file=sys.stderr)
+            return 1
+        if not shutil.which("eject"):
+            print("eject binary missing", file=sys.stderr)
+            return 1
+        if node.get("mountpoints"):
+            ok_u, msg_u = _umount_node(node, {}, conf)
+            if not ok_u:
+                print(msg_u, file=sys.stderr)
+                return 1
+        eres = subprocess.run(["eject", node["path"]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10.0)
+        if eres.returncode != 0:
+            print((eres.stdout or "").strip() or "eject failed", file=sys.stderr)
+            return 1
+        print(f"DISKS_OPTICAL_EJECTED|{node['path']}")
+        return 0
+
+    print(f"Unknown op: {op}", file=sys.stderr)
+    return 2
+
+
+def _handle_automount() -> int:
+    conf = _load_conf()
+    flat, _ = _flatten_lsblk()
+    mounted_cnt = 0
+    for vol_id, vcfg in sorted((conf.get("volumes") or {}).items()):
+        if not isinstance(vcfg, dict) or not vcfg.get("automount"):
+            continue
+        node = _find_node(flat, vol_id=vol_id)
+        if not node or node.get("protected") or node.get("mountpoints"):
+            continue
+        uid, gid, uhome = _resolve_calling_user(vcfg)
+        v_copy = dict(vcfg)
+        v_copy["id"] = vol_id
+        ok, _, _ = _mount_node(node, v_copy, conf, uid, gid, uhome)
+        if ok:
+            mounted_cnt += 1
+    uid, gid, uhome = _resolve_calling_user()
+    _sync_user_symlinks(conf, uid, gid, uhome)
+    print(f"DISKS_AUTOMOUNT|{mounted_cnt}")
+    return 0
+
+
 def main() -> int:
     act = (sys.argv[1] if len(sys.argv) > 1 else "probe").strip().lower()
     if act in ("-h", "--help", "help"):
-        print("Usage: sudo nc-disks [probe|status]")
+        print("Usage: sudo nc-disks [probe|status|op-stdin|automount]")
         return 0
     if act in ("probe", "status", "probe-json"):
         payload = probe_all()
@@ -241,6 +1335,10 @@ def main() -> int:
         else:
             print(f"DISKS_OK|{len(payload['disks'])}")
         return 0
+    if act == "op-stdin":
+        return _handle_op_stdin()
+    if act == "automount":
+        return _handle_automount()
     print(f"Unknown action: {act}", file=sys.stderr)
     return 1
 

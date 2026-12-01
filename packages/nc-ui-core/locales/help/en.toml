@@ -60,9 +60,9 @@ short = "Opens live nftables rules, chain policies, and real-time active network
 verbose = "Builds, audits, and applies least-privilege `nftables` rulesets (`ACCEPT`/`DROP`/`REJECT`), inspects input/forward/output chains, and tracks live sockets."
 
 ["cc:section:power"]
-title = "Power, CPU & Thermals"
-short = "Opens CPU governor/EPP/boost profiles, fan curves, UPS/NUT telemetry, and idle/DPMS timers."
-verbose = "Coordinates high-level power presets (`Performance`/`Balanced`/`Power Saver`) with manual CPU register overrides, NCT6775 PWM curves, kernel VM posture, and EcoFlow NUT monitoring."
+title = "Power & Telemetry"
+short = "Opens CPU governor/EPP/boost profiles, GPU tuning, UPS/NUT telemetry, and the Disk Manager."
+verbose = "Coordinates power presets (`Performance`/`Balanced`/`Power Saver`), manual CPU register overrides, NCT6775 fan curves, EcoFlow NUT monitoring, and `nc-disks` SMART/mount management."
 
 ["cc:section:datetime"]
 title = "Date, Time & Calendar"
@@ -76,13 +76,18 @@ verbose = "Reads local/sync databases cleanly without locking pacman DB, estimat
 
 ["cc:section:auth"]
 title = "Authorization & Security"
-short = "Opens TPM2/LUKS2 enrollment, SSH/GPG keys, Polkit/PAM, USBGuard device policy, and sudoers registry."
-verbose = "Manages Secure Boot (`sbctl`), TPM2 PCR auto-unlock bindings, keyrings, USBGuard allow/block rules, and granular passwordless `ncui-*` `/etc/sudoers.d` helpers."
+short = "Opens TPM2/LUKS2, Bootloader & UKI, SSH/GPG keys, Polkit/PAM, USBGuard device policy, and sudoers registry."
+verbose = "Manages Secure Boot (`sbctl`), Limine bootloader & kernel cmdline, TPM2 PCR auto-unlock bindings, keyrings, USBGuard allow/block rules, and granular passwordless `ncui-*` `/etc/sudoers.d` helpers."
 
 ["cc:section:telemetry"]
-title = "Telemetry, Boot & Recovery"
-short = "Opens live system monitors, Limine bootloader editor, Golden Image recovery, LVM snapshots, Vault backups, and disk inspector."
-verbose = "Centralizes the NC-UI engineering stack: `btop`/`nvtop` monitoring, `limine.conf` UKI management, `nc-rescue`/`nc-golden`, `nc-snap`, `nc-hanoi`, and `nc-disks`."
+title = "Recovery, Snapshots & Backups"
+short = "Opens Golden Image disaster recovery, LVM snapshots, NAS Vault backups, and config history."
+verbose = "Centralizes the NC-UI resilience stack: `nc-rescue`/`nc-golden` live recovery, `nc-snap` LVM snapshots, and `nc-vault`/`nc-hanoi` NAS synchronization."
+
+["cc:section:windows"]
+title = "Windows Tools & Utilities"
+short = "Opens native Windows 365 Cloud PC (FreeRDP 3), RDP monitor topology, virtual ultrawide splits, and dedicated TTY mode."
+verbose = "Configures the optional `nc-windows` suite: FreeRDP 3 hardware streaming, interactive multi-monitor / ultrawide virtual split mapping, isolated Brave Teams VDI, and isolated secondary-TTY Niri sessions."
 
 ["cc:section:settings"]
 title = "Interface & Notification Settings"
@@ -796,10 +801,103 @@ short = "Displays partitions and logical volumes across every detected drive on 
 
 ["cc_sys:vol_sel:*"]
 title = "Inspect Partition / LVM Volume"
-short = "Highlights this partition or LVM logical volume in the vector Disk Inspector map and locks its HUD details."
-verbose = "Click a row in the table—or click directly on any block inside the GParted-style vector map—to highlight the slice, view device path, filesystem, CoW/usage %, mountpoint, and partition/LUKS flags."
+short = "Highlights this partition or LVM logical volume in the vector Disk Inspector map and opens its Volume Inspector card."
+verbose = "Click a row in the table—or click directly on any block inside the GParted-style vector map—to inspect its UUID, mountpoint, user auto-mount settings, and maintenance actions."
 diagram = "disk_luks_lvm"
 diagram_focus = "vol"
+
+["cc_sys:disks_map_mode:*"]
+title = "Switch Topology Map Scope"
+short = "Toggle between a stacked Windows Disk Management view of all connected drives and a focused single-disk view with SMART endurance gauges."
+
+["cc_sys:disks_scope:mountable"]
+title = "Filter User-Mountable Volumes"
+short = "Shows only non-system partitions (Windows NTFS, USB FAT32/exFAT, Linux data, LUKS containers) that can be mounted as user storage."
+
+["cc_sys:vol_mount:*"]
+title = "Mount Volume as User Storage"
+short = "Mounts this partition with your user ownership (`uid`/`gid`), desktop file-manager integration (`x-gvfs-show`), and `~/Disks` symlink."
+verbose = "For Windows NTFS partitions, NC-UI uses the kernel `ntfs3` read-write driver and automatically falls back to safe Read-Only mode if Windows Fast Startup left the filesystem hibernated."
+
+["cc_sys:vol_umount:*"]
+title = "Unmount User Volume"
+short = "Cleanly unmounts this non-system partition and removes temporary `~/Disks` symlinks."
+
+["cc_sys:vol_remount:*"]
+title = "Remount Volume"
+short = "Unmounts and immediately mounts this volume again to apply updated mountpoint, alias, or access mode (`rw`/`ro`) settings."
+
+["cc_sys:vol_auto_toggle:*"]
+title = "Toggle Boot Auto-Mount (`/etc/fstab`)"
+short = "Adds or removes a safe `# ncui-disk` entry in `/etc/fstab` with `nofail,x-systemd.device-timeout=5s` so the drive mounts automatically at boot without ever blocking startup."
+
+["cc_sys:vol_auto_set:*"]
+title = "Set Boot Auto-Mount Mode"
+short = "Choose whether this volume mounts automatically at boot via `/etc/fstab` (`nofail`) or only on manual click."
+
+["cc_sys:vol_rw_set:*"]
+title = "Set Read-Write / Read-Only Mode"
+short = "Switch between Read-Write (`rw`) and Read-Only (`ro`) mounting; Read-Only is recommended for Windows Recovery or EFI partitions."
+
+["cc_sys:vol_edit_alias:*"]
+title = "Edit Volume Alias"
+short = "Sets a friendly display name used in Nautilus (`x-gvfs-name`) and `~/Disks/<Alias>` symlinks."
+
+["cc_sys:vol_edit_mp:*"]
+title = "Edit Custom Target Mountpoint"
+short = "Choose a custom mount path (e.g. `/mnt/windows` or `~/Windows`) instead of the default `/mnt/<alias>`."
+
+["cc_sys:vol_take_own:*"]
+title = "Take Directory Ownership"
+short = "Runs `chown` on a freshly mounted POSIX (`ext4`/`btrfs`/`xfs`) root directory so your regular user can write files immediately."
+
+["cc_sys:vol_trim:*"]
+title = "Run SSD TRIM (`fstrim`)"
+short = "Reclaims unused NAND flash blocks on the mounted SSD/NVMe partition."
+
+["cc_sys:vol_fsck_term:*"]
+title = "Check Filesystem Integrity"
+short = "Opens an embedded terminal running a read-only/interactive filesystem check (`ntfsfix -n` or `fsck -f`) on the unmounted partition."
+
+["cc_sys:disk_cfdisk:*"]
+title = "Launch `cfdisk` Partition Editor"
+short = "Opens `sudo cfdisk` in an embedded terminal to inspect or edit the partition table on this drive."
+
+["cc_sys:disk_eject:*"]
+title = "Safely Eject Removable Drive"
+short = "Unmounts all partitions on this USB/removable drive, flushes write buffers, and powers off the device."
+
+["cc_sys:vol_luks_unlock:*"]
+title = "Unlock Encrypted LUKS2 Volume"
+short = "Prompts for the LUKS2 passphrase and opens the encrypted mapper so its inner filesystem can be mounted."
+
+["cc_sys:vol_luks_lock:*"]
+title = "Lock Encrypted LUKS2 Volume"
+short = "Unmounts any non-system inner filesystem and closes the LUKS2 device-mapper container."
+
+["cc_sys:usb_rescan"]
+title = "Rescan USB & Removable Storage"
+short = "Refreshes USBGuard policy status, sysfs USB storage ports, and connected removable block devices."
+
+["cc_sys:usb_guard:*"]
+title = "Authorize or Block USB Storage (USBGuard)"
+short = "Allows (permanently or for this session) or blocks a USB Mass Storage device intercepted by USBGuard so Linux can enumerate `/dev/sdX`."
+
+["cc_sys:usb_wake:*"]
+title = "Reconnect Standby / Ejected USB Port"
+short = "Resets sysfs USB port authorization and triggers a SCSI host scan to wake up a previously ejected USB drive without unplugging it."
+
+["cc_sys:usb_fmt_toggle:*"]
+title = "Format Removable USB Drive"
+short = "Opens the 2-step safe USB formatter (`FAT32`, `EXT4`, `exFAT`, `NTFS` + custom label), hardware-locked exclusively to removable USB drives."
+
+["cc_sys:usb_label_open:*"]
+title = "Rename Filesystem Label"
+short = "Updates the on-disk filesystem label (`fatlabel`, `e2label`, `exfatlabel`, `ntfslabel`) of an unmounted partition."
+
+["cc_sys:usb_flash_iso:*"]
+title = "Flash Bootable `.iso` / `.img` to USB"
+short = "Prompts for an image file with Tab completion and writes it onto the removable USB drive via `dd status=progress conv=fsync` in an embedded terminal."
 
 # ==============================================================================
 # BAR POPUP -> AUDIO (`panels/wp_audio.py`)

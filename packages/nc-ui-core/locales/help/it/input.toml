@@ -40,6 +40,22 @@ short = "Richiede un click o una scorciatoia da tastiera per spostare il focus t
 title = "Imposta Fattore Scorrimento Mouse"
 short = "Imposta `scroll-factor` (`0.5x`–`2.0x`) nel blocco `mouse` di `~/.config/niri/config.kdl`."
 
+["cc_mouse:wnav:mode:*"]
+title = "Azione Navigazione con Rotella"
+short = "Associa `WheelScrollDown`/`WheelScrollUp` + modificatore in `~/.config/niri/config.kdl` per scorrere colonne, spazi di lavoro o spostare la colonna attiva."
+
+["cc_mouse:wnav:mod:*"]
+title = "Tasto Modificatore Scorrimento"
+short = "Sceglie quale tasto modificatore (`Mod`/`Super`, `Alt`, `Ctrl` o `Mod+Shift`) tenere premuto durante lo scorrimento della rotella."
+
+["cc_mouse:wnav:dir:*"]
+title = "Direzione Navigazione Rotella"
+short = "Inverte l'ordine delle azioni tra `WheelScrollDown` e `WheelScrollUp`."
+
+["cc_mouse:wnav:cd:*"]
+title = "Intervallo (Cooldown) Rotella"
+short = "Imposta `cooldown-ms` sui bind di scorrimento in Niri per evitare salti multipli con rotelle sensibili o a scatto libero."
+
 ["cc_mouse:accel*"]
 title = "Velocità Accelerazione Puntatore (-1.0 a +1.0)"
 short = "Regola `accel-speed` di `libinput` (`-1.00` minima fino a `+1.00` massima) nella sezione `mouse` di `niri`."

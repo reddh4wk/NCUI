@@ -242,6 +242,32 @@ label.module {{
     padding-top: {v_pad}px;
     padding-bottom: {v_pad}px;
 }}
+label.module.nc-glow-static,
+.module-nc.nc-glow-static {{
+    background-clip: padding-box;
+    color: #f7f5fa;
+    background-color: rgba(255, 184, 0, 0.42);
+    background-image: radial-gradient(ellipse closest-side at center, rgba(255, 184, 0, 0.72) 0%, rgba(255, 184, 0, 0.34) 65%, rgba(255, 184, 0, 0.10) 100%);
+    box-shadow: 0 0 2px 0 rgba(255, 184, 0, 0.55), inset 0 0 6px 0 rgba(255, 184, 0, 0.60);
+    text-shadow: 0 0 6px rgba(255, 184, 0, 0.85);
+}}
+label.module.nc-glow-subtle,
+.module-nc.nc-glow-subtle {{
+    background-clip: padding-box;
+    color: #f7f5fa;
+    background-color: rgba(255, 184, 0, 0.16);
+    background-image: none;
+    box-shadow: inset 0 0 0 1px rgba(255, 184, 0, 0.48), inset 0 0 4px 0 rgba(255, 184, 0, 0.25);
+}}
+label.module.nc-glow-crit-static,
+.module-nc.nc-glow-crit-static {{
+    background-clip: padding-box;
+    color: #f7f5fa;
+    background-color: rgba(255, 30, 56, 0.28);
+    background-image: radial-gradient(ellipse closest-side at center, rgba(255, 30, 56, 0.44) 0%, rgba(255, 30, 56, 0.18) 65%, rgba(255, 30, 56, 0.0) 100%);
+    box-shadow: 0 0 2px 0 rgba(255, 30, 56, 0.45), inset 0 0 5px 0 rgba(255, 30, 56, 0.48);
+    text-shadow: 0 0 6px rgba(255, 30, 56, 0.85);
+}}
 {anim_off_css}.module.nc-kbd-focus,
 label.module.nc-kbd-focus,
 #nc-bar label.nc-kbd-focus,

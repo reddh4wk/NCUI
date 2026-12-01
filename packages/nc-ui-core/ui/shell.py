@@ -115,6 +115,7 @@ DEFAULT_PANEL_TO_BAR_MODULE = {
     "ups": "custom/ups",
     "kb_layout": "custom/kb_layout",
     "storage": "custom/storage",
+    "w365": "custom/w365",
 }
 
 _LINK_TAG_RE = re.compile(r"</?a\b[^>]*>", re.IGNORECASE)
@@ -133,12 +134,14 @@ class ShellWindow(Gtk.Window):
         target_monitor=None,
         is_secondary_clone: bool = False,
         kbd_launched: bool = False,
+        open_search: bool = False,
     ):
         self.mode = mode
         self.panel_id = str(panel_id or ("" if mode == "settings" else "network")).strip()
         self._forced_monitor = target_monitor
         self._is_secondary_clone = bool(is_secondary_clone)
         self._kbd_launched = bool(kbd_launched)
+        self._open_search = bool(open_search)
         super().__init__(title=f"NC-UI: {self.panel_id or 'settings'}")
         self.panel = load_panel(self.panel_id, shell=self, mode=self.mode)
         if self.mode == "settings" and not self.panel_id:
@@ -263,7 +266,7 @@ class ShellWindow(Gtk.Window):
         if self.mode == "settings":
             if "NC_TEST_GLOBAL_SEARCH" in os.environ:
                 self.open_cc_global_search(os.environ.get("NC_TEST_GLOBAL_SEARCH", ""))
-            elif STATE.get("control_center", "open_global_search", False):
+            elif self._open_search or STATE.get("control_center", "open_global_search", False):
                 STATE.set("control_center", "open_global_search", False)
                 GLib.idle_add(self.open_cc_global_search)
         self._setup_timer()
@@ -1557,6 +1560,8 @@ class ShellWindow(Gtk.Window):
         return True
 
     def _on_scrolled_window_scroll(self, sw_widget, event) -> bool:
+        if self.panel and hasattr(self.panel, "on_scroll_event") and self.panel.on_scroll_event(event):
+            return True
         self._mouse_inside = True
         self._cancel_leave_close()
         self.dismiss_hover_help()
@@ -2555,6 +2560,7 @@ class ShellWindow(Gtk.Window):
     def _cycle_subtab(self, delta: int) -> bool:
         """Cambia Subtab nel Control Center o Tab interna nei popup espansi."""
         self.bump_leave_guard(0.45)
+        was_kbd = bool(self._kbd_launched or self._focused_target_idx >= 0)
         self._focused_target_idx = -1
         self._focused_uri_memory = None
 
@@ -2575,6 +2581,10 @@ class ShellWindow(Gtk.Window):
             idx = valid_ids.index(cur) if cur in valid_ids else 0
             self.panel.set_subtab(valid_ids[(idx + delta) % len(valid_ids)])
             self.refresh_view()
+            if was_kbd:
+                nxt_i = self._first_content_focus_idx()
+                if nxt_i >= 0:
+                    self._apply_focus_target(nxt_i, scroll=False)
             return True
 
         if self.panel.is_expanded and self.panel_id == "network":
@@ -2583,6 +2593,8 @@ class ShellWindow(Gtk.Window):
             idx = net_tabs.index(cur) if cur in net_tabs else 0
             self.panel.active_tab = net_tabs[(idx + delta) % len(net_tabs)]
             self.refresh_view()
+            if was_kbd and self._focus_targets:
+                self._apply_focus_target(0, scroll=False)
             return True
 
         return False
@@ -2758,7 +2770,7 @@ class ShellWindow(Gtk.Window):
             ic_lbl.set_valign(Gtk.Align.CENTER)
             ic_lbl.set_markup(f"<span color='{col}' size='{ic_pt}'>{ic}</span>")
             eb.add(ic_lbl)
-            nav_cells.append((sec_id, ic_lbl, ic, is_cur, ic_pt))
+            nav_cells.append((sec_id, ic_lbl, ic, is_cur, ic_pt, eb))
 
             def _on_cell_press(_w, ev, target_sec=sec_id):
                 if ev.button == 1:
@@ -2817,12 +2829,60 @@ class ShellWindow(Gtk.Window):
         c_sec = p["schema"]
         c_foc = p["intent"]
         c_bg = p["intent_bg"]
-        for idx, (_sec_id, lbl, glyph, is_cur, pt_sz) in enumerate(self._nav_cells):
+        for idx, (_sec_id, lbl, glyph, is_cur, pt_sz, _eb) in enumerate(self._nav_cells):
             if self._nav_rail_focused and idx == self._nav_rail_idx:
                 lbl.set_markup(f"<span background='{c_bg}' color='{c_foc}' size='{pt_sz}'> {glyph} </span>")
             else:
                 col = c_acc if is_cur else c_sec
                 lbl.set_markup(f"<span color='{col}' size='{pt_sz}'>{glyph}</span>")
+
+    def _clear_card_focus_visuals(self) -> None:
+        self._slider_engaged = False
+        self._focused_target_idx = -1
+        self._focused_uri_memory = None
+        for child in self._all_card_widgets():
+            if isinstance(child, AsciiCard):
+                child.set_focused_anchor(None, engaged=False)
+
+    def _show_nav_rail_tooltip(self) -> bool:
+        if not self._nav_rail_focused or not getattr(self, "_nav_cells", None) or self.root_overlay is None:
+            return False
+        if not (0 <= self._nav_rail_idx < len(self._nav_cells)):
+            return False
+        sec_id, _lbl, _glyph, _is_cur, _pt, eb = self._nav_cells[self._nav_rail_idx]
+        rect = None
+        res = eb.translate_coordinates(self.root_overlay, 0, 0)
+        alloc = eb.get_allocation()
+        if res is not None:
+            tx, ty = (res[1], res[2]) if len(res) >= 3 else (res[0], res[1])
+            rect = (int(tx), int(ty), max(16, int(alloc.width)), max(16, int(alloc.height)))
+        self.show_hover_help(f"cc:section:{sec_id}", rect, expanded=False, prefer_right=True)
+        return False
+
+    def _enter_nav_rail(self, sync_active: bool = True) -> None:
+        if not getattr(self, "_nav_cells", None):
+            return
+        self._nav_rail_focused = True
+        if sync_active and hasattr(self.panel, "section"):
+            cur_sec = self.panel.section
+            self._nav_rail_idx = next((i for i, item in enumerate(self._nav_cells) if item[0] == cur_sec), 0)
+        self._clear_card_focus_visuals()
+        self._update_nav_rail_visual()
+        self._scroll_nav_to_active(self._nav_rail_idx, len(self._nav_cells))
+        self._show_nav_rail_tooltip()
+
+    def _first_content_focus_idx(self) -> int:
+        if not self._focus_targets:
+            return -1
+        if self.mode == "settings" and getattr(self, "listbox", None) is not None:
+            body_cards = set(self.listbox.get_children())
+            for i, ft in enumerate(self._focus_targets):
+                if ft.get("card") in body_cards:
+                    return i
+            for i, ft in enumerate(self._focus_targets):
+                if str(ft.get("uri") or "").startswith("cc:subtab:"):
+                    return i
+        return 0
 
     def refresh_tui_focus_visual(self) -> None:
         if 0 <= self._focused_target_idx < len(self._focus_targets):
@@ -3407,8 +3467,13 @@ class ShellWindow(Gtk.Window):
         self._rebuild_focus_targets()
         if self._kbd_launched and not self._initial_kbd_focused:
             self._initial_kbd_focused = True
-            if self._focus_targets and self._focused_target_idx < 0:
-                self._apply_focus_target(0, scroll=False)
+            if self.mode == "settings" and not self._open_search and getattr(self, "_nav_cells", None):
+                self._enter_nav_rail(sync_active=True)
+                GLib.idle_add(self._show_nav_rail_tooltip)
+            elif self._focus_targets and self._focused_target_idx < 0:
+                init_idx = self._first_content_focus_idx()
+                if init_idx >= 0:
+                    self._apply_focus_target(init_idx, scroll=False)
         self._apply_dynamic_anchor()
         self._render_cc_global_search_overlay()
         self._sync_feedback_toasts(toast_metas)
@@ -3490,9 +3555,8 @@ class ShellWindow(Gtk.Window):
             if self.mode == "settings":
                 self.open_cc_global_search()
                 return True
-            STATE.set("control_center", "open_global_search", True)
             nc_ctl_bin = find_bin("nc-ctl") or os.path.join(CORE_ROOT, "bin", "nc-ctl")
-            probe.spawn_bg([sys.executable, nc_ctl_bin, "settings"])
+            probe.spawn_bg([sys.executable, nc_ctl_bin, "settings", "--kbd", "--search"])
             Gtk.main_quit()
             return True
 
@@ -3518,6 +3582,14 @@ class ShellWindow(Gtk.Window):
             return False
 
         if hasattr(self.panel, "on_key_press") and self.panel.on_key_press(event):
+            return True
+
+        if kv == Gdk.KEY_slash and not is_ctrl and not is_shift and not is_alt and self.mode == "settings" and not _get_active_tui_id():
+            self.dismiss_hover_help()
+            if self._nav_rail_focused:
+                self._nav_rail_focused = False
+                self._update_nav_rail_visual()
+            self.open_cc_global_search()
             return True
 
         if kv == Gdk.KEY_F1:
@@ -3566,39 +3638,62 @@ class ShellWindow(Gtk.Window):
         if self._nav_rail_focused and self.mode == "settings" and getattr(self, "_nav_cells", None):
             n_nav = len(self._nav_cells)
             if kv == Gdk.KEY_Escape:
+                self.dismiss_hover_help()
                 self._nav_rail_focused = False
                 self._update_nav_rail_visual()
+                self._quit_window(return_to_bar=True)
                 return True
-            if (is_ctrl and kv in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab, Gdk.KEY_ISO_Left_Tab)):
+            if is_ctrl and kv in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab, Gdk.KEY_ISO_Left_Tab):
+                self.dismiss_hover_help()
                 self._nav_rail_focused = False
                 self._update_nav_rail_visual()
+                idx = self._first_content_focus_idx()
+                if idx >= 0:
+                    self._apply_focus_target(idx, scroll=False)
                 return True
             if kv in (Gdk.KEY_Up, Gdk.KEY_KP_Up):
                 self._nav_rail_idx = (self._nav_rail_idx - 1) % n_nav
                 self._update_nav_rail_visual()
                 self._scroll_nav_to_active(self._nav_rail_idx, n_nav)
+                self._show_nav_rail_tooltip()
                 return True
             if kv in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
                 self._nav_rail_idx = (self._nav_rail_idx + 1) % n_nav
                 self._update_nav_rail_visual()
                 self._scroll_nav_to_active(self._nav_rail_idx, n_nav)
+                self._show_nav_rail_tooltip()
                 return True
-            if kv in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space, Gdk.KEY_Right, Gdk.KEY_KP_Right):
+            if kv in (Gdk.KEY_Home, Gdk.KEY_KP_Home):
+                self._nav_rail_idx = 0
+                self._update_nav_rail_visual()
+                self._scroll_nav_to_active(0, n_nav)
+                self._show_nav_rail_tooltip()
+                return True
+            if kv in (Gdk.KEY_End, Gdk.KEY_KP_End):
+                self._nav_rail_idx = n_nav - 1
+                self._update_nav_rail_visual()
+                self._scroll_nav_to_active(self._nav_rail_idx, n_nav)
+                self._show_nav_rail_tooltip()
+                return True
+            if kv in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_space, Gdk.KEY_Right, Gdk.KEY_KP_Right) or (kv in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab) and not is_shift):
                 target_sec = self._nav_cells[self._nav_rail_idx][0]
+                self.dismiss_hover_help()
                 self._nav_rail_focused = False
-                self._focused_target_idx = 0
+                self._focused_target_idx = -1
                 self._focused_uri_memory = None
-                self.panel.set_section(target_sec)
-                self.refresh_view()
-                if self._focus_targets:
-                    self._apply_focus_target(0, scroll=False)
+                if target_sec != getattr(self.panel, "section", ""):
+                    self.panel.set_section(target_sec)
+                    self.refresh_view()
+                else:
+                    self._update_nav_rail_visual()
+                idx = self._first_content_focus_idx()
+                if idx >= 0:
+                    self._apply_focus_target(idx, scroll=False)
                 return True
             return True
 
         if is_ctrl and kv in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab, Gdk.KEY_ISO_Left_Tab) and self.mode == "settings" and getattr(self, "_nav_cells", None):
-            self._slider_engaged = False
-            self._nav_rail_focused = True
-            self._update_nav_rail_visual()
+            self._enter_nav_rail(sync_active=True)
             return True
 
         if kv == Gdk.KEY_Escape:
@@ -3625,36 +3720,24 @@ class ShellWindow(Gtk.Window):
             self._surf_bar_panel(1)
             return True
 
-        if (is_shift and kv in (Gdk.KEY_Up, Gdk.KEY_KP_Up)) or kv == Gdk.KEY_Page_Up:
+        if (is_shift and kv in (Gdk.KEY_Up, Gdk.KEY_KP_Up, Gdk.KEY_Down, Gdk.KEY_KP_Down)) or kv in (Gdk.KEY_Page_Up, Gdk.KEY_Page_Down):
+            delta = -1 if ((is_shift and kv in (Gdk.KEY_Up, Gdk.KEY_KP_Up)) or kv == Gdk.KEY_Page_Up) else 1
             if self.mode == "settings":
                 sec_ids = [s[0] for s in _get_cc_sections()]
                 if sec_ids and hasattr(self.panel, "section"):
+                    was_kbd = bool(self._kbd_launched or self._focused_target_idx >= 0)
                     cur_sec = self.panel.section
                     cur_idx = sec_ids.index(cur_sec) if cur_sec in sec_ids else 0
-                    new_idx = (cur_idx - 1) % len(sec_ids)
+                    new_idx = (cur_idx + delta) % len(sec_ids)
                     self._focused_target_idx = -1
                     self._focused_uri_memory = None
                     self._slider_engaged = False
                     self.panel.set_section(sec_ids[new_idx])
                     self.refresh_view()
-                    GLib.idle_add(self._scroll_nav_to_active, new_idx, len(sec_ids))
-                    return True
-            elif self.panel.supports_expand:
-                self.dispatch_uri("ui:toggle_expand")
-                return True
-
-        if (is_shift and kv in (Gdk.KEY_Down, Gdk.KEY_KP_Down)) or kv == Gdk.KEY_Page_Down:
-            if self.mode == "settings":
-                sec_ids = [s[0] for s in _get_cc_sections()]
-                if sec_ids and hasattr(self.panel, "section"):
-                    cur_sec = self.panel.section
-                    cur_idx = sec_ids.index(cur_sec) if cur_sec in sec_ids else 0
-                    new_idx = (cur_idx + 1) % len(sec_ids)
-                    self._focused_target_idx = -1
-                    self._focused_uri_memory = None
-                    self._slider_engaged = False
-                    self.panel.set_section(sec_ids[new_idx])
-                    self.refresh_view()
+                    if was_kbd:
+                        nxt_i = self._first_content_focus_idx()
+                        if nxt_i >= 0:
+                            self._apply_focus_target(nxt_i, scroll=False)
                     GLib.idle_add(self._scroll_nav_to_active, new_idx, len(sec_ids))
                     return True
             elif self.panel.supports_expand:
@@ -3698,9 +3781,11 @@ class ShellWindow(Gtk.Window):
                     t for t in self._focus_targets
                     if t["v_line"] == cur_t["v_line"] and t["col"] < cur_t["col"]
                 ]
-                if not same_line_left and cur_t.get("card") in self.listbox.get_children():
-                    self._nav_rail_focused = True
-                    self._update_nav_rail_visual()
+                if not same_line_left and (
+                    cur_t.get("card") in self.listbox.get_children()
+                    or str(cur_t.get("uri") or "").startswith("cc:subtab:")
+                ):
+                    self._enter_nav_rail(sync_active=True)
                     return True
             if self._move_focus_1d(1 if is_right else -1):
                 clear_pointer_move_flag()

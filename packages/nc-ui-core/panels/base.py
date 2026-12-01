@@ -137,6 +137,14 @@ class BasePanel:
     def on_bar_action(self, action: str, args: list = None) -> None:
         pass
 
+    def build_options_card(self, cc_panel, canvas):
+        """Return optional Box (or list of Box) for Status Bar -> Plug-in Options."""
+        return None
+
+    def on_options_link(self, action: str, cc_panel) -> bool:
+        """Handle `cc_bar:plugopt:<panel_id>:<action>` clicks from Plug-in Options."""
+        return False
+
 
 def load_panel(panel_id: str, shell=None, mode: str = "popup") -> BasePanel:
     if mode == "settings":

@@ -427,6 +427,10 @@ verbose = "Enables global single-tap `Super` detection across Niri, Hyprland, Sw
 title = "Disable `keyd` Super Tap Adapter"
 short = "Removes `/etc/keyd/ncui-super.conf` and stops overriding single `LeftMeta` taps."
 
+["cc_set:keyd:install"]
+title = "Install & Enable `keyd`"
+short = "Opens a terminal to install `keyd` via your package manager and activate single-tap `Super` -> bar focus."
+
 # ==============================================================================
 # CONTROL CENTER CHROME FALLBACKS (`control_center.py`)
 # ==============================================================================

@@ -1,0 +1,131 @@
+# NC-UI Action Help Catalog — English (Windows Tools & Utilities)
+# Covers: cc_windows_w365.py, cc_engine_windows.py, plugin_w365.py
+
+["cc_w365:connect"]
+title = "Connect Windows 365"
+short = "Launches FreeRDP 3 with the active monitor topology (in Niri or on the selected dedicated TTY) and Teams VDI redirection."
+
+["w365:connect"]
+title = "Connect Windows 365"
+short = "Launches FreeRDP 3 with the active monitor topology and Teams VDI optimization."
+
+["cc_w365:reconnect"]
+title = "Reconnect Windows 365"
+short = "Terminates the active FreeRDP/TTY session and immediately starts a new connection with current settings."
+
+["w365:reconnect"]
+title = "Reconnect Windows 365"
+short = "Restarts the active Windows 365 connection using updated monitor and audio settings."
+
+["cc_w365:disconnect"]
+title = "Disconnect Windows 365"
+short = "Closes active `sdl-freerdp3`/`xfreerdp3` sessions and stops `nc-w365-tty.service` if running on a dedicated TTY."
+
+["w365:disconnect"]
+title = "Disconnect Windows 365"
+short = "Terminates the active Windows 365 RDP session."
+
+["cc_w365:switch_tty"]
+title = "Switch to Windows 365 TTY"
+short = "Activates the dedicated virtual console running Windows 365 (`Ctrl+Alt+F<N>` returns or switches back to NC-UI)."
+
+["w365:switch_tty"]
+title = "Switch to Windows 365 TTY"
+short = "Switches display focus to the isolated TTY running the Windows 365 Niri compositor."
+
+["cc_w365:auth_tty"]
+title = "Authorize Dedicated TTY Helper"
+short = "Installs the root-owned `/usr/lib/ncui/sbin/nc-w365-tty` helper and granular `/etc/sudoers.d/ncui-w365_tty` rule."
+
+["cc_w365:teams"]
+title = "Launch Isolated Microsoft Teams"
+short = "Opens Microsoft Teams inside a dedicated Brave Wayland profile (`~/.local/share/w365/brave-teams`) separated from host browsing."
+
+["w365:teams"]
+title = "Launch Isolated Microsoft Teams"
+short = "Opens the isolated Brave Wayland Teams app."
+
+["cc_w365:logout"]
+title = "SSO Logout & Clear Tokens"
+short = "Removes cached Microsoft Entra refresh tokens and persistent WebKit SSO cookies so the next sign-in prompts again."
+
+["w365:logout"]
+title = "SSO Logout & Clear Tokens"
+short = "Clears saved Entra ID OAuth tokens and SSO cookies."
+
+["cc_w365:mode:map"]
+title = "Monitor Map / Multi-Monitor Mode"
+short = "Uses `sdl-freerdp3` with `libw365_multimon_fix.so` to expose physical monitors and virtual ultrawide slices directly to Windows."
+
+["cc_w365:mode:tiled"]
+title = "Niri Tiled Window Mode"
+short = "Uses `xfreerdp3` inside a standard dynamically-resized Niri window instead of multi-monitor fullscreen."
+
+["cc_w365:tty_en:0"]
+title = "Run Inside Current Niri Session"
+short = "Launches Windows 365 directly inside the active NC-UI Wayland workspace alongside Linux windows."
+
+["cc_w365:tty_en:1"]
+title = "Launch Multi-Monitor in Dedicated TTY"
+short = "Starts an isolated Niri compositor on a free virtual console (`tty2`..`tty6`) dedicated to Windows 365, keeping Linux and Windows completely separated."
+verbose = "Pre-authenticates your Microsoft Entra token cleanly inside NC-UI, launches a minimal `niri` compositor on the chosen TTY via `nc-w365-tty` (`systemd-run`), and automatically returns to your NC-UI TTY on disconnect."
+
+["cc_w365:tty_num:*"]
+title = "Select Dedicated TTY Target"
+short = "Chooses which free virtual console runs the isolated Windows 365 Niri session. Your active NC-UI TTY and occupied TTYs are locked against selection."
+
+["cc_w365:sel:*"]
+title = "Select Monitor or Slice"
+short = "Selects a physical monitor or virtual slice on the topology map to configure inclusion, split count, or primary display."
+
+["cc_w365:out_en:*"]
+title = "Toggle Output in RDP"
+short = "Includes or excludes this physical monitor from the Windows 365 multi-monitor layout."
+
+["cc_w365:split:*"]
+title = "Virtual Ultrawide Split"
+short = "Divides ultrawide displays into 2 or 3 virtual monitors visible to Windows while keeping a single fullscreen Wayland surface."
+
+["cc_w365:primary:*"]
+title = "Set Primary Windows Monitor"
+short = "Marks the selected monitor or slice as Primary (`★`) with origin `(0, 0)` for Windows 365 taskbar placement."
+
+["cc_w365:winsize*"]
+title = "Set Tiled Window Size"
+short = "Selects preset or custom dimensions (`WxH`) for Niri tiled window mode."
+
+["cc_w365:teams_mode:*"]
+title = "Teams VDI Media Redirection"
+short = "Configures `/dvc:teams-redir` WebRTC offloading (`Audio`, `Audio + Video`, or `Off`)."
+
+["cc_w365:codec:*"]
+title = "RDP Video Codec"
+short = "Switches between `AVC420` (lower latency) and `AVC444` (sharp 4:4:4 subpixel text)."
+
+["cc_w365:scale:*"]
+title = "Desktop DPI Scale"
+short = "Sets `/scale-desktop` (`100%`–`200%`) reported to Windows 365."
+
+["cc_w365:mic:*"]
+title = "Redirect Local Microphone"
+short = "Enables or disables `/microphone:sys:pulse` redirection into Windows 365."
+
+["cc_w365:share*"]
+title = "Shared Linux Folder Drive"
+short = "Shares `~/Downloads` (or a custom directory) as `\\\\tsclient\\<folder>` when permitted by Cloud PC policy."
+
+["cc_w365:sec:*"]
+title = "RDP Security Mode"
+short = "Chooses `Auto` detection from the feed `.rdp` file, forced `Entra AAD` (`/sec:aad`), or `NLA` (`/sec:nla`)."
+
+["cc_w365:target*"]
+title = "Cloud PC Target Filter"
+short = "Optional resource index or substring matched against Windows 365 / AVD feed entries."
+
+["cc_w365:tenant*"]
+title = "Microsoft Entra Tenant"
+short = "Configures the OAuth tenant (`organizations` by default, or your specific tenant domain/ID)."
+
+["cc_w365:copy_bridge"]
+title = "Copy Teams Link-Bridge Setup"
+short = "Copies the Windows PowerShell setup command (`\\\\tsclient\\bridge\\setup-teams-bridge.ps1`) to redirect `msteams://` links to Linux Brave."

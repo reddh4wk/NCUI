@@ -338,6 +338,9 @@ class BarModuleWidget(Gtk.EventBox):
             or self.cfg.get("on-scroll-down")
         )
 
+    def has_scroll_action(self) -> bool:
+        return bool(self.cfg.get("on-scroll-up") or self.cfg.get("on-scroll-down"))
+
     def get_focus_items(self) -> list[tuple[str, Gtk.Widget, object]]:
         """Return `(item_id, css_widget, controller)` entries for keyboard focus traversal."""
         if not self.get_visible() or not self.is_interactive():
@@ -775,7 +778,7 @@ class WorkspacesModule(BarModuleWidget):
                 pass
         self._ws_buttons.clear()
 
-        if not slots:
+        if len(slots) <= 1:
             self.hide()
             if callable(self._on_change):
                 self._on_change()
@@ -822,6 +825,9 @@ class WorkspacesModule(BarModuleWidget):
             self.box.pack_start(btn, False, False, 0)
 
             class _WsSingleCtrl:
+                def has_scroll_action(self) -> bool:
+                    return True
+
                 def trigger_primary(self, via_kbd: bool = False):
                     mod_ref._step_workspace(1)
 
@@ -853,6 +859,9 @@ class WorkspacesModule(BarModuleWidget):
                 class _WsCtrl:
                     def __init__(self, target_ws):
                         self._ws = target_ws
+
+                    def has_scroll_action(self) -> bool:
+                        return True
 
                     def trigger_primary(self, via_kbd: bool = False):
                         mod_ref._focus_slot(self._ws)

@@ -24,7 +24,7 @@ from core.config import (
 )
 from core.i18n import list_available_languages, set_language, t
 from core.paths import find_package_file
-from core.resilience import run_helper_async
+from core.resilience import resolve_sbin_helper, run_helper_async
 from core.state import STATE
 from ui.kit import feedback_cards, handle_scroll_action, set_feedback
 
@@ -219,6 +219,22 @@ def handle_cc_settings_link(cc_panel, uri: str) -> bool:
             on_done=_on_keyd_done,
         )
         return True
+    elif cmd == "keyd" and arg == "install":
+        import shlex
+        pm = probe.get_preferred_pkg_manager() or "pacman"
+        helper = shlex.quote(resolve_sbin_helper("nc-keyd"))
+        if pm in ("paru", "yay"):
+            inst_cmd = f"{pm} -S --needed keyd && sudo {helper} enable"
+        elif pm == "apt":
+            inst_cmd = f"sudo apt-get update && sudo apt-get install -y keyd && sudo {helper} enable"
+        elif pm == "dnf":
+            inst_cmd = f"sudo dnf install -y keyd && sudo {helper} enable"
+        else:
+            inst_cmd = f"sudo pacman -S --needed keyd && sudo {helper} enable"
+        if probe.open_terminal(["bash", "-c", f"{inst_cmd}; echo; read -p 'Press Enter to close...'"]):
+            set_feedback("settings", True, t("cc_settings.keyd_install_launched"))
+        else:
+            set_feedback("settings", False, t("cc_settings.no_terminal_err"))
     elif cmd == "clear_log":
         lp = str(CONFIG.get("general", {}).get("log_file", "/tmp/nc-ui.log"))
         try:

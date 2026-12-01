@@ -65,6 +65,63 @@ def _build_mouse_general_standard(cc_panel, canvas: Canvas, st: dict) -> list:
     return [b]
 
 
+def _build_mouse_wheel_nav_standard(cc_panel, canvas: Canvas, st: dict) -> list:
+    wn = st["wheel_nav"]
+    active = wn["mode"] != "off"
+    b = Box(
+        t("cc_mouse.wheel_nav_title"),
+        icon="\uf07d",
+        actions=[
+            StateBadge(active, t("common.on"), t("common.off")),
+            ActionBtn(t("cc_mouse.wnav_shortcuts_btn"), "cc:section:input:shortcuts"),
+        ],
+        highlighted=False,
+    )
+    b.add_row(" ")
+    modes = (
+        ("off", t("cc_mouse.wnav_mode_off")),
+        ("columns", t("cc_mouse.wnav_mode_columns")),
+        ("workspaces", t("cc_mouse.wnav_mode_workspaces")),
+        ("move", t("cc_mouse.wnav_mode_move")),
+    )
+    b.add_kv(
+        t("cc_mouse.wnav_action"),
+        " ".join(SelectPill(lbl, f"cc_mouse:wnav:mode:{k}", selected=(wn["mode"] == k)) for k, lbl in modes),
+        requires=["niri"],
+    )
+    if active:
+        mods = (
+            ("Mod", t("cc_mouse.wnav_mod_super")),
+            ("Alt", "Alt"),
+            ("Ctrl", "Ctrl"),
+            ("Mod+Shift", "Mod+Shift"),
+        )
+        b.add_kv(
+            t("cc_mouse.wnav_modifier"),
+            " ".join(SelectPill(lbl, f"cc_mouse:wnav:mod:{k}", selected=(wn["mod"] == k)) for k, lbl in mods),
+            requires=["niri"],
+        )
+        b.add_kv(
+            t("cc_mouse.wnav_direction"),
+            " ".join([
+                SelectPill(t("cc_mouse.wnav_dir_normal"), "cc_mouse:wnav:dir:0", selected=not wn["reversed"]),
+                SelectPill(t("cc_mouse.wnav_dir_reversed"), "cc_mouse:wnav:dir:1", selected=wn["reversed"]),
+            ]),
+            requires=["niri"],
+        )
+        cd = int(wn.get("cooldown_ms", 0) or 0)
+        cds = ((0, t("cc_mouse.wnav_cd_off")), (100, "100ms"), (150, "150ms"), (250, "250ms"))
+        cd_custom = all(cd != v for v, _ in cds)
+        b.add_kv(
+            t("cc_mouse.wnav_cooldown"),
+            " ".join(SelectPill(lbl, f"cc_mouse:wnav:cd:{v}", selected=(cd == v)) for v, lbl in cds),
+            right_markup=Txt(f"{cd}ms", role="val") if cd_custom else None,
+            requires=["niri"],
+        )
+    b.add_row(" ")
+    return [b]
+
+
 def _build_mouse_pointer_standard(cc_panel, canvas: Canvas, st: dict) -> list:
     as_str = f"{st['accel_speed']:+.2f}"
     has_tp = bool(st.get("has_touchpad"))
@@ -214,6 +271,7 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
         + feedback_cards("personalization", "cc_personalization.theme_personalization_status")
     )
     cards.extend(_build_mouse_general_standard(cc_panel, canvas, st))
+    cards.extend(_build_mouse_wheel_nav_standard(cc_panel, canvas, st))
     cards.extend(_build_mouse_pointer_standard(cc_panel, canvas, st))
     cards.extend(_build_mouse_cursors_standard(cc_panel, canvas))
     return cards

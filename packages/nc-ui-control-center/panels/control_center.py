@@ -38,11 +38,12 @@ _ALL_SECTION_BLUEPRINTS = {
     "sound":           {"icon": "\uf028", "tabs": ["output", "input", "mixer", "devices"]},
     "network":         {"icon": "\uf6ff", "tabs": ["interfaces", "wifi_bt", "vpn_proxy", "wan_routing"]},
     "firewall":        {"icon": "\uf3ed", "tabs": ["rules", "chains", "connections"]},
-    "power":           {"icon": "\uf0e7", "tabs": ["profiles", "cpu_ram", "gpu", "ups"]},
+    "power":           {"icon": "\uf0e7", "tabs": ["profiles", "cpu_ram", "gpu", "ups", "disks"]},
     "datetime":        {"icon": "\uf017", "tabs": ["time", "calendar"]},
     "updates":         {"icon": "\uf0aa", "tabs": ["pacman", "aur", "flatpak", "orphans"]},
-    "auth":            {"icon": "\uf023", "tabs": ["tpm", "keys", "polkit", "usbguard", "sudoers"]},
-    "telemetry":       {"icon": "\uf0ad", "tabs": ["boot", "recovery", "snapshots", "vault", "backups", "disks"]},
+    "auth":            {"icon": "\uf023", "tabs": ["tpm", "keys", "polkit", "usbguard", "sudoers", "boot"]},
+    "telemetry":       {"icon": "\uf0ad", "tabs": ["recovery", "snapshots", "vault", "backups"]},
+    "windows":         {"icon": "\uf17a", "tabs": ["w365"]},
     "settings":        {"icon": "\uf013", "tabs": ["interface", "notifications", "terminal"]},
 }
 
@@ -100,7 +101,7 @@ _ENGINES = [
     ("ups", "handle_cc_ups_link", "handle_cc_ups_prompt"),
     ("power", "handle_cc_power_link", "handle_cc_power_prompt"),
     ("boot", "handle_cc_boot_link", "handle_cc_boot_prompt"),
-    ("disks", "handle_cc_disks_link", None),
+    ("disks", "handle_cc_disks_link", "handle_cc_disks_prompt"),
     ("telemetry", "handle_cc_telemetry_link", "handle_cc_telemetry_prompt"),
     ("updates", "handle_cc_updates_link", "handle_cc_updates_prompt"),
     ("auth", "handle_cc_auth_link", None),
@@ -116,6 +117,7 @@ _ENGINES = [
     ("display", "handle_cc_display_link", "handle_cc_display_prompt"),
     ("network", "handle_cc_network_link", "handle_cc_network_prompt"),
     ("bar", "handle_cc_bar_link", "handle_cc_bar_prompt"),
+    ("windows", "handle_cc_windows_link", "handle_cc_windows_prompt"),
 ]
 
 _AVAILABLE_ENGINES: dict[str, bool] = {}
@@ -156,14 +158,15 @@ _CC_LIVE_REFRESH_MS: dict[tuple[str, str], int] = {
     ("power", "profiles"): 3000,
     ("power", "cpu_ram"): 1500,
     ("power", "gpu"): 1500,
+    ("power", "disks"): 5000,
     ("datetime", "time"): 1000,
-    ("telemetry", "disks"): 5000,
     ("sysinfo", "overview"): 5000,
     ("input", "controllers"): 2500,
     ("input", "macros"): 2000,
     ("display", "monitors"): 2500,
     ("auth", "usbguard"): 3000,
     ("auth", "sudoers"): 5000,
+    ("windows", "w365"): 3000,
 }
 
 
@@ -366,8 +369,14 @@ class ControlCenterPanel(BasePanel):
         elif self.section == "telemetry":
             if sub_id == "backup":
                 sub_id = "snapshots"
-            elif sub_id == "storage":
-                sub_id = "disks"
+            elif sub_id == "boot":
+                self.set_section("auth")
+                self.set_subtab("boot")
+                return
+            elif sub_id in ("disks", "storage"):
+                self.set_section("power")
+                self.set_subtab("disks")
+                return
         bps = discover_section_blueprints()
         tabs = bps.get(self.section, {}).get("tabs", [])
         if tabs and sub_id not in tabs:
@@ -574,6 +583,12 @@ class ControlCenterPanel(BasePanel):
         if self.section == "input":
             from panels.cc_engine_input import handle_cc_input_key_release
             return handle_cc_input_key_release(self, event)
+        return False
+
+    def on_scroll_event(self, event) -> bool:
+        if self.section == "input":
+            from panels.cc_engine_input import handle_cc_input_scroll
+            return handle_cc_input_scroll(self, event)
         return False
 
 

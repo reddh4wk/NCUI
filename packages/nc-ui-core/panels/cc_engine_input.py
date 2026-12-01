@@ -397,11 +397,12 @@ def _extract_niri_binds(text: str) -> list[dict]:
             break
         blk = text[span[0]:span[1]]
         for line in blk.splitlines():
-            m_b = re.match(r"^\s*([A-Za-z0-9_+]+)(?:\s+[^\{]*)?\{\s*([^;\}]+?);?\s*\}\s*$", line)
+            m_b = re.match(r"^\s*([A-Za-z0-9_+]+)(?:\s+([^\{]*?))?\s*\{\s*([^;\}]+?);?\s*\}\s*$", line)
             if m_b:
                 combo = m_b.group(1).strip()
-                action = _norm_action_str(m_b.group(2))
-                out.append({"combo": combo, "action": action, "cat": _action_cat(action)})
+                props = (m_b.group(2) or "").strip()
+                action = _norm_action_str(m_b.group(3))
+                out.append({"combo": combo, "action": action, "cat": _action_cat(action), "props": props})
         pos = span[1]
     return out
 
@@ -567,7 +568,7 @@ def _update_kbd_kdl(key: str, value) -> tuple[bool, str]:
     return _write_niri_kdl(content[:kbd_span[0]] + kbd_blk + content[kbd_span[1]:], auto_reload=(key == "layout"))
 
 
-def _update_niri_bind(combo: str, action: str = None, remove: bool = False, auto_reload: bool = True) -> tuple[bool, str]:
+def _update_niri_bind(combo: str, action: str = None, remove: bool = False, auto_reload: bool = True, props: str | None = None) -> tuple[bool, str]:
     clean_c = str(combo or "").strip()
     if not clean_c or any(ch in clean_c for ch in ("{", "}", "\n", " ")):
         return False, t("cc_keyboard.invalid_combo")
@@ -577,15 +578,18 @@ def _update_niri_bind(combo: str, action: str = None, remove: bool = False, auto
         content = content.rstrip() + "\n\nbinds {\n}\n"
         binds_span = _find_block_span(content, "binds")
     b_blk = content[binds_span[0]:binds_span[1]]
-    pat = re.compile(rf"(?m)^[ \t]*{re.escape(clean_c)}(?:\s+[^\{{\n]*)?\{{[^\n\{{}}]*\}}\s*\n?")
+    pat = re.compile(rf"(?m)^[ \t]*{re.escape(clean_c)}(?:\s+([^\n\{{\}}]*?))?[ \t]*\{{[^\n\{{}}]*\}}\s*\n?")
     if remove:
         b_blk = pat.sub("", b_blk)
     else:
         clean_a = str(action or "").strip().rstrip(";")
         if not clean_a:
             return False, t("cc_keyboard.empty_bind_action")
-        new_line = f"    {clean_c} {{ {clean_a}; }}\n"
-        if pat.search(b_blk):
+        m_cur = pat.search(b_blk)
+        eff_props = str(props).strip() if props is not None else ((m_cur.group(1) or "").strip() if m_cur else "")
+        prop_str = f" {eff_props}" if eff_props else ""
+        new_line = f"    {clean_c}{prop_str} {{ {clean_a}; }}\n"
+        if m_cur:
             b_blk = pat.sub(new_line, b_blk, count=1)
         else:
             ins = b_blk.rfind("}")
@@ -957,6 +961,22 @@ def _build_niri_action_from_draft(d: dict) -> str:
     return "spawn " + " ".join(f'"{t.replace(chr(34), chr(92) + chr(34))}"' for t in tokens)
 
 
+def _gdk_mods(state) -> list[str]:
+    import gi
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk
+    mods = []
+    if state & (Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.MOD4_MASK):
+        mods.append("Mod")
+    if state & Gdk.ModifierType.CONTROL_MASK:
+        mods.append("Ctrl")
+    if state & Gdk.ModifierType.MOD1_MASK:
+        mods.append("Alt")
+    if state & Gdk.ModifierType.SHIFT_MASK:
+        mods.append("Shift")
+    return mods
+
+
 def _decode_gdk_event(event) -> tuple[str, list[str], str, int]:
     import gi
     gi.require_version("Gdk", "3.0")
@@ -977,16 +997,7 @@ def _decode_gdk_event(event) -> tuple[str, list[str], str, int]:
     except Exception:
         pass
 
-    st = getattr(event, "state", Gdk.ModifierType(0))
-    mods = []
-    if st & (Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.MOD4_MASK):
-        mods.append("Mod")
-    if st & Gdk.ModifierType.CONTROL_MASK:
-        mods.append("Ctrl")
-    if st & Gdk.ModifierType.MOD1_MASK:
-        mods.append("Alt")
-    if st & Gdk.ModifierType.SHIFT_MASK:
-        mods.append("Shift")
+    mods = _gdk_mods(getattr(event, "state", Gdk.ModifierType(0)))
 
     if base_sym in _NIRI_KEY_ALIASES:
         niri_k = _NIRI_KEY_ALIASES[base_sym]
@@ -1068,30 +1079,7 @@ def handle_cc_keyboard_key_press(cc_panel, event) -> bool:
             if cc_panel and cc_panel.shell:
                 cc_panel.shell.refresh_view()
             return True
-        if cap_mode == "conflict_rebind":
-            wiz = dict(STATE.get("keyboard", "conflict_wizard", {}) or {})
-            step_i = int(wiz.get("step", 0))
-            confs = wiz.get("conflicts", [])
-            if 0 <= step_i < len(confs):
-                c = confs[step_i]
-                if c.get("old_default_combo") and c["old_default_combo"] != c["combo"]:
-                    _update_niri_bind(c["old_default_combo"], remove=True, auto_reload=False)
-                _update_niri_bind(c["combo"], c["default_action"], auto_reload=False)
-                _update_niri_bind(combo, c["current_action"], auto_reload=False)
-                _advance_conflict_wizard(cc_panel, wiz, t("cc_keyboard.guided_restore_rebound", p0=combo))
-                if cc_panel and cc_panel.shell:
-                    cc_panel.shell.refresh_view()
-                return True
-
-        _stop_capture(cc_panel)
-        if cap_mode == "shortcut_combo":
-            _set_bind_draft(combo=combo)
-        else:
-            _set_macro_draft(combo=combo)
-        _set_kbd_feedback(True, t("cc_keyboard.captured_shortcut", p0=combo))
-        if cc_panel and cc_panel.shell:
-            cc_panel.shell.refresh_view()
-        return True
+        return _complete_captured_combo(cc_panel, cap_mode, combo)
 
     if cap_mode == "macro_rec":
         stop_key = str(_get_macro_draft().get("panic_key") or "F12")
@@ -1113,6 +1101,32 @@ def handle_cc_keyboard_key_press(cc_panel, event) -> bool:
         return True
 
     return False
+
+
+def _complete_captured_combo(cc_panel, cap_mode: str, combo: str) -> bool:
+    if cap_mode == "conflict_rebind":
+        wiz = dict(STATE.get("keyboard", "conflict_wizard", {}) or {})
+        step_i = int(wiz.get("step", 0))
+        confs = wiz.get("conflicts", [])
+        if 0 <= step_i < len(confs):
+            c = confs[step_i]
+            if c.get("old_default_combo") and c["old_default_combo"] != c["combo"]:
+                _update_niri_bind(c["old_default_combo"], remove=True, auto_reload=False)
+            _update_niri_bind(c["combo"], c["default_action"], auto_reload=False)
+            _update_niri_bind(combo, c["current_action"], auto_reload=False)
+            _advance_conflict_wizard(cc_panel, wiz, t("cc_keyboard.guided_restore_rebound", p0=combo))
+            if cc_panel and cc_panel.shell:
+                cc_panel.shell.refresh_view()
+            return True
+    _stop_capture(cc_panel)
+    if cap_mode == "shortcut_combo":
+        _set_bind_draft(combo=combo)
+    else:
+        _set_macro_draft(combo=combo)
+    _set_kbd_feedback(True, t("cc_keyboard.captured_shortcut", p0=combo))
+    if cc_panel and cc_panel.shell:
+        cc_panel.shell.refresh_view()
+    return True
 
 
 def handle_cc_keyboard_key_release(cc_panel, event) -> bool:
@@ -1140,6 +1154,34 @@ def handle_cc_keyboard_key_release(cc_panel, event) -> bool:
         return True
 
     return cap_mode == "inspector"
+
+
+def handle_cc_keyboard_scroll(cc_panel, event) -> bool:
+    cap_mode = str(STATE.get("keyboard", "capture_mode", "") or "")
+    if cap_mode not in ("shortcut_combo", "macro_trigger", "conflict_rebind"):
+        return False
+    import gi
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk
+    d = getattr(event, "direction", None)
+    wheel_map = {
+        Gdk.ScrollDirection.UP: "WheelScrollUp",
+        Gdk.ScrollDirection.DOWN: "WheelScrollDown",
+        Gdk.ScrollDirection.LEFT: "WheelScrollLeft",
+        Gdk.ScrollDirection.RIGHT: "WheelScrollRight",
+    }
+    wheel_k = wheel_map.get(d)
+    if wheel_k is None and d == Gdk.ScrollDirection.SMOOTH:
+        dx = float(getattr(event, "delta_x", 0.0) or 0.0)
+        dy = float(getattr(event, "delta_y", 0.0) or 0.0)
+        if abs(dy) >= abs(dx) and abs(dy) >= 0.2:
+            wheel_k = "WheelScrollDown" if dy > 0 else "WheelScrollUp"
+        elif abs(dx) >= 0.2:
+            wheel_k = "WheelScrollRight" if dx > 0 else "WheelScrollLeft"
+    if not wheel_k:
+        return True
+    mods = _gdk_mods(getattr(event, "state", Gdk.ModifierType(0)))
+    return _complete_captured_combo(cc_panel, cap_mode, "+".join(mods + [wheel_k]))
 
 
 def _finish_macro_recording(cc_panel) -> None:
@@ -2011,9 +2053,10 @@ def handle_cc_keyboard_link(cc_panel, uri: str) -> bool:
             cur_on_cmb = next((b["action"] for b in st["binds"] if b["combo"] == bd["combo"]), "")
             if cur_on_cmb and _norm_action_str(cur_on_cmb) != _norm_action_str(act_str) and bd["edit_orig"] != bd["combo"]:
                 _add_orphan_action(cur_on_cmb, prev_combo=bd["combo"])
+            orig_props = next((b.get("props", "") for b in st["binds"] if b["combo"] == bd["edit_orig"]), None) if bd["edit_orig"] else None
             if bd["edit_orig"] and bd["edit_orig"] != bd["combo"]:
                 _update_niri_bind(bd["edit_orig"], remove=True, auto_reload=False)
-            ok, msg = _update_niri_bind(bd["combo"], act_str, auto_reload=True)
+            ok, msg = _update_niri_bind(bd["combo"], act_str, auto_reload=True, props=orig_props)
             if ok:
                 _remove_orphan_action(act_str)
                 if bd["mode"] == "spawn":
@@ -2205,7 +2248,7 @@ def _mouse_has_flag(block: str, flag: str) -> bool:
 
 
 def _mouse_set_flag_in_block(block: str, flag: str, enabled: bool, indent: str = "        ") -> str:
-    cleaned = re.sub(rf"(?m)^[ \t]*(?://\s*)?{re.escape(flag)}[ \t]*\n?", "", block)
+    cleaned = re.sub(rf"(?m)^[ \t]*(?://\s*)?{re.escape(flag)}(?:[ \t]+[^\n]*)?\n?", "", block)
     if not enabled:
         return cleaned
     idx = cleaned.rfind("}")
@@ -2226,6 +2269,64 @@ def _mouse_set_kv_in_block(block: str, key: str, raw_val: str, indent: str = "  
     return block[:idx] + f"{prefix}{indent}{key} {raw_val}\n" + block[idx:]
 
 
+_WHEEL_NAV_MODES = {
+    "off": None,
+    "columns": ("focus-column-right", "focus-column-left"),
+    "workspaces": ("focus-workspace-down", "focus-workspace-up"),
+    "move": ("move-column-right", "move-column-left"),
+}
+_WHEEL_NAV_MODS = ("Mod", "Alt", "Ctrl", "Mod+Shift")
+_WHEEL_COOLDOWNS = (0, 100, 150, 250)
+
+
+def _detect_wheel_nav_state(txt: str) -> dict:
+    by_combo = {b["combo"]: b for b in _extract_niri_binds(txt)}
+    for mod in _WHEEL_NAV_MODS:
+        bd = by_combo.get(f"{mod}+WheelScrollDown")
+        bu = by_combo.get(f"{mod}+WheelScrollUp")
+        if not (bd and bu):
+            continue
+        ad, au = bd["action"], bu["action"]
+        for mode, pair in _WHEEL_NAV_MODES.items():
+            if not pair:
+                continue
+            if (ad, au) == pair or (au, ad) == pair:
+                cd = 0
+                for b in (bd, bu):
+                    m_cd = re.search(r"cooldown-ms=(\d+)", b.get("props", ""))
+                    if m_cd:
+                        cd = int(m_cd.group(1))
+                        break
+                return {"mode": mode, "mod": mod, "reversed": (au, ad) == pair, "cooldown_ms": cd}
+    return {"mode": "off", "mod": "Mod", "reversed": False, "cooldown_ms": 0}
+
+
+def _apply_wheel_nav_state(mode: str, mod: str, reversed_dir: bool, cooldown_ms: int) -> tuple[bool, str]:
+    pair = _WHEEL_NAV_MODES.get(mode)
+    if mode not in _WHEEL_NAV_MODES or mod not in _WHEEL_NAV_MODS:
+        return False, t("cc_mouse.unknown_cmd")
+    content = _read_niri_kdl()
+    binds_span = _find_block_span(content, "binds")
+    if not binds_span:
+        if not pair:
+            return True, t("cc_mouse.niri_updated_kdl")
+        content = content.rstrip() + "\n\nbinds {\n}\n"
+        binds_span = _find_block_span(content, "binds")
+    valid_actions = {a for p in _WHEEL_NAV_MODES.values() if p for a in p}
+    b_blk = content[binds_span[0]:binds_span[1]]
+    for old_mod in _WHEEL_NAV_MODS:
+        for wheel in ("WheelScrollDown", "WheelScrollUp"):
+            pat = re.compile(rf"(?m)^[ \t]*{re.escape(f'{old_mod}+{wheel}')}(?:\s+[^\n\{{\}}]*?)?[ \t]*\{{([^\n\{{\}}]*)\}}\s*\n?")
+            b_blk = pat.sub(lambda m: "" if _norm_action_str(m.group(1).strip().rstrip(";")) in valid_actions else m.group(0), b_blk)
+    if pair:
+        down_act, up_act = (pair[1], pair[0]) if reversed_dir else pair
+        prop_str = f" cooldown-ms={int(cooldown_ms)}" if int(cooldown_ms or 0) > 0 else ""
+        new_lines = f"    {mod}+WheelScrollDown{prop_str} {{ {down_act}; }}\n    {mod}+WheelScrollUp{prop_str} {{ {up_act}; }}\n"
+        ins = b_blk.rfind("}")
+        b_blk = b_blk[:ins].rstrip() + "\n" + new_lines + "}"
+    return _write_niri_kdl(content[:binds_span[0]] + b_blk + content[binds_span[1]:], auto_reload=True)
+
+
 def _collect_mouse_state() -> dict:
     txt = _read_niri_kdl()
     tps = detect_touchpads()
@@ -2243,6 +2344,7 @@ def _collect_mouse_state() -> dict:
         "tp_middle_emulation": False,
         "touchpads": tps,
         "has_touchpad": bool(tps),
+        "wheel_nav": _detect_wheel_nav_state(txt),
     }
     inp = _find_block_span(txt, "input")
     if not inp:
@@ -2372,6 +2474,20 @@ def handle_cc_mouse_link(cc_panel, uri: str) -> bool:
     elif cmd == "tp" and len(parts) == 4 and parts[2] in ("tap", "dwt", "natural-scroll", "middle-emulation") and parts[3] in ("0", "1"):
         flag, en = parts[2], (parts[3] == "1")
         ok, msg = _mutate_niri_input("touchpad", lambda b: _mouse_set_flag_in_block(b, flag, en))
+    elif cmd == "wnav" and len(parts) == 4:
+        wn = _detect_wheel_nav_state(_read_niri_kdl())
+        sub, val = parts[2], parts[3]
+        if sub == "mode" and val in _WHEEL_NAV_MODES:
+            wn["mode"] = val
+        elif sub == "mod" and val in _WHEEL_NAV_MODS:
+            wn["mod"] = val
+        elif sub == "dir" and val in ("0", "1"):
+            wn["reversed"] = (val == "1")
+        elif sub == "cd" and val.isdigit() and int(val) in _WHEEL_COOLDOWNS:
+            wn["cooldown_ms"] = int(val)
+        else:
+            return False
+        ok, msg = _apply_wheel_nav_state(wn["mode"], wn["mod"], wn["reversed"], wn["cooldown_ms"])
     else:
         return False
 
@@ -2412,3 +2528,7 @@ def handle_cc_input_key_press(cc_panel, event) -> bool:
 
 def handle_cc_input_key_release(cc_panel, event) -> bool:
     return handle_cc_keyboard_key_release(cc_panel, event)
+
+
+def handle_cc_input_scroll(cc_panel, event) -> bool:
+    return handle_cc_keyboard_scroll(cc_panel, event)

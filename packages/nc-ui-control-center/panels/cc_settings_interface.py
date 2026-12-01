@@ -134,7 +134,7 @@ def _build_interface_standard(cc_panel, canvas: Canvas) -> list:
         k_btn = ActionBtn(t("cc_settings.keyd_enable_btn"), "cc_set:keyd:enable", tone="apply")
     else:
         k_badge = Badge(t("cc_settings.keyd_missing"), style="inactive")
-        k_btn = ""
+        k_btn = ActionBtn(t("cc_settings.keyd_install_btn"), "cc_set:keyd:install", tone="apply")
 
     b_kbd = Box(
         t("cc_settings.kbd_nav_sec"),

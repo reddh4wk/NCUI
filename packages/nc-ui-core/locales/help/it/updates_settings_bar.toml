@@ -427,6 +427,10 @@ verbose = "Abilita il rilevamento pulito del tap singolo `Super` su Niri, Hyprla
 title = "Disattiva Adattatore `keyd` Super"
 short = "Rimuove `/etc/keyd/ncui-super.conf` e ripristina il comportamento standard di `LeftMeta`."
 
+["cc_set:keyd:install"]
+title = "Installa e Attiva `keyd`"
+short = "Apre il terminale per installare il pacchetto `keyd` e attivare il tap singolo del tasto Windows (`Super` -> barra)."
+
 # ==============================================================================
 # FALLBACK CHROME CONTROL CENTER (`control_center.py`)
 # ==============================================================================

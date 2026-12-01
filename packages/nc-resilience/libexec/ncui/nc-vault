@@ -1372,7 +1372,10 @@ cmd_automount() {
                     done
                     (( matched == 1 )) && sel_shares+=("$sh")
                 done
-                (( ${#sel_shares[@]} > 0 )) || continue
+                if (( ${#sel_shares[@]} == 0 )); then
+                    log_warn "Automount skipped for ${p}: automount=true but no shares enabled in automount_shares."
+                    continue
+                fi
                 if [[ "$CFG_PROTOCOL" == "smb" ]]; then
                     if [[ "${CFG_SMB_CREDS,,}" == "guest" ]]; then
                         ( mount_smb_with_creds "" "${sel_shares[@]}" ) || log_warn "Automount skipped for ${p}"

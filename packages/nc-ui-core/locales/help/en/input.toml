@@ -40,6 +40,22 @@ short = "Requires clicking a window or using keybinds to transfer keyboard focus
 title = "Set Mouse Scroll Factor"
 short = "Sets `scroll-factor` (`0.5x`–`2.0x`) inside the `mouse` block of `~/.config/niri/config.kdl`."
 
+["cc_mouse:wnav:mode:*"]
+title = "Window Scroll Navigation Action"
+short = "Binds `WheelScrollDown`/`WheelScrollUp` + modifier in `~/.config/niri/config.kdl` to switch columns, workspaces, or move the active column."
+
+["cc_mouse:wnav:mod:*"]
+title = "Scroll Navigation Modifier Key"
+short = "Chooses which modifier (`Mod`/`Super`, `Alt`, `Ctrl`, or `Mod+Shift`) is held while scrolling to trigger window navigation."
+
+["cc_mouse:wnav:dir:*"]
+title = "Scroll Navigation Direction"
+short = "Flips the `WheelScrollDown` and `WheelScrollUp` navigation actions when inverted scrolling order is preferred."
+
+["cc_mouse:wnav:cd:*"]
+title = "Scroll Navigation Cooldown"
+short = "Sets `cooldown-ms` on the Niri scroll binds so notched or sensitive mouse wheels do not skip multiple columns at once."
+
 ["cc_mouse:accel*"]
 title = "Pointer Acceleration Speed (-1.0 to +1.0)"
 short = "Adjusts `libinput` `accel-speed` (`-1.00` slowest to `+1.00` fastest) in `niri`'s `mouse` configuration."

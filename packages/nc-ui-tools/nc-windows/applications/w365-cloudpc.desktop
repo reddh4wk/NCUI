@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Windows 365 Cloud PC
+Comment=Connect natively to Windows 365 via FreeRDP 3
+Exec=/usr/bin/w365 connect
+Icon=computer
+Terminal=true
+StartupWMClass=w365-rdp
+Categories=Network;RemoteAccess;

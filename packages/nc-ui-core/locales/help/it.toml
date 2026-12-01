@@ -60,9 +60,9 @@ short = "Apre regole live `nftables`, policy delle chain e telemetria in tempo r
 verbose = "Compila, verifica e applica ruleset `nftables` (`ACCEPT`/`DROP`/`REJECT`), ispeziona le chain input/forward/output e monitora i socket aperti."
 
 ["cc:section:power"]
-title = "Energia, CPU & Termiche"
-short = "Apre profili CPU governor/EPP/boost, curve ventole, telemetria UPS/NUT e timer di inattività/DPMS."
-verbose = "Coordina preset energetici (`Performance`/`Balanced`/`Power Saver`) con override manuali dei registri CPU, curve PWM NCT6775, sysctl VM e monitoraggio UPS EcoFlow via NUT."
+title = "Energia & Telemetria"
+short = "Apre profili CPU/ventole, GPU, telemetria UPS/NUT e il Gestore Dischi (`nc-disks`)."
+verbose = "Coordina preset energetici (`Performance`/`Balanced`/`Power Saver`), override registri CPU, curve PWM NCT6775, monitoraggio UPS EcoFlow via NUT e gestione dischi/mount/SMART."
 
 ["cc:section:datetime"]
 title = "Data, Ora & Calendario"
@@ -76,13 +76,18 @@ verbose = "Interroga i database locali senza bloccare pacman, stima lo spazio di
 
 ["cc:section:auth"]
 title = "Autorizzazioni & Sicurezza"
-short = "Apre binding TPM2/LUKS2, chiavi SSH/GPG, Polkit/PAM, policy USBGuard e registro sudoers."
-verbose = "Gestisce Secure Boot (`sbctl`), sblocco automatico TPM2 su PCR, portachiavi, regole allow/block USBGuard e privilegi granulari `/etc/sudoers.d/ncui-*` senza wildcard."
+short = "Apre TPM2/LUKS2, Studio Bootloader Limine, chiavi SSH/GPG, Polkit/PAM, USBGuard e registro sudoers."
+verbose = "Gestisce Secure Boot (`sbctl`), `limine.conf` & cmdline kernel, sblocco automatico TPM2 su PCR, portachiavi, regole allow/block USBGuard e privilegi `/etc/sudoers.d/ncui-*`."
 
 ["cc:section:telemetry"]
-title = "Telemetria, Boot & Recovery"
-short = "Apre monitor live di sistema, editor Limine, Golden Image recovery, snapshot LVM, backup Vault e ispettore dischi."
-verbose = "Centralizza gli strumenti di ingegneria NC-UI: monitor `btop`/`nvtop`, boot UKI `limine.conf`, `nc-rescue`/`nc-golden`, `nc-snap`, `nc-hanoi` e diagnostica dischi `nc-disks`."
+title = "Recovery, Snapshot & Backup"
+short = "Apre Disaster Recovery Golden Image, snapshot LVM, backup Vault sul NAS e cronologia configurazioni."
+verbose = "Centralizza gli strumenti di resilienza NC-UI: live recovery `nc-rescue`/`nc-golden`, snapshot LVM `nc-snap` e sincronizzazione NAS `nc-vault`/`nc-hanoi`."
+
+["cc:section:windows"]
+title = "Strumenti & Utility Windows"
+short = "Apre Windows 365 Cloud PC nativo (FreeRDP 3), mappa monitor RDP, split ultrawide e modalità TTY dedicata."
+verbose = "Configura il pacchetto opzionale `nc-windows`: streaming FreeRDP 3 hardware, topologia multi-monitor con split virtuale, Teams VDI in Brave isolato e sessioni Niri isolate su TTY secondaria."
 
 ["cc:section:settings"]
 title = "Impostazioni Interfaccia & Notifiche"
@@ -796,10 +801,103 @@ short = "Elenca tutte le partizioni e i volumi logici rilevati su ogni disco del
 
 ["cc_sys:vol_sel:*"]
 title = "Ispeziona Partizione / Volume LVM"
-short = "Evidenzia questo blocco nella mappa vettoriale del Disk Inspector bloccandone i dettagli nella barra HUD."
-verbose = "Puoi selezionare una riga dalla tabella oppure cliccare direttamente su un blocco della mappa stile GParted per fissarne percorso device, filesystem, uso/CoW %, mountpoint e flag LUKS/ESP."
+short = "Evidenzia questo blocco nella mappa vettoriale e apre la scheda Ispettore Volume con controlli di mount e opzioni."
+verbose = "Seleziona una riga dalla tabella oppure clicca direttamente su un blocco della mappa stile Windows/GParted per gestirne percorso mount, alias, auto-mount all'avvio e manutenzione."
 diagram = "disk_luks_lvm"
 diagram_focus = "vol"
+
+["cc_sys:disks_map_mode:*"]
+title = "Modalità Mappa Topologia"
+short = "Alterna tra la vista multi-disco impilata stile Gestione Disco Windows e la vista focalizzata su singolo disco con indicatori SMART."
+
+["cc_sys:disks_scope:mountable"]
+title = "Filtra Volumi Montabili Utente"
+short = "Mostra solo partizioni non di sistema (Windows NTFS, chiavette FAT32/exFAT, dati Linux, LUKS) montabili comodamente dall'utente."
+
+["cc_sys:vol_mount:*"]
+title = "Monta Volume come Disco Utente"
+short = "Monta la partizione con i permessi del tuo utente (`uid`/`gid`), integrazione file manager (`x-gvfs-show`) e symlink in `~/Disks`."
+verbose = "Per partizioni NTFS Windows usa il driver kernel `ntfs3` in lettura/scrittura e passa automaticamente a Sola Lettura sicura se l'Avvio Rapido di Windows ha lasciato il disco ibernato."
+
+["cc_sys:vol_umount:*"]
+title = "Smonta Volume Utente"
+short = "Smonta in sicurezza la partizione non di sistema e rimuove eventuali symlink temporanei in `~/Disks`."
+
+["cc_sys:vol_remount:*"]
+title = "Rimonta Volume"
+short = "Smonta e rimonta subito il volume applicando le nuove impostazioni di mountpoint, alias o modalità `rw`/`ro`."
+
+["cc_sys:vol_auto_toggle:*"]
+title = "Attiva/Disattiva Auto-Mount (`/etc/fstab`)"
+short = "Aggiunge o rimuove una voce sicura `# ncui-disk` in `/etc/fstab` con `nofail,x-systemd.device-timeout=5s` per montare il disco all'avvio senza bloccare mai il boot."
+
+["cc_sys:vol_auto_set:*"]
+title = "Modalità Avvio Auto-Mount"
+short = "Scegli se montare questo volume automaticamente all'avvio tramite `/etc/fstab` (`nofail`) oppure solo manualmente."
+
+["cc_sys:vol_rw_set:*"]
+title = "Modalità Lettura/Scrittura o Sola Lettura"
+short = "Alterna tra accesso completo (`rw`) e Sola Lettura (`ro`); `ro` è consigliata per partizioni di ripristino Windows o EFI."
+
+["cc_sys:vol_edit_alias:*"]
+title = "Modifica Alias Volume"
+short = "Imposta un nome leggibile usato nella barra laterale di Nautilus (`x-gvfs-name`) e per il symlink `~/Disks/<Alias>`."
+
+["cc_sys:vol_edit_mp:*"]
+title = "Modifica Mountpoint Personalizzato"
+short = "Specifica un percorso mount a tua scelta (es. `/mnt/windows` o `~/Windows`) invece di `/mnt/<alias>`."
+
+["cc_sys:vol_take_own:*"]
+title = "Prendi Possesso Directory"
+short = "Esegue `chown` sulla root di una partizione POSIX (`ext4`/`btrfs`/`xfs`) appena montata per consentire la scrittura al tuo utente."
+
+["cc_sys:vol_trim:*"]
+title = "Esegui SSD TRIM (`fstrim`)"
+short = "Libera i blocchi flash inutilizzati sulla partizione SSD/NVMe montata."
+
+["cc_sys:vol_fsck_term:*"]
+title = "Verifica Integrità Filesystem"
+short = "Apre un terminale embedded con controllo del filesystem (`ntfsfix -n` o `fsck -f`) sulla partizione smontata."
+
+["cc_sys:disk_cfdisk:*"]
+title = "Apri Editor Partizioni `cfdisk`"
+short = "Avvia `sudo cfdisk` in un terminale embedded per ispezionare o modificare la tabella partizioni del disco."
+
+["cc_sys:disk_eject:*"]
+title = "Espelli Unità Rimovibile"
+short = "Smonta tutte le partizioni del drive USB, svuota i buffer su disco e spegne l'unità in sicurezza."
+
+["cc_sys:vol_luks_unlock:*"]
+title = "Sblocca Volume Cifrato LUKS2"
+short = "Richiede la passphrase LUKS2 e apre il mapper cifrato per rendere montabile il filesystem interno."
+
+["cc_sys:vol_luks_lock:*"]
+title = "Blocca Volume Cifrato LUKS2"
+short = "Smonta eventuali filesystem interni non di sistema e chiude il contenitore LUKS2."
+
+["cc_sys:usb_rescan"]
+title = "Rileva Dispositivi USB & Rimovibili"
+short = "Aggiorna lo stato delle policy USBGuard, le porte sysfs USB Mass Storage e le unità rimovibili connesse."
+
+["cc_sys:usb_guard:*"]
+title = "Autorizza o Blocca Storage USB (USBGuard)"
+short = "Consente (in modo permanente o temporaneo) o blocca una chiavetta/disco USB intercettato da USBGuard affinché il kernel enumeri `/dev/sdX`."
+
+["cc_sys:usb_wake:*"]
+title = "Riconnetti Porta USB Espulsa / Standby"
+short = "Riattiva l'autorizzazione sysfs della porta USB e avvia una scansione SCSI per ricollegare una chiavetta espulsa senza scollegarla fisicamente."
+
+["cc_sys:usb_fmt_toggle:*"]
+title = "Formatta Unità USB Rimovibile"
+short = "Apre il formattatore sicuro a 2 passaggi (`FAT32`, `EXT4`, `exFAT`, `NTFS` + etichetta), bloccato via hardware esclusivamente ai drive USB rimovibili."
+
+["cc_sys:usb_label_open:*"]
+title = "Rinomina Etichetta Filesystem"
+short = "Aggiorna l'etichetta sul disco (`fatlabel`, `e2label`, `exfatlabel`, `ntfslabel`) di una partizione smontata."
+
+["cc_sys:usb_flash_iso:*"]
+title = "Scrivi Immagine `.iso` / `.img` su USB"
+short = "Richiede un file immagine con completamento Tab e lo scrive sul drive USB tramite `dd status=progress conv=fsync` in un terminale embedded."
 
 # ==============================================================================
 # POPUP BARRA -> AUDIO (`panels/wp_audio.py`)

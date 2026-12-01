@@ -479,6 +479,8 @@ PRIVILEGED_ACTIONS: dict[str, PrivilegedAction] = {
             [
                 "/usr/lib/ncui/sbin/nc-disks probe",
                 "/usr/lib/ncui/sbin/nc-disks status",
+                "/usr/lib/ncui/sbin/nc-disks op-stdin",
+                "/usr/lib/ncui/sbin/nc-disks automount",
             ],
             ["/usr/lib/ncui/sbin/nc-disks", "probe"],
             helper_name="nc-disks",
@@ -493,8 +495,24 @@ PRIVILEGED_ACTIONS: dict[str, PrivilegedAction] = {
             ["/usr/lib/ncui/sbin/nc-keyd", "status"],
             helper_name="nc-keyd",
         ),
+        PrivilegedAction(
+            "w365_tty",
+            [
+                "/usr/lib/ncui/sbin/nc-w365-tty status",
+                "/usr/lib/ncui/sbin/nc-w365-tty launch-stdin",
+                "/usr/lib/ncui/sbin/nc-w365-tty stop",
+                "/usr/lib/ncui/sbin/nc-w365-tty switch-stdin",
+            ],
+            ["/usr/lib/ncui/sbin/nc-w365-tty", "status"],
+            helper_name="nc-w365-tty",
+        ),
     )
 }
+
+
+def _has_optional_helper(name: str) -> bool:
+    from core.paths import find_libexec_helper
+    return bool(find_libexec_helper(name) or os.path.exists(os.path.join(SBIN_DST_DIR, name)))
 
 
 def get_privileged_action(action_id: str) -> PrivilegedAction | None:
@@ -502,7 +520,10 @@ def get_privileged_action(action_id: str) -> PrivilegedAction | None:
 
 
 def list_privileged_actions() -> list[PrivilegedAction]:
-    return list(PRIVILEGED_ACTIONS.values())
+    return [
+        a for a in PRIVILEGED_ACTIONS.values()
+        if a.id != "w365_tty" or _has_optional_helper("nc-w365-tty")
+    ]
 
 
 def _set_priv_fb(ok: bool, msg: str) -> None:

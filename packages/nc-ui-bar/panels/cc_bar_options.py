@@ -19,7 +19,7 @@ from core.state import STATE
 from ui.canvas import Canvas
 from ui.kit import ActionBtn, Badge, Box, FoldToggle, ProgressBar, SelectPill, Slider, StateBadge, Txt
 from panels.cc_engine_network import get_interfaces_fast
-from panels.cc_engine_bar import get_bar_feedback_cards, is_waybar_installed
+from panels.cc_engine_bar import get_bar_feedback_cards, is_waybar_installed, iter_user_plugin_option_cards
 
 
 def _build_bar_options_tab(cc_panel, canvas: Canvas) -> list:
@@ -309,6 +309,8 @@ def _build_bar_options_tab(cc_panel, canvas: Canvas) -> list:
         prn_box.add_kv(t("cc_bar.prn_vis_lbl"), vis_pills)
         prn_box.add_row(" ")
         cards.append(prn_box)
+
+    cards.extend(iter_user_plugin_option_cards(cc_panel, canvas))
 
     # ── CARD 6 (CONDITIONAL): OPTIONAL WAYBAR LEGACY COMPATIBILITY ──
     if is_waybar_compat_available():

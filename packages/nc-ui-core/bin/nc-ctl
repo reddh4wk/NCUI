@@ -291,6 +291,7 @@ def main():
     anchor_x = None
     is_startup = False
     is_kbd = False
+    is_search = False
     while i < len(args):
         if args[i] == "--x" and i + 1 < len(args):
             try:
@@ -305,6 +306,10 @@ def main():
             continue
         if args[i] == "--kbd":
             is_kbd = True
+            i += 1
+            continue
+        if args[i] == "--search":
+            is_search = True
             i += 1
             continue
         if not args[i].startswith("-"):
@@ -425,7 +430,7 @@ def main():
 
     try:
         log.info(f"nc-ctl {mode} {target or '<last>'} started (pid={os.getpid()})")
-        win = ShellWindow(panel_id=target, mode=mode, anchor_x=anchor_x, kbd_launched=is_kbd)
+        win = ShellWindow(panel_id=target, mode=mode, anchor_x=anchor_x, kbd_launched=is_kbd, open_search=is_search)
         win_ref["wins"].append(win)
         if (
             mode == "popup"

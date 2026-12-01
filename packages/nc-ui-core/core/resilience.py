@@ -55,6 +55,7 @@ BUNDLED_HELPERS = (
     "nc-golden",
     "nc-disks",
     "nc-keyd",
+    "nc-w365-tty",
 )
 
 DEFAULT_POSTURE_CFG: dict = {
@@ -532,6 +533,8 @@ def probe_bundled_helpers() -> list[dict]:
     for name in BUNDLED_HELPERS:
         src = find_libexec_helper(name) or os.path.join(LIBEXEC_SRC_DIR, name)
         dst = os.path.join(SBIN_DST_DIR, name)
+        if name == "nc-w365-tty" and not (os.path.isfile(src) or os.path.exists(dst)):
+            continue
         src_sha = file_sha256(src)
         dst_sha = file_sha256(dst)
         root_owned = _is_root_exec(dst)
