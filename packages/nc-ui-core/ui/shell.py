@@ -2744,7 +2744,7 @@ class ShellWindow(Gtk.Window):
         active_idx = 0
         nav_cells = []
         span_h = y1 - y0
-        ic_pt = 18500 if self._nav_cell_height_px >= 44.0 else max(12500, int(round(self._nav_cell_height_px * 400)))
+        ic_pt = 19800 if self._nav_cell_height_px >= 44.0 else max(13400, int(round(self._nav_cell_height_px * 428)))
         for idx, (sec_id, ic) in enumerate(nav_items):
             cell_top = y0 + idx * span_h / float(n_items)
             cell_bot = y0 + (idx + 1) * span_h / float(n_items)
@@ -2768,7 +2768,7 @@ class ShellWindow(Gtk.Window):
             ic_lbl = Gtk.Label()
             ic_lbl.set_halign(Gtk.Align.CENTER)
             ic_lbl.set_valign(Gtk.Align.CENTER)
-            ic_lbl.set_markup(f"<span color='{col}' size='{ic_pt}'>{ic}</span>")
+            ic_lbl.set_markup(f"<span color='{col}' weight='normal' size='{ic_pt}'>{ic}</span>")
             eb.add(ic_lbl)
             nav_cells.append((sec_id, ic_lbl, ic, is_cur, ic_pt, eb))
 
@@ -2785,7 +2785,7 @@ class ShellWindow(Gtk.Window):
             def _on_cell_enter(_w, _ev, lbl=ic_lbl, glyph=ic, active=is_cur, pt_sz=ic_pt, target_sec=sec_id, box_w=eb):
                 self._on_card_pointer_activity("enter")
                 if not active:
-                    lbl.set_markup(f"<span color='{p['focus']}' size='{pt_sz}'>{glyph}</span>")
+                    lbl.set_markup(f"<span color='{p['focus']}' weight='normal' size='{pt_sz}'>{glyph}</span>")
                 rect = None
                 if self.root_overlay is not None:
                     res = box_w.translate_coordinates(self.root_overlay, 0, 0)
@@ -2797,7 +2797,7 @@ class ShellWindow(Gtk.Window):
                 return False
 
             def _on_cell_leave(_w, _ev, lbl=ic_lbl, glyph=ic, base_col=col, pt_sz=ic_pt):
-                lbl.set_markup(f"<span color='{base_col}' size='{pt_sz}'>{glyph}</span>")
+                lbl.set_markup(f"<span color='{base_col}' weight='normal' size='{pt_sz}'>{glyph}</span>")
                 self._schedule_hide_hover_help()
                 return False
 
@@ -2831,10 +2831,10 @@ class ShellWindow(Gtk.Window):
         c_bg = p["intent_bg"]
         for idx, (_sec_id, lbl, glyph, is_cur, pt_sz, _eb) in enumerate(self._nav_cells):
             if self._nav_rail_focused and idx == self._nav_rail_idx:
-                lbl.set_markup(f"<span background='{c_bg}' color='{c_foc}' size='{pt_sz}'> {glyph} </span>")
+                lbl.set_markup(f"<span background='{c_bg}' color='{c_foc}' weight='normal' size='{pt_sz}'> {glyph} </span>")
             else:
                 col = c_acc if is_cur else c_sec
-                lbl.set_markup(f"<span color='{col}' size='{pt_sz}'>{glyph}</span>")
+                lbl.set_markup(f"<span color='{col}' weight='normal' size='{pt_sz}'>{glyph}</span>")
 
     def _clear_card_focus_visuals(self) -> None:
         self._slider_engaged = False

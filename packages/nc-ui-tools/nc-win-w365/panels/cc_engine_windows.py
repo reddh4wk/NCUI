@@ -35,10 +35,13 @@ from ui.kit import (
 
 _XDG_CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", "").strip() or "~/.config").expanduser()
 _XDG_DATA = Path(os.environ.get("XDG_DATA_HOME", "").strip() or "~/.local/share").expanduser()
+_XDG_RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", "").strip() or f"/tmp/w365-{os.getuid()}").expanduser()
 CONFIG_FILE = _XDG_CONFIG / "ncui" / "w365.json"
 TOKEN_FILE = _XDG_DATA / "w365" / "tokens.json"
+SSO_COOKIES_FILE = _XDG_DATA / "w365" / "sso_cookies.json"
 SESSION_RDP_FILE = _XDG_DATA / "w365" / "rdp" / "session.rdp"
 WEBKIT_DIR = _XDG_DATA / "w365" / "webkit"
+RUNTIME_AUTH_DIR = _XDG_RUNTIME / "w365-auth"
 TEAMS_PLUGIN_SO = Path("/usr/lib/freerdp3/libteams-redir-client.so")
 TTY_STATE_FILE = Path("/run/nc-w365-tty.json")
 
@@ -48,6 +51,8 @@ BG_PROFILES = ("auto", "quality", "fast")
 CODEC_MODES = ("avc420", "avc444")
 SCALE_MODES = (100, 125, 150, 200)
 SEC_MODES = ("auto", "aad", "nla")
+AUTH_PERSISTENCE_MODES = ("until_expired", "24h", "boot", "every_connect")
+AUTH_24H_SECONDS = 24 * 3600
 GLOW_STYLES = ("smart", "off")
 TTY_RANGE = (1, 2, 3, 4, 5, 6)
 
@@ -73,6 +78,7 @@ def default_cfg() -> dict[str, Any]:
         "share_downloads": True,
         "share_dir": "",
         "sec_mode": "auto",
+        "auth_persistence": "until_expired",
         "target": "",
         "tenant": "organizations",
         "tty_enabled": False,
@@ -112,6 +118,10 @@ def load_cfg() -> dict[str, Any]:
         cfg["scale"] = 100
     if cfg["sec_mode"] not in SEC_MODES:
         cfg["sec_mode"] = "auto"
+    if cfg["auth_persistence"] == "12h":
+        cfg["auth_persistence"] = "24h"
+    if cfg["auth_persistence"] not in AUTH_PERSISTENCE_MODES:
+        cfg["auth_persistence"] = "until_expired"
     if not isinstance(cfg["outputs"], dict):
         cfg["outputs"] = {}
     if cfg["glow_style"] not in GLOW_STYLES:
@@ -234,15 +244,59 @@ def get_niri_outputs(force: bool = False) -> dict[str, dict]:
     return data
 
 
-def read_session_info() -> dict[str, Any]:
+def _auth_store_paths(mode: str) -> tuple[Path, Path, Path]:
+    if mode == "boot":
+        base = RUNTIME_AUTH_DIR
+        return base / "tokens.json", base / "webkit", base / "sso_cookies.json"
+    if mode == "every_connect":
+        base = RUNTIME_AUTH_DIR / "ephemeral"
+        return base / "tokens.json", base / "webkit", base / "sso_cookies.json"
+    return TOKEN_FILE, WEBKIT_DIR, SSO_COOKIES_FILE
+
+
+def _clear_auth_mode(mode: str) -> None:
+    tok_f, wk_d, ck_f = _auth_store_paths(mode)
+    tok_f.unlink(missing_ok=True)
+    ck_f.unlink(missing_ok=True)
+    if wk_d.exists():
+        shutil.rmtree(wk_d, ignore_errors=True)
+
+
+def _clear_disk_auth() -> None:
+    _clear_auth_mode("until_expired")
+
+
+def _clear_all_auth() -> None:
+    for m in ("until_expired", "boot", "every_connect"):
+        _clear_auth_mode(m)
+
+
+def read_session_info(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    cfg = cfg if cfg is not None else load_cfg()
+    mode = str(cfg.get("auth_persistence") or "until_expired")
+    tok_f, _, ck_f = _auth_store_paths(mode)
     upn = ""
     has_token = False
     try:
-        tok = json.loads(TOKEN_FILE.read_text(encoding="utf-8"))
-        upn = str(tok.get("upn") or "").strip()
-        has_token = bool(tok.get("refresh_token"))
+        tok = json.loads(tok_f.read_text(encoding="utf-8"))
+        expired = False
+        if mode == "24h":
+            auth_ts = int(tok.get("auth_ts") or 0)
+            if auth_ts <= 0 and tok_f.is_file():
+                auth_ts = int(tok_f.stat().st_mtime)
+            expired = auth_ts > 0 and (time.time() - auth_ts) >= AUTH_24H_SECONDS
+        if not expired:
+            upn = str(tok.get("upn") or "").strip()
+            has_token = bool(tok.get("refresh_token"))
     except Exception:
         pass
+
+    has_auth_data = False
+    for m in ("until_expired", "boot", "every_connect"):
+        tf, wd, cf = _auth_store_paths(m)
+        if tf.exists() or cf.exists() or wd.exists():
+            has_auth_data = True
+            break
 
     host = ""
     try:
@@ -264,7 +318,7 @@ def read_session_info() -> dict[str, Any]:
     except Exception:
         pass
 
-    return {"upn": upn, "has_token": has_token, "host": host}
+    return {"upn": upn, "has_token": has_token, "has_auth_data": has_auth_data, "host": host}
 
 
 def find_active_pids() -> list[int]:
@@ -996,9 +1050,7 @@ def apply_w365_action(act: str, cc_panel=None, notify_cb=None) -> bool:
         return True
 
     if act == "logout":
-        TOKEN_FILE.unlink(missing_ok=True)
-        if WEBKIT_DIR.exists():
-            shutil.rmtree(WEBKIT_DIR, ignore_errors=True)
+        _clear_all_auth()
         _notify(False, t("cc_w365.fb_logout"))
         return True
 
@@ -1136,6 +1188,18 @@ def apply_w365_action(act: str, cc_panel=None, notify_cb=None) -> bool:
             return True
         return False
 
+    if act.startswith("auth_persist:"):
+        val = act.split(":", 1)[1]
+        if val in AUTH_PERSISTENCE_MODES:
+            cfg["auth_persistence"] = val
+            save_cfg(cfg)
+            if val in ("boot", "every_connect"):
+                _clear_disk_auth()
+            if val == "every_connect":
+                _clear_auth_mode("every_connect")
+            return True
+        return False
+
     if act.startswith("mic:"):
         cfg["mic"] = act.split(":", 1)[1] == "1"
         save_cfg(cfg)
@@ -1154,10 +1218,6 @@ def apply_w365_action(act: str, cc_panel=None, notify_cb=None) -> bool:
     if act == "share_dir_reset":
         cfg["share_dir"] = ""
         save_cfg(cfg)
-        return True
-
-    if act == "open_cc":
-        probe.spawn_detached(["nc-ctl", "settings", "windows"])
         return True
 
     return False

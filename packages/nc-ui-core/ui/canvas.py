@@ -40,6 +40,7 @@ _ANY_TAG_RE = re.compile(r"<[^>]+>")
 _SPLIT_TAG_RE = re.compile(r"(<[^>]+>)")
 _SPAN_SIZE_RE = re.compile(r"<span\b[^>]*\bsize=", re.IGNORECASE)
 _SPAN_SIZE_VAL_RE = re.compile(r"\bsize=['\"]?(\d+)", re.IGNORECASE)
+_SPAN_WEIGHT_RE = re.compile(r"<span\b[^>]*\b(?:font_)?weight=", re.IGNORECASE)
 _FAST_MONO_PLAIN_RE = re.compile(r"^[\x20-\u024f\u2026\u2500-\u257f\u25cf\u25cb]*$")
 _CTRL_XML_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # MEMENTO TIPOGRAFICO (Golden Standard §5.1):
@@ -54,6 +55,10 @@ _GLYPH_LAYOUT = None
 _GLYPH_SURF = None
 _GLYPH_LAYOUT_HAS_SCREEN = False
 _GLYPH_NO_LIGA_ATTRS = None
+
+
+def _is_pua_icon(ch: str) -> bool:
+    return ("\ue000" <= ch <= "\uf8ff") or (ch >= "\U000f0000")
 
 
 def _glyph_metrics(ch: str, pt: int, use_dejavu: bool = False) -> tuple[int, int, int]:
@@ -101,13 +106,14 @@ def _glyph_metrics(ch: str, pt: int, use_dejavu: bool = False) -> tuple[int, int
 
     is_block = "\u2580" <= ch <= "\u259f"
     fam_attr = " font_family='DejaVu Sans Mono'" if use_dejavu else ""
+    wt_attr = " weight='normal'" if _is_pua_icon(ch) else ""
     eff_pt = int(pt)
-    _GLYPH_LAYOUT.set_markup(f"<span{fam_attr} size='{eff_pt}'>{html.escape(ch)}</span>", -1)
+    _GLYPH_LAYOUT.set_markup(f"<span{fam_attr}{wt_attr} size='{eff_pt}'>{html.escape(ch)}</span>", -1)
     gw = _GLYPH_LAYOUT.get_size()[0] / Pango.SCALE
 
     if not use_dejavu and not is_block and space_w < gw <= space_w * 1.25:
         eff_pt = max(1024, int(eff_pt * (space_w - 0.15) / gw))
-        _GLYPH_LAYOUT.set_markup(f"<span size='{eff_pt}'>{html.escape(ch)}</span>", -1)
+        _GLYPH_LAYOUT.set_markup(f"<span{wt_attr} size='{eff_pt}'>{html.escape(ch)}</span>", -1)
         gw = _GLYPH_LAYOUT.get_size()[0] / Pango.SCALE
 
     target_cells = max(1, int(math.ceil((gw - 0.5) / space_w)))
@@ -293,6 +299,7 @@ class Canvas:
             s_safe = _BARE_AMP_RE.sub("&amp;", s_safe)
         if _FALLBACK_GLYPH_RE.search(s_safe):
             pt = int(round(font_sz * _PANGO_SCALE * 0.62))
+            pua_pt = int(round(pt * 1.05)) if font_wt.strip().lower() not in ("normal", "regular", "400") else pt
             parts = _SPLIT_TAG_RE.split(s_safe)
             for idx in range(0, len(parts), 2):
                 seg = parts[idx]
@@ -300,20 +307,25 @@ class Canvas:
                     continue
                 prev_tag = parts[idx - 1] if idx > 0 else ""
                 has_size = bool(prev_tag and _SPAN_SIZE_RE.search(prev_tag))
+                has_wt = bool(prev_tag and _SPAN_WEIGHT_RE.search(prev_tag))
                 has_fam = bool(prev_tag and "font_family=" in prev_tag.lower())
                 has_ls = bool(prev_tag and "letter_spacing=" in prev_tag.lower())
                 has_rise = bool(prev_tag and "rise=" in prev_tag.lower())
                 m_sz = _SPAN_SIZE_VAL_RE.search(prev_tag) if has_size else None
                 parsed_pt = int(m_sz.group(1)) if m_sz else pt
 
-                def _g_repl(m, _has_size=has_size, _has_fam=has_fam, _has_ls=has_ls, _has_rise=has_rise, _ppt=parsed_pt):
+                def _g_repl(m, _has_size=has_size, _has_wt=has_wt, _has_fam=has_fam, _has_ls=has_ls, _has_rise=has_rise, _ppt=parsed_pt, _pua_pt=pua_pt):
                     g = m.group(1)
                     use_dv = (g in _GEO_TRIANGLE_CHARS)
+                    is_pua = _is_pua_icon(g)
+                    wt_attr = " weight='normal'" if (is_pua and not _has_wt) else ""
                     if _has_size:
-                        if _has_ls or ("\u2580" <= g <= "\u259f"):
+                        if (_has_ls and not wt_attr) or ("\u2580" <= g <= "\u259f"):
                             return g
+                        if _has_ls:
+                            return f"<span{wt_attr}>{g}</span>"
                         _eff_pt, ls, rise = _glyph_metrics(g, _ppt, use_dejavu=use_dv)
-                        attrs = ""
+                        attrs = wt_attr
                         if use_dv and not _has_fam:
                             attrs += " font_family='DejaVu Sans Mono'"
                         if ls > 0:
@@ -321,11 +333,12 @@ class Canvas:
                         if rise > 0 and not _has_rise:
                             attrs += f" rise='{rise}'"
                         return f"<span{attrs}>{g}</span>" if attrs else g
-                    eff_pt, ls, rise = _glyph_metrics(g, pt, use_dejavu=use_dv)
+                    g_pt = _pua_pt if is_pua else pt
+                    eff_pt, ls, rise = _glyph_metrics(g, g_pt, use_dejavu=use_dv)
                     fam_attr = " font_family='DejaVu Sans Mono'" if use_dv else ""
                     ls_attr = f" letter_spacing='{ls}'" if ls > 0 else ""
                     rise_attr = f" rise='{rise}'" if rise > 0 else ""
-                    return f"<span{fam_attr} size='{eff_pt}'{ls_attr}{rise_attr}>{g}</span>"
+                    return f"<span{fam_attr}{wt_attr} size='{eff_pt}'{ls_attr}{rise_attr}>{g}</span>"
 
                 parts[idx] = _FALLBACK_GLYPH_RE.sub(_g_repl, seg)
             s_safe = "".join(parts)

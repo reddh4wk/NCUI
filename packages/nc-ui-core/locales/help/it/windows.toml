@@ -118,6 +118,14 @@ short = "Espone `~/Downloads` (o una cartella scelta) su `\\\\tsclient\\<nome>` 
 title = "Protocollo Sicurezza RDP"
 short = "Seleziona rilevamento `Auto` dal file `.rdp`, forzatura `Entra AAD` (`/sec:aad`) oppure `NLA` (`/sec:nla`)."
 
+["cc_w365:auth_persist:*"]
+title = "Persistenza Login & MFA"
+short = "Sceglie quanto conservare token Entra ID e cookie SSO: `A scadenza`, `24h`, `Al riavvio` (RAM), oppure `Ogni sessione` (richiede una sola volta per avvio W365, mai due volte di fila; nel limite delle policy aziendali)."
+
+["w365:auth_persist:*"]
+title = "Persistenza Login & MFA"
+short = "Sceglie quanto conservare token Entra ID e cookie SSO (`A scadenza`, `24h`, `Al riavvio` o `Ogni sessione` — una sola volta per avvio)."
+
 ["cc_w365:target*"]
 title = "Filtro Cloud PC Target"
 short = "Indice o sottostringa opzionale per selezionare automaticamente una specifica risorsa dal feed Windows 365 / AVD."

@@ -9,13 +9,13 @@ from core.i18n import t
 from core.privileges import build_privilege_modal_card
 from core.state import STATE
 from panels.cc_engine_windows import (
+    AUTH_PERSISTENCE_MODES,
     CODEC_MODES,
     SCALE_MODES,
     SEC_MODES,
     TEAMS_MODES,
     TEAMS_PLUGIN_SO,
     TTY_RANGE,
-    WEBKIT_DIR,
     WINDOW_PRESETS,
     bg_status_hint,
     detect_bg_capabilities,
@@ -53,7 +53,7 @@ def _refresh_panel(cc_panel) -> None:
 def build_cards(cc_panel, canvas: Canvas) -> list:
     cols = canvas.inner_cols
     cfg = load_cfg()
-    sess = read_session_info()
+    sess = read_session_info(cfg)
     pids = find_active_pids()
     tty_st = detect_tty_state(cfg)
     connected = bool(pids or tty_st["active_tty"])
@@ -85,6 +85,12 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
     else:
         acc_val = Txt(t("cc_w365.not_signed"), role="schema")
     sess_box.add_kv(t("cc_w365.kv_account"), acc_val, key_width=15)
+
+    auth_pills = " ".join(
+        SelectPill(t(f"cc_w365.auth_{m}"), f"cc_w365:auth_persist:{m}", selected=(cfg["auth_persistence"] == m))
+        for m in AUTH_PERSISTENCE_MODES
+    )
+    sess_box.add_kv(t("cc_w365.kv_auth_persist"), auth_pills, key_width=15)
 
     if cfg["layout_mode"] == "map" and topo["virt_count"] > 0:
         desk_txt = t(
@@ -121,7 +127,7 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
     else:
         acts.append(ActionBtn(f"\uf04b {t('cc_w365.btn_connect')}", "cc_w365:connect", tone="apply"))
     acts.append(ActionBtn(f"\uf086 {t('cc_w365.btn_teams')}", "cc_w365:teams", tone="neutral"))
-    if sess["has_token"] or WEBKIT_DIR.exists():
+    if sess["has_auth_data"]:
         acts.append(ActionBtn(t("cc_w365.btn_logout"), "cc_w365:logout", tone="danger_soft"))
     sess_box.add_kv(t("cc_w365.kv_actions"), " ".join(acts), key_width=15)
     sess_box.add_row(" ")

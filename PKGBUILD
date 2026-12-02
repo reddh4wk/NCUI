@@ -51,6 +51,10 @@ build() {
         "$startdir/packages/nc-ui-tools/nc-win-w365/src/multimon_fix.c" \
         -o "$srcdir/libw365_multimon_fix.so" -ldl
 
+    gcc -shared -fPIC -O2 $(pkg-config --cflags freerdp3) \
+        "$startdir/packages/nc-ui-tools/nc-win-w365/src/aad_auth_shim.c" \
+        -o "$srcdir/libw365_aad_auth.so" -ldl
+
     bash "$startdir/packages/nc-ui-tools/nc-win-freerdp-teams-redir/bin/nc-w365-teams-redir-build" \
         --stage-pkg "$srcdir/teams-redir-pkg"
 }
@@ -347,6 +351,7 @@ package_nc-win-w365() {
     install -Dm755 "$_wsrc/bin/w365" "$pkgdir/usr/bin/w365"
     install -Dm755 "$_wsrc/libexec/ncui/nc-w365-tty" "$pkgdir/usr/lib/ncui/sbin/nc-w365-tty"
     install -Dm755 "$srcdir/libw365_multimon_fix.so" "$pkgdir/usr/lib/ncui/libw365_multimon_fix.so"
+    install -Dm755 "$srcdir/libw365_aad_auth.so" "$pkgdir/usr/lib/ncui/libw365_aad_auth.so"
 
     _install_py_dir "$_wsrc/panels" "panels"
     _compile_pkg_py

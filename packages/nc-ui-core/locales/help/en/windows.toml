@@ -118,6 +118,14 @@ short = "Shares `~/Downloads` (or a custom directory) as `\\\\tsclient\\<folder>
 title = "RDP Security Mode"
 short = "Chooses `Auto` detection from the feed `.rdp` file, forced `Entra AAD` (`/sec:aad`), or `NLA` (`/sec:nla`)."
 
+["cc_w365:auth_persist:*"]
+title = "Login & MFA Persistence"
+short = "Controls local retention of Entra ID tokens and SSO cookies: `Until Expiry`, `24h`, `Until Reboot` (RAM), or `Each session` (prompts once per W365 launch, never twice in a row; subject to tenant Conditional Access limits)."
+
+["w365:auth_persist:*"]
+title = "Login & MFA Persistence"
+short = "Controls local retention of Entra ID tokens and SSO cookies (`Until Expiry`, `24h`, `Until Reboot`, or `Each session` — prompts once per launch)."
+
 ["cc_w365:target*"]
 title = "Cloud PC Target Filter"
 short = "Optional resource index or substring matched against Windows 365 / AVD feed entries."

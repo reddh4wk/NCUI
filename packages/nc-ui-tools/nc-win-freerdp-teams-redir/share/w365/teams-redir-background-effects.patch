@@ -1792,7 +1792,7 @@ index 066b95a..b7e2bf2 100644
      }
  }
 diff --git a/crates/rpc/src/core.rs b/crates/rpc/src/core.rs
-index 818d0cf..b983f69 100644
+index 818d0cf..6f45da4 100644
 --- a/crates/rpc/src/core.rs
 +++ b/crates/rpc/src/core.rs
 @@ -15,6 +15,7 @@ use transcript::{Dir, Transcript};
@@ -1967,7 +1967,7 @@ index 818d0cf..b983f69 100644
              }
              _ => screens::handle(self.config.screen_share, &req)
                  .or_else(|| mediadevices::handle(self.devices.as_ref(), &req)),
-@@ -547,6 +655,114 @@ impl State {
+@@ -547,6 +655,126 @@ impl State {
              ..Default::default()
          }
      }
@@ -1986,14 +1986,20 @@ index 818d0cf..b983f69 100644
 +                return;
 +            }
 +        };
-+        let elem_id = self.pcs.element_for_mapping(pkt.mapping_id);
-+        let elem = elem_id
-+            .map(|id| id.to_string())
-+            .unwrap_or_else(|| "?".into());
++        let elems = self.pcs.elements_for_mapping(pkt.mapping_id);
++        let elem = if elems.is_empty() {
++            "?".to_owned()
++        } else {
++            elems
++                .iter()
++                .map(|id| id.to_string())
++                .collect::<Vec<_>>()
++                .join(",")
++        };
 +        if pkt.update_type == geometry::GEOMETRY_CLEAR {
 +            self.last_geom.remove(&pkt.mapping_id);
-+            if let Some(id) = elem_id {
-+                self.send_geometry_to_surface(id, None);
++            for id in &elems {
++                self.send_geometry_to_surface(*id, None);
 +            }
 +            self.log(
 +                LogLevel::Info,
@@ -2004,11 +2010,12 @@ index 818d0cf..b983f69 100644
 +            );
 +            return;
 +        }
++        let is_new = !self.last_geom.contains_key(&pkt.mapping_id);
 +        if self.last_geom.get(&pkt.mapping_id) == Some(&pkt) {
 +            return;
 +        }
-+        if let Some(id) = elem_id {
-+            self.send_geometry_to_surface(id, Some(&pkt));
++        for id in &elems {
++            self.send_geometry_to_surface(*id, Some(&pkt));
 +        }
 +        let desk = geometry::desktop_rect(&pkt);
 +        let mut hits = geometry::map_to_monitors(
@@ -2049,8 +2056,13 @@ index 818d0cf..b983f69 100644
 +            .map(|r| format!("({},{})..({},{})", r.left, r.top, r.right, r.bottom))
 +            .collect::<Vec<_>>()
 +            .join(";");
++        let log_lvl = if is_new || elems.is_empty() {
++            LogLevel::Info
++        } else {
++            LogLevel::Debug
++        };
 +        self.log(
-+            LogLevel::Debug,
++            log_lvl,
 +            format!(
 +                "geometry conn {conn}: UPDATE mapping=0x{:016x} elem={elem} tl=0x{:x} \
 +                 rect=({},{})..({},{})[{}x{}] tlRect=({},{})..({},{})[{}x{}] \
@@ -2082,7 +2094,7 @@ index 818d0cf..b983f69 100644
  }
  
  #[cfg(test)]
-@@ -616,8 +832,10 @@ mod tests {
+@@ -616,8 +844,10 @@ mod tests {
          let session = SessionInfo {
              width: 1280,
              height: 720,
@@ -2095,10 +2107,10 @@ index 818d0cf..b983f69 100644
              host.clone(),
 diff --git a/crates/rpc/src/geometry.rs b/crates/rpc/src/geometry.rs
 new file mode 100644
-index 0000000..c52dd7f
+index 0000000..f59bbd8
 --- /dev/null
 +++ b/crates/rpc/src/geometry.rs
-@@ -0,0 +1,418 @@
+@@ -0,0 +1,472 @@
 +//! MS-RDPEGT (`Microsoft::Windows::RDS::Geometry::v08.01`) packet parser and generic
 +//! multi-monitor coordinate mapper.
 +
@@ -2242,7 +2254,17 @@ index 0000000..c52dd7f
 +    let mut rgn_bound = None;
 +    let mut rgn_rects = Vec::new();
 +    let rgn_off = base + 68;
-+    if cb_buf >= 32 && rgn_off + cb_buf <= data.len() {
++    if cb_buf == 0 {
++        // MS-RDPEGT: cbGeometryBuffer == 0 means no clip region -> entire rect is visible.
++        if !rect.is_empty() {
++            rgn_rects.push(Rect {
++                left: 0,
++                top: 0,
++                right: rect.width(),
++                bottom: rect.height(),
++            });
++        }
++    } else if cb_buf >= 32 && rgn_off + cb_buf <= data.len() {
 +        let rgn = &data[rgn_off..rgn_off + cb_buf];
 +        let dw_size = read_u32(rgn, 0).unwrap_or(0) as usize;
 +        let n_count = read_u32(rgn, 8).unwrap_or(0) as usize;
@@ -2516,6 +2538,50 @@ index 0000000..c52dd7f
 +            }
 +        );
 +    }
++
++    #[test]
++    fn unclipped_cb_zero_yields_full_rect_while_empty_rgn_stays_occluded() {
++        let build = |cb_buf: u32, extra: &[u8]| {
++            let mut pkt = Vec::new();
++            pkt.extend_from_slice(&1u32.to_le_bytes());
++            pkt.extend_from_slice(&0x99u64.to_le_bytes());
++            pkt.extend_from_slice(&GEOMETRY_UPDATE.to_le_bytes());
++            pkt.extend_from_slice(&0u32.to_le_bytes());
++            pkt.extend_from_slice(&1u64.to_le_bytes());
++            for v in [100i32, 50, 1380, 770] {
++                pkt.extend_from_slice(&v.to_le_bytes());
++            }
++            for v in [0i32, 0, 1920, 1080] {
++                pkt.extend_from_slice(&v.to_le_bytes());
++            }
++            pkt.extend_from_slice(&2u32.to_le_bytes());
++            pkt.extend_from_slice(&cb_buf.to_le_bytes());
++            pkt.extend_from_slice(extra);
++            pkt
++        };
++
++        let unclipped = parse_packet(&build(0, &[])).unwrap();
++        assert_eq!(
++            unclipped.rgn_rects,
++            vec![Rect {
++                left: 0,
++                top: 0,
++                right: 1280,
++                bottom: 720,
++            }]
++        );
++
++        let mut empty_rgn = Vec::new();
++        empty_rgn.extend_from_slice(&32u32.to_le_bytes());
++        empty_rgn.extend_from_slice(&1u32.to_le_bytes());
++        empty_rgn.extend_from_slice(&0u32.to_le_bytes());
++        empty_rgn.extend_from_slice(&0u32.to_le_bytes());
++        for v in [0i32; 4] {
++            empty_rgn.extend_from_slice(&v.to_le_bytes());
++        }
++        let occluded = parse_packet(&build(32, &empty_rgn)).unwrap();
++        assert!(occluded.rgn_rects.is_empty());
++    }
 +}
 diff --git a/crates/rpc/src/host.rs b/crates/rpc/src/host.rs
 index 0c9d4b2..72799ae 100644
@@ -2553,10 +2619,34 @@ index d631c4b..149b0f8 100644
  pub mod media_objects;
  pub mod mediadevices;
 diff --git a/crates/rpc/src/media_objects.rs b/crates/rpc/src/media_objects.rs
-index 08a0082..a02f392 100644
+index 08a0082..a8a621b 100644
 --- a/crates/rpc/src/media_objects.rs
 +++ b/crates/rpc/src/media_objects.rs
-@@ -331,6 +331,7 @@ impl PeerConnections {
+@@ -43,6 +43,23 @@ pub fn handles(object_type: &str) -> bool {
+     )
+ }
+ 
++fn parse_mapping_id(v: &Value) -> Option<u64> {
++    if let Some(n) = v.as_u64() {
++        return (n != 0).then_some(n);
++    }
++    if let Some(n) = v.as_i64() {
++        return (n != 0).then_some(n as u64);
++    }
++    let s = v.as_str()?.trim();
++    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
++        return u64::from_str_radix(hex, 16).ok().filter(|&n| n != 0);
++    }
++    s.parse::<u64>()
++        .ok()
++        .or_else(|| s.parse::<i64>().ok().map(|n| n as u64))
++        .filter(|&n| n != 0)
++}
++
+ fn ok(req: &RpcRequest, note: impl Into<String>) -> Outcome {
+     Outcome {
+         replies: envelope::ok_empty(req).into_iter().collect(),
+@@ -331,6 +348,7 @@ impl PeerConnections {
                  kind,
                  source: None,
                  bound: None,
@@ -2564,7 +2654,20 @@ index 08a0082..a02f392 100644
              },
          );
          ok(req, format!("MediaElement {id} {}", req.args))
-@@ -504,7 +505,8 @@ impl PeerConnections {
+@@ -462,7 +480,11 @@ impl PeerConnections {
+         if let Some(e) = self.elements.get_mut(&id) {
+             e.bound = Some(track);
+         }
+-        ", showing its video".into()
++        if local {
++            ", showing its video (local)".into()
++        } else {
++            ", showing its video (remote)".into()
++        }
+     }
+ 
+     /// A video track arrived for `stream`: elements that were waiting for one can show it now,
+@@ -504,7 +526,8 @@ impl PeerConnections {
              Ok(id) => id,
              Err(o) => return o,
          };
@@ -2574,14 +2677,20 @@ index 08a0082..a02f392 100644
          let visible = match first {
              Value::Bool(b) => Some(*b),
              Value::String(s) => match s.as_str() {
-@@ -517,6 +519,13 @@ impl PeerConnections {
+@@ -517,6 +540,19 @@ impl PeerConnections {
                  .find_map(|k| o.get(*k).and_then(Value::as_bool)),
              _ => None,
          };
-+        let mapping_id = args.get(1).and_then(|v| {
-+            v.as_u64()
-+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
-+        });
++        let mapping_id = args
++            .get(1)
++            .and_then(parse_mapping_id)
++            .or_else(|| {
++                first.as_object().and_then(|o| {
++                    ["mappingId", "mapping_id", "id"]
++                        .iter()
++                        .find_map(|k| o.get(*k).and_then(parse_mapping_id))
++                })
++            });
 +        if let (Some(mid), Some(e)) = (mapping_id, self.elements.get_mut(&id)) {
 +            e.mapping_id = Some(mid);
 +        }
@@ -2589,7 +2698,7 @@ index 08a0082..a02f392 100644
              self.surface.control(videoipc::Message::Visible {
                  window: id as u32,
 diff --git a/crates/rpc/src/peerconnection.rs b/crates/rpc/src/peerconnection.rs
-index fd908c7..f535453 100644
+index fd908c7..3b41440 100644
 --- a/crates/rpc/src/peerconnection.rs
 +++ b/crates/rpc/src/peerconnection.rs
 @@ -105,6 +105,8 @@ pub(crate) struct Element {
@@ -2601,14 +2710,15 @@ index fd908c7..f535453 100644
  }
  
  pub(crate) struct DataChannelRecord {
-@@ -172,6 +174,16 @@ impl PeerConnections {
+@@ -172,6 +174,17 @@ impl PeerConnections {
          }
      }
  
-+    pub(crate) fn element_for_mapping(&self, mapping_id: u64) -> Option<u64> {
++    pub(crate) fn elements_for_mapping(&self, mapping_id: u64) -> Vec<u64> {
 +        self.elements
 +            .iter()
-+            .find_map(|(&id, e)| (e.mapping_id == Some(mapping_id)).then_some(id))
++            .filter_map(|(&id, e)| (e.mapping_id == Some(mapping_id)).then_some(id))
++            .collect()
 +    }
 +
 +    pub(crate) fn mapping_for_element(&self, elem_id: u64) -> Option<u64> {
@@ -2893,10 +3003,10 @@ index 0000000..cf382fa
 +}
 diff --git a/crates/video-window/csrc/layer_overlay.c b/crates/video-window/csrc/layer_overlay.c
 new file mode 100644
-index 0000000..ff9bb04
+index 0000000..eb4e648
 --- /dev/null
 +++ b/crates/video-window/csrc/layer_overlay.c
-@@ -0,0 +1,691 @@
+@@ -0,0 +1,716 @@
 +#define _GNU_SOURCE
 +#include <cairo.h>
 +#include <gdk/gdk.h>
@@ -3017,9 +3127,9 @@ index 0000000..ff9bb04
 +            if (e->desk.right <= e->desk.left || e->desk.bottom <= e->desk.top || e->rgn_count == 0) {
 +                continue;
 +            }
-+            double vx = round((double)g_bb_x + (double)e->desk.left * sx - (double)mo->x) + 1.0;
++            double vx = round((double)g_bb_x + (double)e->desk.left * sx - (double)mo->x);
 +            double vy = round((double)g_bb_y + (double)e->desk.top * sy - (double)mo->y);
-+            double vx2 = round((double)g_bb_x + (double)e->desk.right * sx - (double)mo->x) + 1.0;
++            double vx2 = round((double)g_bb_x + (double)e->desk.right * sx - (double)mo->x);
 +            double vy2 = round((double)g_bb_y + (double)e->desk.bottom * sy - (double)mo->y);
 +            int x0 = (int)floor(fmax(0.0, vx));
 +            int y0 = (int)floor(fmax(0.0, vy));
@@ -3073,9 +3183,9 @@ index 0000000..ff9bb04
 +    }
 +    double sx, sy;
 +    get_scale(&sx, &sy);
-+    double gx0 = (double)g_bb_x + (double)r.left * sx + 1.0;
++    double gx0 = (double)g_bb_x + (double)r.left * sx;
 +    double gy0 = (double)g_bb_y + (double)r.top * sy;
-+    double gx1 = (double)g_bb_x + (double)r.right * sx + 1.0;
++    double gx1 = (double)g_bb_x + (double)r.right * sx;
 +    double gy1 = (double)g_bb_y + (double)r.bottom * sy;
 +
 +    for (int i = 0; i < g_mon_count; i++) {
@@ -3122,6 +3232,8 @@ index 0000000..ff9bb04
 +    double sx, sy;
 +    get_scale(&sx, &sy);
 +
++    int order[MAX_ELEMS];
++    int n_order = 0;
 +    for (int i = 0; i < MAX_ELEMS; i++) {
 +        VideoElem* e = &g_elems[i];
 +        if (!e->used || !e->visible || !e->surface || e->fw <= 0 || e->fh <= 0) {
@@ -3130,11 +3242,31 @@ index 0000000..ff9bb04
 +        if (e->desk.right <= e->desk.left || e->desk.bottom <= e->desk.top || e->rgn_count == 0) {
 +            continue;
 +        }
++        order[n_order++] = i;
++    }
++    for (int i = 1; i < n_order; i++) {
++        int key = order[i];
++        const VideoElem* ek = &g_elems[key];
++        int64_t area_k = (int64_t)(ek->desk.right - ek->desk.left) * (int64_t)(ek->desk.bottom - ek->desk.top);
++        int j = i - 1;
++        while (j >= 0) {
++            const VideoElem* ej = &g_elems[order[j]];
++            int64_t area_j = (int64_t)(ej->desk.right - ej->desk.left) * (int64_t)(ej->desk.bottom - ej->desk.top);
++            if (area_j > area_k || (area_j == area_k && ej->id <= ek->id)) {
++                break;
++            }
++            order[j + 1] = order[j];
++            j--;
++        }
++        order[j + 1] = key;
++    }
 +
-+        /* MS-RDPEGT clip regions end 1px short on the right (w-1); +1px X centers inside the host frame. */
-+        double vx = round((double)g_bb_x + (double)e->desk.left * sx - (double)mo->x) + 1.0 - (double)mo->win_x;
++    for (int oi = 0; oi < n_order; oi++) {
++        VideoElem* e = &g_elems[order[oi]];
++
++        double vx = round((double)g_bb_x + (double)e->desk.left * sx - (double)mo->x) - (double)mo->win_x;
 +        double vy = round((double)g_bb_y + (double)e->desk.top * sy - (double)mo->y) - (double)mo->win_y;
-+        double vx2 = round((double)g_bb_x + (double)e->desk.right * sx - (double)mo->x) + 1.0 - (double)mo->win_x;
++        double vx2 = round((double)g_bb_x + (double)e->desk.right * sx - (double)mo->x) - (double)mo->win_x;
 +        double vy2 = round((double)g_bb_y + (double)e->desk.bottom * sy - (double)mo->y) - (double)mo->win_y;
 +        double vw = vx2 - vx;
 +        double vh = vy2 - vy;
@@ -3165,11 +3297,6 @@ index 0000000..ff9bb04
 +        }
 +        cairo_clip(cr);
 +
-+        /* Opaque black letterbox backdrop inside visible clip region. */
-+        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 1.0);
-+        cairo_rectangle(cr, vx, vy, vw, vh);
-+        cairo_fill(cr);
-+
 +        double pw = (double)e->fw;
 +        double ph = (double)e->fh;
 +        double src_x = 0.0, src_y = 0.0, src_w = pw, src_h = ph;
@@ -3177,10 +3304,16 @@ index 0000000..ff9bb04
 +
 +        if (e->fit == 1) { /* Contain */
 +            double sc = fmin(vw / pw, vh / ph);
-+            dst_w = pw * sc;
-+            dst_h = ph * sc;
-+            dst_x = vx + (vw - dst_w) * 0.5;
-+            dst_y = vy + (vh - dst_h) * 0.5;
++            double raw_w = pw * sc;
++            double raw_h = ph * sc;
++            double dx0 = round(vx + (vw - raw_w) * 0.5);
++            double dy0 = round(vy + (vh - raw_h) * 0.5);
++            double dx1 = round(vx + (vw + raw_w) * 0.5);
++            double dy1 = round(vy + (vh + raw_h) * 0.5);
++            dst_x = dx0;
++            dst_y = dy0;
++            dst_w = dx1 - dx0;
++            dst_h = dy1 - dy0;
 +        } else if (e->fit == 2) { /* Cover */
 +            double sc = fmax(vw / pw, vh / ph);
 +            src_w = vw / sc;
@@ -3201,7 +3334,9 @@ index 0000000..ff9bb04
 +            }
 +            cairo_translate(cr, -src_x, -src_y);
 +            cairo_set_source_surface(cr, e->surface, 0.0, 0.0);
-+            cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
++            cairo_pattern_t* pat = cairo_get_source(cr);
++            cairo_pattern_set_filter(pat, CAIRO_FILTER_BILINEAR);
++            cairo_pattern_set_extend(pat, CAIRO_EXTEND_PAD);
 +            cairo_paint(cr);
 +        }
 +

@@ -36,6 +36,10 @@ RDP_DIR = DATA_DIR / "rdp"
 BRAVE_TEAMS_DIR = DATA_DIR / "brave-teams"
 SHIM_LIB_DIR = DATA_DIR / "lib"
 LOG_FILE = DATA_DIR / "session.log"
+RUNTIME_AUTH_DIR = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/w365-{os.getuid()}")) / "w365-auth"
+SSO_COOKIES_FILE = DATA_DIR / "sso_cookies.json"
+AUTH_PERSISTENCE_MODES = ("until_expired", "24h", "boot", "every_connect")
+AUTH_24H_SECONDS = 24 * 3600
 TEAMS_STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", "").strip() or (Path.home() / ".local/state")) / "teams-redir"
 BRIDGE_DIR = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/w365-{os.getuid()}")) / "w365-bridge"
 
@@ -114,44 +118,139 @@ def http_get(url: str, token: str, accept: str = "*/*") -> tuple[int, str]:
         return err.code, err.read().decode("utf-8", errors="replace")
 
 
-def load_tokens() -> dict:
-    try:
-        return json.loads(TOKEN_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-
-
-def save_tokens(refresh_token: str, upn: str) -> None:
-    ensure_dir(DATA_DIR)
-    payload = json.dumps({"refresh_token": refresh_token, "upn": upn}, indent=2) + "\n"
-    fd, tmp_path = tempfile.mkstemp(prefix=".tokens-", dir=DATA_DIR)
+def _write_json_0600(path: Path, data: object) -> None:
+    ensure_dir(path.parent)
+    payload = json.dumps(data, indent=2) + "\n"
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{path.stem}-", dir=path.parent)
     try:
         os.chmod(tmp_path, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(payload)
-        os.replace(tmp_path, TOKEN_FILE)
+        os.replace(tmp_path, path)
     except Exception:
         Path(tmp_path).unlink(missing_ok=True)
         raise
 
 
-def upn_from_id_token(tok: dict, fallback: str = "") -> str:
-    idt = tok.get("id_token") or ""
-    if idt.count(".") < 2:
-        return fallback
+def resolve_auth_paths(mode: str = "until_expired") -> tuple[Path, Path, Path]:
+    """Return `(token_file, webkit_dir, cookie_file)` for the configured persistence policy."""
+    if mode == "boot":
+        base = RUNTIME_AUTH_DIR
+        return base / "tokens.json", base / "webkit", base / "sso_cookies.json"
+    if mode == "every_connect":
+        base = RUNTIME_AUTH_DIR / "ephemeral"
+        return base / "tokens.json", base / "webkit", base / "sso_cookies.json"
+    return TOKEN_FILE, WEBKIT_DIR, SSO_COOKIES_FILE
+
+
+def clear_auth_store(mode: str = "until_expired") -> None:
+    tok_f, wk_d, ck_f = resolve_auth_paths(mode)
+    tok_f.unlink(missing_ok=True)
+    ck_f.unlink(missing_ok=True)
+    if wk_d.exists():
+        shutil.rmtree(wk_d, ignore_errors=True)
+
+
+def clear_all_auth_stores() -> None:
+    for m in ("until_expired", "boot", "every_connect"):
+        clear_auth_store(m)
+
+
+def is_auth_expired(mode: str, saved: dict, token_file: Path, cookie_file: Path | None = None) -> bool:
+    if mode != "24h":
+        return False
+    auth_ts = int(saved.get("auth_ts") or 0) if isinstance(saved, dict) else 0
+    if auth_ts <= 0:
+        for cand in (token_file, cookie_file):
+            if cand is not None and cand.is_file():
+                try:
+                    auth_ts = int(cand.stat().st_mtime)
+                    break
+                except OSError:
+                    pass
+    return auth_ts > 0 and (time.time() - auth_ts) >= AUTH_24H_SECONDS
+
+
+def load_tokens(mode: str = "until_expired") -> dict:
+    tok_f, _, _ = resolve_auth_paths(mode)
     try:
-        part = idt.split(".")[1]
+        data = json.loads(tok_f.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_tokens(
+    refresh_token: str,
+    upn: str,
+    mode: str = "until_expired",
+    tenant_id: str = "",
+    auth_ts: int | None = None,
+) -> None:
+    tok_f, _, _ = resolve_auth_paths(mode)
+    ts_val = int(time.time()) if auth_ts is None else int(auth_ts)
+    _write_json_0600(
+        tok_f,
+        {"refresh_token": refresh_token, "upn": upn, "tenant_id": tenant_id, "auth_ts": ts_val},
+    )
+
+
+def _decode_jwt_claims(jwt_token: str) -> dict:
+    if not jwt_token or jwt_token.count(".") < 2:
+        return {}
+    try:
+        part = jwt_token.split(".")[1]
         part += "=" * (-len(part) % 4)
         claims = json.loads(base64.urlsafe_b64decode(part).decode("utf-8", errors="replace"))
-        return (
-            claims.get("preferred_username")
-            or claims.get("upn")
-            or claims.get("unique_name")
-            or claims.get("email")
-            or fallback
-        )
+        return claims if isinstance(claims, dict) else {}
     except Exception:
-        return fallback
+        return {}
+
+
+def upn_from_id_token(tok: dict, fallback: str = "") -> str:
+    claims = _decode_jwt_claims(tok.get("id_token") or "")
+    return (
+        claims.get("preferred_username")
+        or claims.get("upn")
+        or claims.get("unique_name")
+        or claims.get("email")
+        or fallback
+    )
+
+
+def tid_from_id_token(tok: dict, fallback: str = "") -> str:
+    claims = _decode_jwt_claims(tok.get("id_token") or "")
+    tid = str(claims.get("tid") or "").strip()
+    return tid if re.fullmatch(r"[A-Za-z0-9._-]+", tid) else fallback
+
+
+def rdp_tenant_id(rdp_path: Path | None = None) -> str:
+    target = rdp_path or (RDP_DIR / "session.rdp")
+    try:
+        if not target.is_file():
+            return ""
+        raw = target.read_bytes()
+        text = raw.decode("utf-16" if b"\x00" in raw[:64] else "utf-8-sig", errors="replace")
+        for ln in text.splitlines():
+            parts = ln.split(":", 2)
+            if len(parts) == 3 and parts[0].strip().lower() == "aadtenantid":
+                tid = parts[2].strip()
+                if re.fullmatch(r"[A-Za-z0-9._-]+", tid):
+                    return tid
+    except Exception:
+        pass
+    return ""
+
+
+def effective_tenant(cfg_tenant: str = "", saved_tid: str = "") -> str:
+    raw = (os.environ.get("W365_TENANT") or cfg_tenant or "organizations").strip()
+    if raw and raw.lower() not in ("organizations", "common") and re.fullmatch(r"[A-Za-z0-9._-]+", raw):
+        return raw
+    for cand in (saved_tid, rdp_tenant_id()):
+        c = str(cand or "").strip()
+        if c and re.fullmatch(r"[A-Za-z0-9._-]+", c):
+            return c
+    return raw if (raw and re.fullmatch(r"[A-Za-z0-9._-]+", raw)) else "organizations"
 
 
 def get_ncui_primary_output(outputs_data: dict[str, dict] | None = None) -> str:
@@ -181,8 +280,79 @@ def get_ncui_primary_output(outputs_data: dict[str, dict] | None = None) -> str:
     return best_name or cfg_prim
 
 
-def run_oauth_webview(url: str, show_immediately: bool = False) -> str | None:
-    """Capture Microsoft Entra redirect URI using GTK3 + WebKit2 4.1."""
+def _serialize_soup_cookies(cookies: list, now: float | None = None) -> list[dict]:
+    cur_ts = time.time() if now is None else float(now)
+    out: list[dict] = []
+    for ck in cookies or ():
+        name = ck.get_name()
+        domain = ck.get_domain()
+        if not name or not domain:
+            continue
+        exp_dt = ck.get_expires()
+        exp_unix = int(exp_dt.to_unix()) if exp_dt is not None else None
+        if exp_unix is not None and exp_unix <= cur_ts:
+            continue
+        out.append(
+            {
+                "name": name,
+                "value": ck.get_value() or "",
+                "domain": domain,
+                "path": ck.get_path() or "/",
+                "expires": exp_unix,
+                "secure": bool(ck.get_secure()),
+                "http_only": bool(ck.get_http_only()),
+                "same_site": int(ck.get_same_site_policy()),
+            }
+        )
+    return out
+
+
+def _deserialize_soup_cookies(raw_list: list, now: float | None = None) -> list:
+    import gi
+
+    gi.require_version("Soup", "3.0")
+    from gi.repository import GLib, Soup
+
+    cur_ts = time.time() if now is None else float(now)
+    cookies = []
+    for item in raw_list or ():
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "")
+        domain = str(item.get("domain") or "")
+        if not name or not domain:
+            continue
+        exp_unix = item.get("expires")
+        if exp_unix is not None:
+            try:
+                exp_unix = int(exp_unix)
+            except (TypeError, ValueError):
+                continue
+            if exp_unix <= cur_ts:
+                continue
+        ck = Soup.Cookie.new(
+            name,
+            str(item.get("value") or ""),
+            domain,
+            str(item.get("path") or "/"),
+            -1,
+        )
+        ck.set_secure(bool(item.get("secure", False)))
+        ck.set_http_only(bool(item.get("http_only", False)))
+        try:
+            ck.set_same_site_policy(Soup.SameSitePolicy(int(item.get("same_site", 0))))
+        except (TypeError, ValueError):
+            pass
+        if exp_unix is not None:
+            dt = GLib.DateTime.new_from_unix_utc(exp_unix)
+            if dt is not None:
+                ck.set_expires(dt)
+        cookies.append(ck)
+    return cookies
+
+
+def run_oauth_webview(url: str, show_immediately: bool = False, mode: str = "until_expired") -> str | None:
+    """Capture Microsoft Entra redirect URI using GTK3 + WebKit2 4.1 with SSO cookie persistence."""
     if not is_aad_login_url(url):
         print(f"Refusing non-Microsoft AAD login URL: {url}", file=sys.stderr)
         return None
@@ -190,17 +360,21 @@ def run_oauth_webview(url: str, show_immediately: bool = False) -> str | None:
 
     gi.require_version("Gtk", "3.0")
     gi.require_version("WebKit2", "4.1")
+    gi.require_version("Soup", "3.0")
     from gi.repository import GLib, Gtk, WebKit2
 
     GLib.set_prgname("w365-signin")
-    ensure_dir(WEBKIT_DIR)
+    _, webkit_dir, cookie_file = resolve_auth_paths(mode)
+    ensure_dir(webkit_dir)
     dm = WebKit2.WebsiteDataManager(
-        base_data_directory=str(WEBKIT_DIR),
-        base_cache_directory=str(WEBKIT_DIR / "cache"),
+        base_data_directory=str(webkit_dir),
+        base_cache_directory=str(webkit_dir / "cache"),
     )
     ctx = WebKit2.WebContext.new_with_website_data_manager(dm)
-    ctx.get_cookie_manager().set_persistent_storage(
-        str(WEBKIT_DIR / "cookies.sqlite"),
+    cm = ctx.get_cookie_manager()
+    cm.set_accept_policy(WebKit2.CookieAcceptPolicy.ALWAYS)
+    cm.set_persistent_storage(
+        str(webkit_dir / "cookies.sqlite"),
         WebKit2.CookiePersistentStorage.SQLITE,
     )
 
@@ -209,7 +383,31 @@ def run_oauth_webview(url: str, show_immediately: bool = False) -> str | None:
     win.set_default_size(520, 660)
     win.add(wv)
 
-    state = {"uri": None, "done": False}
+    state = {"uri": None, "done": False, "started": False, "quitting": False}
+
+    def _finish_quit() -> bool:
+        if not state["quitting"]:
+            state["quitting"] = True
+            Gtk.main_quit()
+        return False
+
+    def _on_got_cookies(manager, res) -> None:
+        try:
+            cookies = manager.get_all_cookies_finish(res)
+            serialized = _serialize_soup_cookies(cookies)
+            if serialized:
+                _write_json_0600(cookie_file, serialized)
+        except Exception:
+            pass
+        _finish_quit()
+
+    def _flush_cookies_and_quit() -> bool:
+        GLib.timeout_add(1500, _finish_quit)
+        try:
+            cm.get_all_cookies(None, _on_got_cookies)
+        except Exception:
+            _finish_quit()
+        return False
 
     def on_decide(_view, decision, dtype):
         if state["done"]:
@@ -223,8 +421,7 @@ def run_oauth_webview(url: str, show_immediately: bool = False) -> str | None:
                 state["done"] = True
                 state["uri"] = uri
                 decision.ignore()
-                wv.stop_loading()
-                GLib.timeout_add(200, Gtk.main_quit)
+                GLib.timeout_add(150, _flush_cookies_and_quit)
                 return True
         return False
 
@@ -248,21 +445,53 @@ def run_oauth_webview(url: str, show_immediately: bool = False) -> str | None:
         win.present()
         return False
 
-    wv.connect("decide-policy", on_decide)
-    win.connect("delete-event", lambda *_: (Gtk.main_quit(), False)[1])
-    wv.load_uri(url)
+    def _start_load() -> bool:
+        if state["started"]:
+            return False
+        state["started"] = True
+        wv.load_uri(url)
+        if show_immediately:
+            _show_fullscreen()
+        else:
+            GLib.timeout_add(1200, _show_fullscreen)
+        return False
 
-    if show_immediately:
-        _show_fullscreen()
+    wv.connect("decide-policy", on_decide)
+    win.connect("delete-event", lambda *_: (_finish_quit(), False)[1])
+
+    seed_cookies = []
+    try:
+        if cookie_file.is_file():
+            raw = json.loads(cookie_file.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                seed_cookies = _deserialize_soup_cookies(raw)
+    except Exception:
+        seed_cookies = []
+
+    if seed_cookies:
+        pending = {"n": len(seed_cookies)}
+
+        def _on_cookie_added(manager, res) -> None:
+            try:
+                manager.add_cookie_finish(res)
+            except Exception:
+                pass
+            pending["n"] -= 1
+            if pending["n"] <= 0:
+                _start_load()
+
+        GLib.timeout_add(800, _start_load)
+        for ck in seed_cookies:
+            cm.add_cookie(ck, None, _on_cookie_added)
     else:
-        GLib.timeout_add(1200, _show_fullscreen)
+        _start_load()
 
     Gtk.main()
     return state["uri"]
 
 
-def invoke_oauth_subprocess(url: str, immediate: bool = False) -> str | None:
-    cmd = [sys.executable, str(Path(__file__).resolve()), "_oauth"]
+def invoke_oauth_subprocess(url: str, immediate: bool = False, mode: str = "until_expired") -> str | None:
+    cmd = [sys.executable, str(Path(__file__).resolve()), "_oauth", "--mode", mode]
     if immediate:
         cmd.append("--immediate")
     cmd.append(url)
@@ -271,11 +500,19 @@ def invoke_oauth_subprocess(url: str, immediate: bool = False) -> str | None:
     return out if res.returncode == 0 and out else None
 
 
-def get_token(tenant: str = "") -> tuple[str, str]:
-    login_base = _login_base(tenant)
-    saved = load_tokens()
-    rt = saved.get("refresh_token", "")
-    upn = saved.get("upn", "")
+def get_token(tenant: str = "", mode: str = "until_expired") -> tuple[str, str]:
+    token_file, webkit_dir, cookie_file = resolve_auth_paths(mode)
+    saved = load_tokens(mode)
+    if is_auth_expired(mode, saved, token_file, cookie_file):
+        clear_auth_store(mode)
+        saved = {}
+
+    rt = str(saved.get("refresh_token") or "")
+    upn = str(saved.get("upn") or "")
+    saved_tid = str(saved.get("tenant_id") or "")
+    saved_ts = saved.get("auth_ts")
+    login_base = _login_base(effective_tenant(tenant, saved_tid))
+
     if rt:
         st, tok = http_post_form(
             f"{login_base}/token",
@@ -288,9 +525,17 @@ def get_token(tenant: str = "") -> tuple[str, str]:
         )
         if st == 200 and "access_token" in tok:
             new_upn = upn_from_id_token(tok, upn)
-            save_tokens(tok.get("refresh_token", rt), new_upn)
+            new_tid = tid_from_id_token(tok, saved_tid)
+            save_tokens(
+                tok.get("refresh_token", rt),
+                new_upn,
+                mode=mode,
+                tenant_id=new_tid,
+                auth_ts=saved_ts,
+            )
             return tok["access_token"], new_upn
 
+    has_sso_cache = cookie_file.is_file() or (webkit_dir / "cookies.sqlite").is_file()
     verifier = _b64url(secrets.token_bytes(64))
     challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
     state = secrets.token_urlsafe(16)
@@ -302,12 +547,14 @@ def get_token(tenant: str = "") -> tuple[str, str]:
         "code_challenge": challenge,
         "code_challenge_method": "S256",
         "state": state,
-        "prompt": "select_account",
     }
-    if upn:
+    if mode == "every_connect" and not has_sso_cache:
+        params["prompt"] = "login"
+    elif upn:
         params["login_hint"] = upn
+
     auth_url = f"{login_base}/authorize?{urllib.parse.urlencode(params)}"
-    landed = invoke_oauth_subprocess(auth_url, immediate=True)
+    landed = invoke_oauth_subprocess(auth_url, immediate=not has_sso_cache, mode=mode)
     if not landed:
         sys.exit("Sign-in cancelled or failed.")
 
@@ -336,8 +583,62 @@ def get_token(tenant: str = "") -> tuple[str, str]:
     if st != 200 or "access_token" not in tok:
         sys.exit(f"Token exchange failed ({st}): {tok.get('error_description', tok)}")
     new_upn = upn_from_id_token(tok, upn)
-    save_tokens(tok.get("refresh_token", ""), new_upn)
+    new_tid = tid_from_id_token(tok, saved_tid)
+    save_tokens(
+        tok.get("refresh_token", ""),
+        new_upn,
+        mode=mode,
+        tenant_id=new_tid,
+        auth_ts=int(time.time()),
+    )
     return tok["access_token"], new_upn
+
+
+def cmd_rdsaad_token(scope: str, req_cnf: str) -> int:
+    cfg = load_w365_config()
+    mode = cfg.get("auth_persistence", "until_expired")
+    token_file, _, cookie_file = resolve_auth_paths(mode)
+    saved = load_tokens(mode)
+    if is_auth_expired(mode, saved, token_file, cookie_file):
+        return 1
+    rt = str(saved.get("refresh_token") or "")
+    if not rt:
+        return 1
+
+    saved_tid = str(saved.get("tenant_id") or "")
+    login_base = _login_base(effective_tenant(cfg.get("tenant", "organizations"), saved_tid))
+    clean_scope = urllib.parse.unquote(scope or "").strip()
+    clean_req_cnf = urllib.parse.unquote(req_cnf or "").strip()
+    if not clean_scope or not clean_req_cnf:
+        return 1
+    if "offline_access" not in clean_scope.split():
+        clean_scope = f"{clean_scope} offline_access"
+
+    st, tok = http_post_form(
+        f"{login_base}/token",
+        {
+            "grant_type": "refresh_token",
+            "client_id": CLIENT_ID,
+            "scope": clean_scope,
+            "refresh_token": rt,
+            "req_cnf": clean_req_cnf,
+        },
+    )
+    if st == 200 and tok.get("access_token"):
+        upn = upn_from_id_token(tok, str(saved.get("upn") or ""))
+        new_tid = tid_from_id_token(tok, saved_tid)
+        save_tokens(
+            tok.get("refresh_token", rt),
+            upn,
+            mode=mode,
+            tenant_id=new_tid,
+            auth_ts=saved.get("auth_ts"),
+        )
+        print(tok["access_token"])
+        return 0
+    err = str(tok.get("error") or "failed")
+    print(f"rdsaad silent refresh fallback ({st}): {err}", file=sys.stderr)
+    return 1
 
 
 def _tag(el: ET.Element) -> str:
@@ -452,6 +753,7 @@ def default_w365_config() -> dict:
         "share_downloads": True,
         "share_dir": "",
         "sec_mode": "auto",
+        "auth_persistence": "until_expired",
         "target": "",
         "tenant": "organizations",
         "tty_enabled": False,
@@ -483,6 +785,10 @@ def load_w365_config(path: Path | None = None) -> dict:
         cfg["scale"] = 100
     if cfg.get("sec_mode") not in ("auto", "aad", "nla"):
         cfg["sec_mode"] = "auto"
+    if cfg.get("auth_persistence") == "12h":
+        cfg["auth_persistence"] = "24h"
+    if cfg.get("auth_persistence") not in AUTH_PERSISTENCE_MODES:
+        cfg["auth_persistence"] = "until_expired"
     try:
         tty_n = int(cfg.get("tty_num") or 0)
     except (TypeError, ValueError):
@@ -680,6 +986,15 @@ def find_multimon_shim() -> Path | None:
     return next((c for c in candidates if c.is_file()), None)
 
 
+def find_aad_auth_shim() -> Path | None:
+    candidates = [
+        Path("/usr/lib/ncui/libw365_aad_auth.so"),
+        SHIM_LIB_DIR / "libw365_aad_auth.so",
+        SCRIPT_DIR.parent / "src" / "libw365_aad_auth.so",
+    ]
+    return next((c for c in candidates if c.is_file()), None)
+
+
 def find_freerdp_bin(multimon: bool = False, client: str = "auto") -> str:
     if env_bin := os.environ.get("W365_FREERDP"):
         return env_bin
@@ -733,10 +1048,19 @@ def freerdp_env(
             env["TEAMS_REDIR_VIDEO"] = "off"
     if topology_env:
         env["W365_TOPOLOGY"] = topology_env
+    preloads = []
+    aad_shim = find_aad_auth_shim()
+    if aad_shim is not None:
+        preloads.append(str(aad_shim))
+        env["W365_AAD_HELPER"] = str(Path(__file__).resolve())
+        env["W365_AAD_SILENT"] = "1"
     shim = find_multimon_shim()
     if (multimon or use_shim or topology_env) and shim is not None:
+        preloads.append(str(shim))
+    if preloads:
         cur_preload = env.get("LD_PRELOAD", "")
-        env["LD_PRELOAD"] = f"{shim}:{cur_preload}" if cur_preload else str(shim)
+        joined = ":".join(preloads)
+        env["LD_PRELOAD"] = f"{joined}:{cur_preload}" if cur_preload else joined
     return env
 
 
@@ -914,8 +1238,14 @@ def run_freerdp(
     access_token: str,
     bridge_dir: Path,
     env: dict[str, str] | None = None,
+    auth_mode: str = "until_expired",
 ) -> int:
     ensure_dir(DATA_DIR)
+    try:
+        if LOG_FILE.is_file() and LOG_FILE.stat().st_size > 0:
+            os.replace(LOG_FILE, LOG_FILE.with_name("session.prev.log"))
+    except OSError:
+        pass
     log_fd = os.open(LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     log_fh = os.fdopen(log_fd, "w", encoding="utf-8", errors="replace")
     log_fh.write(f"=== w365 session start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
@@ -973,7 +1303,7 @@ def run_freerdp(
                     if "Browse to:" in clean_line:
                         aad_url = clean_line.split("Browse to:", 1)[1].strip()
                         redirect_uri = (
-                            invoke_oauth_subprocess(aad_url, immediate=False)
+                            invoke_oauth_subprocess(aad_url, immediate=False, mode=auth_mode)
                             if is_aad_login_url(aad_url)
                             else None
                         )
@@ -1086,7 +1416,8 @@ def _tty_helper_bin() -> str:
 
 def cmd_list() -> int:
     cfg = load_w365_config()
-    token, _ = get_token(cfg.get("tenant", "organizations"))
+    auth_mode = cfg.get("auth_persistence", "until_expired")
+    token, _ = get_token(cfg.get("tenant", "organizations"), mode=auth_mode)
     resources = discover_resources(token)
     for i, r in enumerate(resources):
         print(f"[{i}] {r['title']}  ({r['type']})  [{r['workspace']}]")
@@ -1181,6 +1512,7 @@ def resolve_connect_options(args: argparse.Namespace, cfg: dict | None = None) -
         "share_dir": share_dir,
         "window_size": window_size,
         "sec_req": sec_req,
+        "auth_persistence": str(cfg.get("auth_persistence") or "until_expired"),
         "target": target,
         "tenant": str(cfg.get("tenant") or "organizations"),
         "use_tty": use_tty,
@@ -1191,11 +1523,16 @@ def cmd_connect(args: argparse.Namespace) -> int:
     ensure_dir(RDP_DIR)
     cfg = load_w365_config()
     opts = resolve_connect_options(args, cfg)
+    auth_mode = opts["auth_persistence"]
+
+    if auth_mode == "every_connect" and os.environ.get("W365_IN_DEDICATED_TTY") != "1":
+        clear_auth_store("every_connect")
+        clear_auth_store("until_expired")
 
     if opts["use_tty"]:
         if not args.rdp:
             # Ensure refresh token is warm in current GUI session before VT switch.
-            get_token(opts["tenant"])
+            get_token(opts["tenant"], mode=auth_mode)
         target_tty, return_tty = resolve_target_tty(cfg, cli_tty=args.tty)
         helper = _tty_helper_bin()
         res = subprocess.run(
@@ -1214,70 +1551,74 @@ def cmd_connect(args: argparse.Namespace) -> int:
         print((res.stdout or "").strip() or f"Launched Windows 365 on TTY{target_tty}")
         return 0
 
-    token = ""
-    upn = ""
-    if args.rdp:
-        src = Path(args.rdp).expanduser()
-        if not src.is_file():
-            sys.exit(f"RDP file not found: {src}")
-        rdp_path = RDP_DIR / "custom.rdp"
-        shutil.copy2(src, rdp_path)
-        os.chmod(rdp_path, 0o600)
-        props = read_rdp_properties(rdp_path)
-        if "gateway" in " ".join(props) or opts["sec_req"] != "nla":
-            try:
-                token, upn = get_token(opts["tenant"])
-            except SystemExit:
-                pass
-    else:
-        token, upn = get_token(opts["tenant"])
-        resources = discover_resources(token)
-        res = pick_resource(resources, opts["target"])
-        if not res["rdp_url"]:
-            sys.exit(f"Resource {res['title']!r} has no .rdp URL.")
-        st, rdp_text = http_get(res["rdp_url"], token)
-        if st != 200:
-            sys.exit(f"Failed to download .rdp ({st}): {rdp_text[:300]}")
-        rdp_path = RDP_DIR / "session.rdp"
-        rdp_path.write_text(rdp_text, encoding="utf-8")
-        os.chmod(rdp_path, 0o600)
-        print(f"Connecting to: {res['title']} ({res['workspace']})")
+    try:
+        token = ""
+        upn = ""
+        if args.rdp:
+            src = Path(args.rdp).expanduser()
+            if not src.is_file():
+                sys.exit(f"RDP file not found: {src}")
+            rdp_path = RDP_DIR / "custom.rdp"
+            shutil.copy2(src, rdp_path)
+            os.chmod(rdp_path, 0o600)
+            props = read_rdp_properties(rdp_path)
+            if "gateway" in " ".join(props) or opts["sec_req"] != "nla":
+                try:
+                    token, upn = get_token(opts["tenant"], mode=auth_mode)
+                except SystemExit:
+                    pass
+        else:
+            token, upn = get_token(opts["tenant"], mode=auth_mode)
+            resources = discover_resources(token)
+            res = pick_resource(resources, opts["target"])
+            if not res["rdp_url"]:
+                sys.exit(f"Resource {res['title']!r} has no .rdp URL.")
+            st, rdp_text = http_get(res["rdp_url"], token)
+            if st != 200:
+                sys.exit(f"Failed to download .rdp ({st}): {rdp_text[:300]}")
+            rdp_path = RDP_DIR / "session.rdp"
+            rdp_path.write_text(rdp_text, encoding="utf-8")
+            os.chmod(rdp_path, 0o600)
+            print(f"Connecting to: {res['title']} ({res['workspace']})")
 
-    sec_mode = detect_sec_mode(rdp_path, opts["sec_req"])
-    prepare_rdp_file(
-        rdp_path,
-        fullscreen=opts["fullscreen"],
-        multimon=opts["multimon"],
-        enable_bridge_drive=True,
-        sec_mode=sec_mode,
-    )
-    bridge_dir = stage_bridge_dir()
-    argv = build_freerdp_argv(
-        find_freerdp_bin(multimon=opts["multimon"], client=opts["client"]),
-        rdp_path,
-        sec_mode=sec_mode,
-        access_token=token,
-        upn=upn,
-        fullscreen=opts["fullscreen"],
-        multimon=opts["multimon"],
-        mic=opts["mic"],
-        scale=opts["scale"],
-        bridge_dir=bridge_dir,
-        hq=opts["hq"],
-        share_dir=opts["share_dir"],
-        teams_opt=opts["teams_opt"],
-        window_size=opts["window_size"],
-    )
-    env = freerdp_env(
-        multimon=opts["multimon"],
-        fullscreen=opts["fullscreen"],
-        teams_opt=opts["teams_opt"],
-        teams_video=opts["teams_video"],
-        bg_profile=opts["bg_profile"],
-        use_shim=opts["use_shim"],
-        topology_env=opts["topology_env"],
-    )
-    return run_freerdp(argv, access_token=token, bridge_dir=bridge_dir, env=env)
+        sec_mode = detect_sec_mode(rdp_path, opts["sec_req"])
+        prepare_rdp_file(
+            rdp_path,
+            fullscreen=opts["fullscreen"],
+            multimon=opts["multimon"],
+            enable_bridge_drive=True,
+            sec_mode=sec_mode,
+        )
+        bridge_dir = stage_bridge_dir()
+        argv = build_freerdp_argv(
+            find_freerdp_bin(multimon=opts["multimon"], client=opts["client"]),
+            rdp_path,
+            sec_mode=sec_mode,
+            access_token=token,
+            upn=upn,
+            fullscreen=opts["fullscreen"],
+            multimon=opts["multimon"],
+            mic=opts["mic"],
+            scale=opts["scale"],
+            bridge_dir=bridge_dir,
+            hq=opts["hq"],
+            share_dir=opts["share_dir"],
+            teams_opt=opts["teams_opt"],
+            window_size=opts["window_size"],
+        )
+        env = freerdp_env(
+            multimon=opts["multimon"],
+            fullscreen=opts["fullscreen"],
+            teams_opt=opts["teams_opt"],
+            teams_video=opts["teams_video"],
+            bg_profile=opts["bg_profile"],
+            use_shim=opts["use_shim"],
+            topology_env=opts["topology_env"],
+        )
+        return run_freerdp(argv, access_token=token, bridge_dir=bridge_dir, env=env, auth_mode=auth_mode)
+    finally:
+        if auth_mode == "every_connect":
+            clear_auth_store("every_connect")
 
 
 def cmd_tty_inner() -> int:
@@ -1305,16 +1646,16 @@ def cmd_disconnect() -> int:
             pass
     if Path("/run/nc-w365-tty.json").exists():
         subprocess.run(["sudo", "-n", _tty_helper_bin(), "stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    if load_w365_config().get("auth_persistence") == "every_connect":
+        clear_auth_store("every_connect")
     if not pids and not Path("/run/nc-w365-tty.json").exists():
         print("No active Windows 365 RDP session found.")
     return 0
 
 
 def cmd_logout() -> int:
-    TOKEN_FILE.unlink(missing_ok=True)
-    if WEBKIT_DIR.exists():
-        shutil.rmtree(WEBKIT_DIR, ignore_errors=True)
-    print("Cleared cached Windows 365 tokens and WebKit sign-in session.")
+    clear_all_auth_stores()
+    print("Cleared cached Windows 365 tokens and WebKit sign-in sessions.")
     return 0
 
 
@@ -1358,13 +1699,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     po = sub.add_parser("_oauth")
     po.add_argument("--immediate", action="store_true")
+    po.add_argument("--mode", choices=list(AUTH_PERSISTENCE_MODES), default="until_expired")
     po.add_argument("url")
+
+    pr = sub.add_parser("_rdsaad-token")
+    pr.add_argument("scope")
+    pr.add_argument("req_cnf")
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    known = {"connect", "disconnect", "list", "teams", "logout", "_tty-inner", "_oauth", "-h", "--help"}
+    known = {"connect", "disconnect", "list", "teams", "logout", "_tty-inner", "_oauth", "_rdsaad-token", "-h", "--help"}
     if not raw_argv or raw_argv[0] not in known:
         raw_argv = ["connect", *raw_argv]
     args = build_parser().parse_args(raw_argv)
@@ -1379,8 +1725,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_logout()
     if args.cmd == "_tty-inner":
         return cmd_tty_inner()
+    if args.cmd == "_rdsaad-token":
+        return cmd_rdsaad_token(args.scope, args.req_cnf)
     if args.cmd == "_oauth":
-        uri = run_oauth_webview(args.url, show_immediately=args.immediate)
+        uri = run_oauth_webview(args.url, show_immediately=args.immediate, mode=args.mode)
         if not uri:
             return 1
         print(uri)

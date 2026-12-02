@@ -10,12 +10,12 @@ from core.i18n import t
 from core.state import STATE
 from panels.base import BasePanel
 from panels.cc_engine_windows import (
+    AUTH_PERSISTENCE_MODES,
     CODEC_MODES,
     GLOW_STYLES,
     SCALE_MODES,
     TEAMS_MODES,
     TEAMS_PLUGIN_SO,
-    WEBKIT_DIR,
     WINDOW_PRESETS,
     apply_w365_action,
     detect_tty_state,
@@ -134,7 +134,7 @@ class Panel(BasePanel):
         canvas.set_cols(cols)
 
         cfg = load_cfg()
-        sess = read_session_info()
+        sess = read_session_info(cfg)
         pids = find_active_pids()
         tty_st = detect_tty_state(cfg)
         connected = bool(pids or tty_st["active_tty"])
@@ -161,8 +161,8 @@ class Panel(BasePanel):
             icon=self.icon,
             actions=[
                 st_badge,
-                ActionBtn("\uf013", "w365:open_cc", tone="neutral"),
-                ActionBtn(exp_ic, "w365:toggle_expand", tone="neutral"),
+                ActionBtn("\uf013", "ui:open_settings:windows:w365", tone="neutral"),
+                ActionBtn(exp_ic, "ui:toggle_expand", tone="neutral"),
             ],
             highlighted=False,
         )
@@ -173,6 +173,12 @@ class Panel(BasePanel):
         else:
             acc_val = Txt(t("cc_w365.not_signed"), role="schema")
         sess_box.add_kv(t("cc_w365.kv_account"), acc_val, key_width=13)
+
+        auth_pills = " ".join(
+            SelectPill(t(f"cc_w365.auth_{m}"), f"w365:auth_persist:{m}", selected=(cfg["auth_persistence"] == m))
+            for m in AUTH_PERSISTENCE_MODES
+        )
+        sess_box.add_kv(t("cc_w365.kv_auth_persist"), auth_pills, key_width=13)
 
         if cfg["layout_mode"] == "map" and topo["virt_count"] > 0:
             desk_txt = t(
@@ -209,7 +215,7 @@ class Panel(BasePanel):
         else:
             acts.append(ActionBtn(f"\uf04b {t('cc_w365.btn_connect')}", "w365:connect", tone="apply"))
         acts.append(ActionBtn(f"\uf086 {t('cc_w365.btn_teams')}", "w365:teams", tone="neutral"))
-        if sess["has_token"] or WEBKIT_DIR.exists():
+        if sess["has_auth_data"]:
             acts.append(ActionBtn(t("cc_w365.btn_logout"), "w365:logout", tone="danger_soft"))
         sess_box.add_kv(t("cc_w365.kv_actions"), " ".join(acts), key_width=13)
         sess_box.add_row(" ")
@@ -363,14 +369,6 @@ class Panel(BasePanel):
         if not uri.startswith("w365:"):
             return False
         act = uri[len("w365:"):]
-        if act == "toggle_expand":
-            self.is_expanded = not self.is_expanded
-            if self.shell and hasattr(self.shell, "apply_layout_mode"):
-                self.shell.apply_layout_mode(expand=self.is_expanded)
-            elif self.shell:
-                self.shell.refresh_view()
-            return True
-
         handled = apply_w365_action(act, cc_panel=None, notify_cb=self._toast)
         if handled:
             self.request_throttled_refresh()
