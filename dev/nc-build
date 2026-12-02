@@ -103,10 +103,15 @@ fi
 
 if (( DO_MAIN )); then
     msg_step "Installazione pacchetti su sistema host (pacman -U)..."
-    if [[ "$(pacman -Qq nc-ui-waybar 2>/dev/null || true)" == "nc-ui-waybar" ]]; then
-        sudo pacman -Rdd --noconfirm nc-ui-waybar
-    fi
-    sudo pacman -U --noconfirm "${PKGS[@]}"
+    for _legacy_pkg in nc-ui-waybar nc-windows; do
+        if [[ "$(pacman -Qq "$_legacy_pkg" 2>/dev/null || true)" == "$_legacy_pkg" ]]; then
+            sudo pacman -Rdd --noconfirm "$_legacy_pkg"
+        fi
+    done
+    sudo pacman -U --noconfirm \
+        --overwrite '/usr/lib/freerdp3/libteams-redir-client.so' \
+        --overwrite '/usr/lib/freerdp3/teams-redir-video' \
+        "${PKGS[@]}"
     if pgrep -u "$(id -u)" -f '(^|/)nc-bar([[:space:]]|$)' >/dev/null 2>&1; then
         msg_step "Riavvio nc-bar con i nuovi pacchetti..."
         nc-ctl bar restart >/dev/null 2>&1 || true

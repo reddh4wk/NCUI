@@ -18,10 +18,11 @@ pkgname=(
     'nc-asciifier'
     'nc-video-wallpaper'
     'nc-matrix'
-    'nc-windows'
+    'nc-win-w365'
+    'nc-win-freerdp-teams-redir'
 )
 pkgver=1.0.0
-pkgrel=6
+pkgrel=7
 arch=('x86_64')
 url='https://github.com/reddh4wk/ncui'
 license=('MIT')
@@ -47,8 +48,11 @@ build() {
     make -C "$srcdir/nc-matrix" OPT_FLAGS="" TARGET=nc-matrix
 
     gcc -shared -fPIC -O2 $(pkg-config --cflags sdl3 freerdp3) \
-        "$startdir/packages/nc-ui-tools/nc-windows/src/multimon_fix.c" \
+        "$startdir/packages/nc-ui-tools/nc-win-w365/src/multimon_fix.c" \
         -o "$srcdir/libw365_multimon_fix.so" -ldl
+
+    bash "$startdir/packages/nc-ui-tools/nc-win-freerdp-teams-redir/bin/nc-w365-teams-redir-build" \
+        --stage-pkg "$srcdir/teams-redir-pkg"
 }
 
 _compile_pkg_py() {
@@ -329,14 +333,16 @@ package_nc-matrix() {
     make -C "$srcdir/nc-matrix" DESTDIR="$pkgdir" PREFIX=/usr TARGET=nc-matrix install
 }
 
-package_nc-windows() {
+package_nc-win-w365() {
     arch=('x86_64')
-    groups=('ncui-optional')
-    pkgdesc='NC-UI Windows Tools & Utilities: Windows 365 Cloud PC, ultrawide multimon shim & dedicated TTY launcher'
-    depends=("${NC_DEPS_WINDOWS[@]}")
-    optdepends=("${NC_OPTDEPS_WINDOWS[@]}")
+    groups=('nc-windows')
+    pkgdesc='NC-UI Windows 365 Cloud PC client, ultrawide multimon shim, Control Center panel & dedicated TTY launcher'
+    depends=("${NC_DEPS_WIN_W365[@]}")
+    optdepends=("${NC_OPTDEPS_WIN_W365[@]}")
+    conflicts=('nc-windows')
+    replaces=('nc-windows')
 
-    local _wsrc="$startdir/packages/nc-ui-tools/nc-windows"
+    local _wsrc="$startdir/packages/nc-ui-tools/nc-win-w365"
 
     install -Dm755 "$_wsrc/bin/w365" "$pkgdir/usr/bin/w365"
     install -Dm755 "$_wsrc/libexec/ncui/nc-w365-tty" "$pkgdir/usr/lib/ncui/sbin/nc-w365-tty"
@@ -360,4 +366,31 @@ package_nc-windows() {
         "$_wsrc/applications/w365-multimon.desktop" \
         "$_wsrc/applications/w365-teams.desktop" \
         "$pkgdir/usr/share/applications/"
+}
+
+package_nc-win-freerdp-teams-redir() {
+    arch=('x86_64')
+    groups=('nc-windows')
+    options=('!strip')
+    pkgdesc='Microsoft Teams VDI WebRTC media redirection plugin for FreeRDP 3 with RVM ONNX background effects'
+    depends=("${NC_DEPS_WIN_TEAMS_REDIR[@]}")
+    optdepends=("${NC_OPTDEPS_WIN_TEAMS_REDIR[@]}")
+    provides=('freerdp-teams-redir')
+    conflicts=('freerdp-teams-redir')
+
+    local _tsrc="$startdir/packages/nc-ui-tools/nc-win-freerdp-teams-redir"
+    local _stage="$srcdir/teams-redir-pkg"
+
+    install -Dm755 "$_stage/libteams-redir-client.so" "$pkgdir/usr/lib/freerdp3/libteams-redir-client.so"
+    install -Dm755 "$_stage/teams-redir-video" "$pkgdir/usr/lib/freerdp3/teams-redir-video"
+    install -Dm755 "$_tsrc/bin/nc-w365-teams-redir-build" "$pkgdir/usr/bin/nc-w365-teams-redir-build"
+    install -Dm644 \
+        "$_tsrc/share/w365/teams-redir-background-effects.patch" \
+        "$pkgdir/usr/share/ncui/w365/teams-redir-background-effects.patch"
+    install -Dm644 \
+        "$_stage/rvm_mobilenetv3_fp32.onnx" \
+        "$pkgdir/usr/share/ncui/w365/rvm_mobilenetv3_fp32.onnx"
+
+    install -d "$pkgdir/usr/lib/ncui/onnxruntime"
+    cp -a "$_stage/onnxruntime/." "$pkgdir/usr/lib/ncui/onnxruntime/"
 }

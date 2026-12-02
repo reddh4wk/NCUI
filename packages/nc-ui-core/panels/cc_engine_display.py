@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 from core import probe
+from core.config import get_primary_display, set_primary_display
 from core.i18n import t
 from core.state import STATE
 from core.paths import find_bin
@@ -176,6 +177,10 @@ def _update_niri_output_kdl(out_name: str, **updates) -> tuple[bool, str]:
             tr = updates["transform"]
             if tr and tr != "normal":
                 blk = blk.rstrip() + f'\n    transform "{tr}"\n'
+        if "focus_at_startup" in updates:
+            blk = re.sub(r"(?m)^[ \t]*focus-at-startup\b.*\n?", "", blk)
+            if updates["focus_at_startup"]:
+                blk = blk.rstrip() + "\n    focus-at-startup\n"
 
         if m:
             new_txt = txt[:m.start(2)] + blk + txt[m.end(2):]
@@ -195,6 +200,36 @@ def _update_niri_output_kdl(out_name: str, **updates) -> tuple[bool, str]:
         return True, ""
     except Exception as e:
         return False, str(e)
+
+
+def get_primary_output(outputs_data: dict | None = None) -> str:
+    """Return configured primary output if active, else largest active output by pixel area."""
+    outs = outputs_data if outputs_data is not None else get_niri_outputs_data()
+    cfg_prim = get_primary_display()
+    if cfg_prim and cfg_prim in outs and (outs[cfg_prim] or {}).get("logical") is not None:
+        return cfg_prim
+    best_name = ""
+    best_area = -1
+    for name in sorted(outs.keys()):
+        lg = (outs[name] or {}).get("logical")
+        if not isinstance(lg, dict):
+            continue
+        area = int(lg.get("width") or 0) * int(lg.get("height") or 0)
+        if area > best_area:
+            best_area = area
+            best_name = name
+    return best_name
+
+
+def set_primary_output(out_name: str) -> tuple[bool, str]:
+    """Set `out_name` as NC-UI primary display and sync `focus-at-startup` in Niri config."""
+    outs = get_niri_outputs_data()
+    if not out_name or out_name not in outs or (outs[out_name] or {}).get("logical") is None:
+        return False, t("cc_display.err_cmd_failed", p0=out_name or "?")
+    set_primary_display(out_name)
+    for name in sorted(outs.keys()):
+        _update_niri_output_kdl(name, focus_at_startup=(name == out_name))
+    return True, t("cc_display.primary_set", p0=out_name)
 
 
 def _get_max_mode_spec(out_name: str) -> str:
@@ -512,6 +547,12 @@ def handle_cc_display_link(cc_panel, uri: str) -> bool:
             return False
         if out_n in get_niri_outputs_data():
             STATE.set("display", "selected_output", out_n)
+    elif act.startswith("set_primary:"):
+        out_n = act.split(":", 1)[1]
+        if not out_n:
+            return False
+        ok, msg = set_primary_output(out_n)
+        _set_disp_fb(ok, msg)
     elif act.startswith("power:"):
         parts = act.split(":", 2)
         if len(parts) != 3 or not parts[1]:

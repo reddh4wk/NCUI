@@ -19,6 +19,7 @@ import sys
 import tempfile
 import termios
 import time
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,6 +27,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 CONFIG_HOME = Path(os.environ.get("XDG_CONFIG_HOME", "").strip() or (Path.home() / ".config")).expanduser()
+NCUI_MAIN_CONFIG_FILE = CONFIG_HOME / "ncui" / "config.toml"
 NCUI_CONFIG_FILE = CONFIG_HOME / "ncui" / "w365.json"
 DATA_DIR = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local/share")) / "w365"
 TOKEN_FILE = DATA_DIR / "tokens.json"
@@ -33,6 +35,8 @@ WEBKIT_DIR = DATA_DIR / "webkit"
 RDP_DIR = DATA_DIR / "rdp"
 BRAVE_TEAMS_DIR = DATA_DIR / "brave-teams"
 SHIM_LIB_DIR = DATA_DIR / "lib"
+LOG_FILE = DATA_DIR / "session.log"
+TEAMS_STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", "").strip() or (Path.home() / ".local/state")) / "teams-redir"
 BRIDGE_DIR = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/w365-{os.getuid()}")) / "w365-bridge"
 
 CLIENT_ID = "a85cf173-4192-42f8-81fa-777a763e6e2c"
@@ -150,6 +154,33 @@ def upn_from_id_token(tok: dict, fallback: str = "") -> str:
         return fallback
 
 
+def get_ncui_primary_output(outputs_data: dict[str, dict] | None = None) -> str:
+    """Return configured NC-UI primary display if active, else largest active output."""
+    cfg_prim = ""
+    try:
+        data = tomllib.loads(NCUI_MAIN_CONFIG_FILE.read_text(encoding="utf-8"))
+        raw = ((data.get("display") or {}).get("primary_output") or "").strip()
+        if raw:
+            cfg_prim = raw
+    except (OSError, tomllib.TOMLDecodeError, AttributeError):
+        pass
+
+    outs = outputs_data if outputs_data is not None else query_niri_outputs()
+    if cfg_prim and cfg_prim in outs and isinstance((outs[cfg_prim] or {}).get("logical"), dict):
+        return cfg_prim
+    best_name = ""
+    best_area = -1
+    for name in sorted(outs.keys()):
+        lg = (outs[name] or {}).get("logical")
+        if not isinstance(lg, dict):
+            continue
+        area = int(lg.get("width") or 0) * int(lg.get("height") or 0)
+        if area > best_area:
+            best_area = area
+            best_name = name
+    return best_name or cfg_prim
+
+
 def run_oauth_webview(url: str, show_immediately: bool = False) -> str | None:
     """Capture Microsoft Entra redirect URI using GTK3 + WebKit2 4.1."""
     if not is_aad_login_url(url):
@@ -161,6 +192,7 @@ def run_oauth_webview(url: str, show_immediately: bool = False) -> str | None:
     gi.require_version("WebKit2", "4.1")
     from gi.repository import GLib, Gtk, WebKit2
 
+    GLib.set_prgname("w365-signin")
     ensure_dir(WEBKIT_DIR)
     dm = WebKit2.WebsiteDataManager(
         base_data_directory=str(WEBKIT_DIR),
@@ -196,14 +228,34 @@ def run_oauth_webview(url: str, show_immediately: bool = False) -> str | None:
                 return True
         return False
 
+    def _show_fullscreen():
+        if state["done"]:
+            return False
+        prim = get_ncui_primary_output()
+        if prim and shutil.which("niri"):
+            try:
+                subprocess.run(
+                    ["niri", "msg", "action", "focus-monitor", prim],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=1.5,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        win.show_all()
+        win.fullscreen()
+        win.present()
+        return False
+
     wv.connect("decide-policy", on_decide)
     win.connect("delete-event", lambda *_: (Gtk.main_quit(), False)[1])
     wv.load_uri(url)
 
     if show_immediately:
-        win.show_all()
+        _show_fullscreen()
     else:
-        GLib.timeout_add(1200, lambda: (None if state["done"] else win.show_all(), False)[1])
+        GLib.timeout_add(1200, _show_fullscreen)
 
     Gtk.main()
     return state["uri"]
@@ -393,6 +445,7 @@ def default_w365_config() -> dict:
         "primary": "",
         "outputs": {},
         "teams_mode": "audio",
+        "bg_profile": "auto",
         "codec": "avc420",
         "scale": 100,
         "mic": False,
@@ -422,6 +475,8 @@ def load_w365_config(path: Path | None = None) -> dict:
         cfg["layout_mode"] = "map"
     if cfg.get("teams_mode") not in ("audio", "av", "off"):
         cfg["teams_mode"] = "audio"
+    if cfg.get("bg_profile") not in ("auto", "quality", "fast"):
+        cfg["bg_profile"] = "auto"
     if cfg.get("codec") not in ("avc420", "avc444"):
         cfg["codec"] = "avc420"
     if cfg.get("scale") not in (100, 125, 150, 200):
@@ -646,8 +701,10 @@ def teams_plugin_installed() -> bool:
 
 def freerdp_env(
     multimon: bool = False,
+    fullscreen: bool = False,
     teams_opt: bool = False,
     teams_video: bool = False,
+    bg_profile: str = "auto",
     use_shim: bool = False,
     topology_env: str = "",
 ) -> dict[str, str]:
@@ -658,9 +715,20 @@ def freerdp_env(
         cur = env.get("LD_LIBRARY_PATH", "")
         env["LD_LIBRARY_PATH"] = f"{SHIM_LIB_DIR}:{cur}" if cur else str(SHIM_LIB_DIR)
     if teams_opt:
-        env["TEAMS_REDIR_TRANSCRIPTS"] = "off"
+        if "TEAMS_REDIR_TRANSCRIPTS" not in env:
+            env["TEAMS_REDIR_TRANSCRIPTS"] = (
+                str(TEAMS_STATE_DIR / "transcripts")
+                if (TEAMS_STATE_DIR / "sessioninfo-patch.json").is_file()
+                else "off"
+            )
         if teams_video:
             env.setdefault("TEAMS_REDIR_VIDEO_KEEP_MS", "8000")
+            if bg_profile in ("auto", "quality", "fast"):
+                env.setdefault("TEAMS_REDIR_BG_PROFILE", bg_profile)
+            if not (multimon or fullscreen):
+                env.setdefault("TEAMS_REDIR_OVERLAY", "off")
+            if env.get("W365_IN_DEDICATED_TTY") == "1":
+                env.setdefault("W365_BORDERLESS_FS", "1")
         else:
             env["TEAMS_REDIR_VIDEO"] = "off"
     if topology_env:
@@ -832,6 +900,13 @@ def stage_bridge_dir() -> Path:
 
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_BEARER_RE = re.compile(r"bearer:[^\s,;\"']+")
+
+
+def _redact_output(text: str, access_token: str) -> str:
+    if access_token:
+        text = text.replace(access_token, "<REDACTED>")
+    return _BEARER_RE.sub("bearer:<REDACTED>", text)
 
 
 def run_freerdp(
@@ -840,6 +915,30 @@ def run_freerdp(
     bridge_dir: Path,
     env: dict[str, str] | None = None,
 ) -> int:
+    ensure_dir(DATA_DIR)
+    log_fd = os.open(LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    log_fh = os.fdopen(log_fd, "w", encoding="utf-8", errors="replace")
+    log_fh.write(f"=== w365 session start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
+    log_fh.flush()
+    to_journal = os.environ.get("W365_IN_DEDICATED_TTY") == "1"
+
+    def _emit(raw_text: str) -> str:
+        safe = _redact_output(raw_text, access_token)
+        sys.stdout.write(safe)
+        sys.stdout.flush()
+        try:
+            log_fh.write(safe)
+            log_fh.flush()
+        except OSError:
+            pass
+        if to_journal:
+            try:
+                sys.stderr.write(safe)
+                sys.stderr.flush()
+            except OSError:
+                pass
+        return safe
+
     master_fd, slave_fd = pty.openpty()
     attrs = termios.tcgetattr(slave_fd)
     attrs[3] &= ~termios.ECHO
@@ -866,11 +965,7 @@ def run_freerdp(
                     chunk = b""
                 if not chunk:
                     break
-                text = chunk.decode("utf-8", errors="replace")
-                if access_token:
-                    text = text.replace(access_token, "<REDACTED>")
-                sys.stdout.write(text)
-                sys.stdout.flush()
+                text = _emit(chunk.decode("utf-8", errors="replace"))
                 buf += text
                 while "\n" in buf:
                     line, buf = buf.split("\n", 1)
@@ -898,14 +993,11 @@ def run_freerdp(
                         break
                     if not rem:
                         break
-                    out = rem.decode("utf-8", errors="replace")
-                    if access_token:
-                        out = out.replace(access_token, "<REDACTED>")
-                    sys.stdout.write(out)
-                    sys.stdout.flush()
+                    _emit(rem.decode("utf-8", errors="replace"))
                 break
     finally:
         os.close(master_fd)
+        log_fh.close()
     return proc.wait()
 
 
@@ -1082,6 +1174,7 @@ def resolve_connect_options(args: argparse.Namespace, cfg: dict | None = None) -
         "use_shim": use_shim,
         "teams_opt": teams_opt,
         "teams_video": teams_video,
+        "bg_profile": str(cfg.get("bg_profile") or "auto"),
         "hq": hq,
         "mic": mic,
         "scale": scale,
@@ -1177,8 +1270,10 @@ def cmd_connect(args: argparse.Namespace) -> int:
     )
     env = freerdp_env(
         multimon=opts["multimon"],
+        fullscreen=opts["fullscreen"],
         teams_opt=opts["teams_opt"],
         teams_video=opts["teams_video"],
+        bg_profile=opts["bg_profile"],
         use_shim=opts["use_shim"],
         topology_env=opts["topology_env"],
     )

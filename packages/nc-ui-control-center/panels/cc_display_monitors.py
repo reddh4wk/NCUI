@@ -10,6 +10,7 @@ from panels.cc_engine_display import (
     _get_night_light_state,
     get_backlight_info,
     get_niri_outputs_data,
+    get_primary_output,
 )
 
 
@@ -107,7 +108,7 @@ def _build_night_light_dpms_box(canvas: Canvas) -> Box:
     return nl_box
 
 
-def _build_selected_output_box(cc_panel, canvas: Canvas, out_name: str, info: dict) -> Box:
+def _build_selected_output_box(cc_panel, canvas: Canvas, out_name: str, info: dict, is_primary: bool = False) -> Box:
     logical = info.get("logical")
     is_on = logical is not None
     modes = info.get("modes") or []
@@ -116,17 +117,25 @@ def _build_selected_output_box(cc_panel, canvas: Canvas, out_name: str, info: di
     col_w = 18 if canvas.inner_cols < 84 else 20
     max_hz_pills = 3 if canvas.inner_cols < 76 else (4 if canvas.inner_cols < 84 else 6)
 
+    box_actions = []
+    if is_on:
+        if is_primary:
+            box_actions.append(StateBadge(True, t("cc_display.primary_badge"), ""))
+        else:
+            box_actions.append(ActionBtn(t("cc_display.set_primary"), f"cc_desk:set_primary:{out_name}", tone="apply"))
+    box_actions.extend([
+        StateBadge(is_on, t("cc_display.enabled"), t("common.off")),
+        ActionBtn(
+            t("cc_display.disable") if is_on else t("cc_display.enable"),
+            f"cc_desk:power:{out_name}:{'off' if is_on else 'on'}",
+            tone="danger_soft" if is_on else "apply",
+        ),
+    ])
+
     o_box = Box(
         f"{out_name} \u2014 {info.get('model') or t('cc_display.display_fallback')}",
         icon="\uf26c",
-        actions=[
-            StateBadge(is_on, t("cc_display.enabled"), t("common.off")),
-            ActionBtn(
-                t("cc_display.disable") if is_on else t("cc_display.enable"),
-                f"cc_desk:power:{out_name}:{'off' if is_on else 'on'}",
-                tone="danger_soft" if is_on else "apply",
-            ),
-        ],
+        actions=box_actions,
         highlighted=False,
     )
     if not is_on:
@@ -293,10 +302,13 @@ def _build_layout_standard(cc_panel, canvas: Canvas, outputs_data: dict) -> list
     if sel_out not in outputs_data:
         sel_out = next((o for o in out_names if outputs_data[o].get("logical") is not None), out_names[0])
 
+    primary_out = get_primary_output(outputs_data)
     off_tag = t("common.off").upper()
     out_items = []
     for o in out_names:
-        lbl = o if outputs_data[o].get("logical") is not None else f"{o} ({off_tag})"
+        is_active = outputs_data[o].get("logical") is not None
+        base_lbl = f"\u2605 {o}" if (is_active and o == primary_out) else o
+        lbl = base_lbl if is_active else f"{o} ({off_tag})"
         out_items.append((lbl, SelectPill(lbl, f"cc_desk:select_out:{o}", selected=(o == sel_out))))
 
     max_row_w = max(36, canvas.inner_cols - 22)
@@ -334,6 +346,7 @@ def _build_layout_standard(cc_panel, canvas: Canvas, outputs_data: dict) -> list
             inset_x=max(14, int(round(canvas.char_w * 2))),
             font_px=max(10.0, float(canvas.char_w) * 1.45),
             show_footer=True,
+            primary_output=primary_out,
         )
         foot = Box("", highlighted=False)
         foot.open_top = True
@@ -343,7 +356,7 @@ def _build_layout_standard(cc_panel, canvas: Canvas, outputs_data: dict) -> list
         hdr.add_row(f"  {Txt(t('cc_display.no_active_outputs'), role='inactive')}")
         cards.append(hdr)
 
-    cards.append(_build_selected_output_box(cc_panel, canvas, sel_out, outputs_data[sel_out]))
+    cards.append(_build_selected_output_box(cc_panel, canvas, sel_out, outputs_data[sel_out], is_primary=(sel_out == primary_out)))
     return cards
 
 

@@ -85,9 +85,9 @@ short = "Apre Disaster Recovery Golden Image, snapshot LVM, backup Vault sul NAS
 verbose = "Centralizza gli strumenti di resilienza NC-UI: live recovery `nc-rescue`/`nc-golden`, snapshot LVM `nc-snap` e sincronizzazione NAS `nc-vault`/`nc-hanoi`."
 
 ["cc:section:windows"]
-title = "Strumenti & Utility Windows"
+title = "Windows 365"
 short = "Apre Windows 365 Cloud PC nativo (FreeRDP 3), mappa monitor RDP, split ultrawide e modalità TTY dedicata."
-verbose = "Configura il pacchetto opzionale `nc-windows`: streaming FreeRDP 3 hardware, topologia multi-monitor con split virtuale, Teams VDI in Brave isolato e sessioni Niri isolate su TTY secondaria."
+verbose = "Configura il gruppo opzionale `nc-windows` (`nc-win-w365` e `nc-win-freerdp-teams-redir`): streaming FreeRDP 3 hardware, topologia multi-monitor con split virtuale, Teams VDI WebRTC con effetti sfondo AI, Teams in Brave isolato e sessioni Niri isolate su TTY secondaria."
 
 ["cc:section:settings"]
 title = "Impostazioni Interfaccia & Notifiche"

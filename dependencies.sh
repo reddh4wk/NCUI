@@ -32,8 +32,15 @@ NC_MAKEDEPENDS=(
     'ncurses'         # Header ncursesw per backend TTY/console di nc-matrix
     'wayland'         # Header wayland-client/wayland-egl per nc-matrix
     'libglvnd'        # Header EGL per rendering hardware Wayland in nc-matrix
-    'sdl3'            # Header SDL3 per compilazione libw365_multimon_fix.so (nc-windows)
-    'freerdp'         # Header FreeRDP 3 per compilazione libw365_multimon_fix.so (nc-windows)
+    'sdl3'            # Header SDL3 per compilazione libw365_multimon_fix.so e teams-redir-video (gruppo nc-windows)
+    'freerdp'         # Header FreeRDP 3 per compilazione libw365_multimon_fix.so e libteams-redir-client.so (gruppo nc-windows)
+    'cmake'           # Build system per freerdp-teams-redir (nc-win-freerdp-teams-redir)
+    'rust'            # Toolchain Rust/Cargo per freerdp-teams-redir (nc-win-freerdp-teams-redir)
+    'cbindgen'        # Generazione header C/Rust tr_core.h per freerdp-teams-redir (nc-win-freerdp-teams-redir)
+    'clang'           # Libclang per bindgen di freerdp-teams-redir (nc-win-freerdp-teams-redir)
+    'git'             # Clone pinned upstream freerdp-teams-redir (nc-win-freerdp-teams-redir)
+    'libarchive'      # bsdtar per estrazione standalone onnxruntime-cpu (nc-win-freerdp-teams-redir)
+    'gdk-pixbuf2'     # Header e pkg-config gdk-pixbuf-2.0 per decoding Replacement (nc-win-freerdp-teams-redir)
 )
 
 # ------------------------------------------------------------------------------
@@ -59,7 +66,8 @@ NC_DEPS_META=(
 )
 
 NC_OPTDEPS_META=(
-    'nc-windows: Windows Tools & Utilities (Windows 365 FreeRDP 3 integration, monitor topology & dedicated TTY mode)'
+    'nc-win-w365: Windows 365 Cloud PC client, RDP monitor topology & dedicated TTY mode (group: nc-windows)'
+    'nc-win-freerdp-teams-redir: Microsoft Teams VDI WebRTC media redirection & AI background effects (group: nc-windows)'
 )
 
 # ------------------------------------------------------------------------------
@@ -340,18 +348,37 @@ NC_OPTDEPS_MATRIX=(
 )
 
 # ------------------------------------------------------------------------------
-# 16. `nc-windows` — Suite opzionale Windows 365 & Utility Windows (FreeRDP 3 + TTY)
+# 16. Gruppo `nc-windows` — `nc-win-w365` + `nc-win-freerdp-teams-redir`
 # ------------------------------------------------------------------------------
-NC_DEPS_WINDOWS=(
-    'nc-ui-core'   # Runtime UI kit, i18n, privilegi e helper — OBBLIGATORIA
-    'freerdp'      # Client `sdl-freerdp3` / `xfreerdp3` — OBBLIGATORIA: trasporto RDP Windows 365
-    'sdl3'         # Libreria `SDL3` per backend multi-monitor FreeRDP + shim `libw365_multimon_fix.so`
+NC_DEPS_WIN_W365=(
+    'nc-ui-core'     # Runtime UI kit, i18n, privilegi e helper — OBBLIGATORIA
+    'freerdp'        # Client `sdl-freerdp3` / `xfreerdp3` — OBBLIGATORIA: trasporto RDP Windows 365
+    'sdl3'           # Libreria `SDL3` per backend multi-monitor FreeRDP + shim `libw365_multimon_fix.so`
     'webkit2gtk-4.1' # WebKit2GTK 4.1 per finestra SSO Microsoft Entra integrata (`_oauth`)
-    'niri'         # Compositor Wayland per modalità multi-monitor su TTY dedicata (`nc-w365-tty`)
+    'niri'           # Compositor Wayland per modalità multi-monitor su TTY dedicata (`nc-w365-tty`)
 )
-NC_OPTDEPS_WINDOWS=(
-    'brave-bin: isolated Microsoft Teams Wayland web app profile (w365 teams)'               # `brave` in `w365 teams` — OPZIONALE
-    'freerdp-teams-redir: Teams VDI WebRTC media optimization DVC plugin (/dvc:teams-redir)' # `libteams-redir-client.so` — OPZIONALE
+NC_OPTDEPS_WIN_W365=(
+    'nc-win-freerdp-teams-redir: Teams VDI WebRTC media redirection & AI background effects (/dvc:teams-redir)'
+    'brave-bin: isolated Microsoft Teams Wayland web app profile (w365 teams)'
+)
+
+NC_DEPS_WIN_TEAMS_REDIR=(
+    'freerdp'         # Host FreeRDP 3 e libfreerdp3/libwinpr3 per caricamento DVC /dvc:teams-redir
+    'sdl3'            # Fallback finestra video overlay hardware `teams-redir-video` (X11 / windowed)
+    'gtk3'            # Backend GTK3/GDK per overlay Wayland click-through `teams-redir-video`
+    'gtk-layer-shell' # Superfici `zwlr_layer_shell_v1` OVERLAY posizionate tramite MS-RDPEGT
+    'cairo'           # Rendering e maschera `RGNDATA` (clipping UI Teams + finestre Windows)
+    'glib2'           # GLib/GObject/GIO usati da `libteams-redir-client.so`
+    'libpng'          # Decoding PNG in-process per sfondi virtuali Teams (senza glycin/bwrap)
+    'gdk-pixbuf2'     # Fallback decoding immagini per formati non PNG/JPEG
+    'curl'            # Download sfondi https:// Teams e modello RVM al volo se assente
+    'protobuf'        # `libprotobuf-lite` richiesta dal runtime ONNX Runtime standalone
+    'abseil-cpp'      # Runtime C++ Abseil usato da protobuf/ONNX Runtime
+    'gcc-libs'        # `libstdc++` e `libgcc_s` per plugin Rust/C++ e ONNX Runtime
+)
+NC_OPTDEPS_WIN_TEAMS_REDIR=(
+    'onnxruntime-opt-cuda: optional NVIDIA CUDA GPU acceleration for Teams VDI background effects'
+    'onnxruntime-cpu: optional system ONNX Runtime override'
 )
 
 # ==============================================================================

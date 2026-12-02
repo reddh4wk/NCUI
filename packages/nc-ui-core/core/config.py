@@ -153,6 +153,25 @@ def set_bar_workspace_style(style: str) -> str:
     return clean
 
 
+def get_primary_display() -> str:
+    """Return the configured primary display output name (e.g. 'DP-1'), or ''."""
+    from core.state import STATE
+    st_val = STATE.get("display", "primary_output", None)
+    if isinstance(st_val, str) and st_val.strip():
+        return st_val.strip()
+    return str((CONFIG.get("display") or {}).get("primary_output", "") or "").strip()
+
+
+def set_primary_display(output_name: str) -> str:
+    """Persist primary display output name to STATE, CONFIG['display'], and config.toml."""
+    from core.state import STATE
+    clean = str(output_name or "").strip()
+    STATE.set("display", "primary_output", clean)
+    CONFIG.setdefault("display", {})["primary_output"] = clean
+    _update_toml_key_in_section("display", "primary_output", f'"{clean}"')
+    return clean
+
+
 def get_bar_style_opt(key: str, default=None):
     """Read a persisted bar aesthetic option from state, falling back to `CONFIG['bar']`."""
     from core.state import STATE

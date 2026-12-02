@@ -17,7 +17,10 @@ from panels.cc_engine_windows import (
     TTY_RANGE,
     WEBKIT_DIR,
     WINDOW_PRESETS,
+    bg_status_hint,
+    detect_bg_capabilities,
     detect_tty_state,
+    effective_bg_profile,
     find_active_pids,
     get_niri_outputs,
     load_cfg,
@@ -249,6 +252,22 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
         for m in TEAMS_MODES
     )
     stream_box.add_kv(t("cc_w365.kv_teams"), tm_pills, key_width=15)
+
+    bg_caps = detect_bg_capabilities()
+    if cfg["teams_mode"] == "av" and bg_caps["can_choose"]:
+        eff_bg = effective_bg_profile(cfg, bg_caps)
+        bg_items = [
+            SelectPill(t("cc_w365.bg_quality"), "cc_w365:bg_profile:quality", selected=(eff_bg == "quality")),
+            SelectPill(t("cc_w365.bg_fast"), "cc_w365:bg_profile:fast", selected=(eff_bg == "fast")),
+        ]
+        if eff_bg == "quality" and not bg_caps["has_resnet50"]:
+            bg_items.append(ActionBtn(f"\uf019 {t('cc_w365.bg_btn_dl_r50')}", "cc_w365:bg_dl_resnet50", tone="neutral"))
+        stream_box.add_kv(
+            t("cc_w365.kv_bg_ai"),
+            " ".join(bg_items),
+            right_markup=Txt(bg_status_hint(eff_bg, bg_caps), role="schema"),
+            key_width=15,
+        )
 
     cd_pills = " ".join(
         SelectPill(t(f"cc_w365.codec_{c}"), f"cc_w365:codec:{c}", selected=(cfg["codec"] == c))

@@ -44,11 +44,17 @@ TTY_STATE_FILE = Path("/run/nc-w365-tty.json")
 
 WINDOW_PRESETS = ("1920x1080", "2540x1390", "3440x1400")
 TEAMS_MODES = ("audio", "av", "off")
+BG_PROFILES = ("auto", "quality", "fast")
 CODEC_MODES = ("avc420", "avc444")
 SCALE_MODES = (100, 125, 150, 200)
 SEC_MODES = ("auto", "aad", "nla")
 GLOW_STYLES = ("smart", "off")
 TTY_RANGE = (1, 2, 3, 4, 5, 6)
+
+RVM_RESNET50_URL = "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_resnet50_fp32.onnx"
+_CUDA_EP_SO = Path("/usr/lib/libonnxruntime_providers_cuda.so")
+_SYS_MODEL_DIR = Path("/usr/share/ncui/w365")
+_USER_MODEL_DIR = _XDG_DATA / "w365" / "models"
 
 _OUTPUTS_CACHE: tuple[float, dict[str, dict]] = (0.0, {})
 
@@ -60,6 +66,7 @@ def default_cfg() -> dict[str, Any]:
         "primary": "",
         "outputs": {},
         "teams_mode": "audio",
+        "bg_profile": "auto",
         "codec": "avc420",
         "scale": 100,
         "mic": False,
@@ -97,6 +104,8 @@ def load_cfg() -> dict[str, Any]:
         cfg["window_size"] = "2540x1390"
     if cfg["teams_mode"] not in TEAMS_MODES:
         cfg["teams_mode"] = "audio"
+    if cfg["bg_profile"] not in BG_PROFILES:
+        cfg["bg_profile"] = "auto"
     if cfg["codec"] not in CODEC_MODES:
         cfg["codec"] = "avc420"
     if cfg["scale"] not in SCALE_MODES:
@@ -134,6 +143,61 @@ def save_cfg(cfg: dict[str, Any]) -> None:
     except Exception:
         Path(tmp_path).unlink(missing_ok=True)
         raise
+
+
+def _has_model_file(name: str) -> bool:
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    user_dir = (Path(xdg).expanduser() / "w365" / "models") if xdg else _USER_MODEL_DIR
+    return (user_dir / name).is_file() or (_SYS_MODEL_DIR / name).is_file()
+
+
+def detect_bg_capabilities() -> dict[str, Any]:
+    has_plugin = TEAMS_PLUGIN_SO.is_file()
+    has_cuda_ort = _CUDA_EP_SO.is_file()
+    has_gpu_hw = Path("/dev/nvidia0").exists() or Path("/sys/module/nvidia").is_dir()
+    has_resnet50 = _has_model_file("rvm_resnet50_fp32.onnx")
+    cpu_cores = os.cpu_count() or 1
+    can_choose = has_plugin and (has_cuda_ort or has_gpu_hw or has_resnet50 or cpu_cores >= 8)
+    return {
+        "has_plugin": has_plugin,
+        "has_cuda_ort": has_cuda_ort,
+        "has_gpu_hw": has_gpu_hw,
+        "has_resnet50": has_resnet50,
+        "cpu_cores": cpu_cores,
+        "can_choose": can_choose,
+    }
+
+
+def effective_bg_profile(cfg: dict[str, Any], caps: dict[str, Any]) -> str:
+    raw = str(cfg.get("bg_profile") or "auto")
+    if raw in ("quality", "fast"):
+        return raw
+    return "quality" if caps.get("has_cuda_ort") else "fast"
+
+
+def bg_status_hint(eff: str, caps: dict[str, Any]) -> str:
+    if eff == "fast":
+        return t("cc_w365.bg_hint_cpu_fast")
+    if caps.get("has_cuda_ort"):
+        return t("cc_w365.bg_hint_cuda_r50" if caps.get("has_resnet50") else "cc_w365.bg_hint_cuda_mb")
+    if caps.get("has_resnet50"):
+        return t("cc_w365.bg_hint_cpu_r50_cuda" if caps.get("has_gpu_hw") else "cc_w365.bg_hint_cpu_r50")
+    return t("cc_w365.bg_hint_cpu_hq_cuda" if caps.get("has_gpu_hw") else "cc_w365.bg_hint_cpu_hq")
+
+
+def download_resnet50_model() -> bool:
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    dst_dir = (Path(xdg).expanduser() / "w365" / "models") if xdg else _USER_MODEL_DIR
+    dst_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    dst = dst_dir / "rvm_resnet50_fp32.onnx"
+    tmp = dst_dir / "rvm_resnet50_fp32.onnx.tmp"
+    ok, _, _ = probe.run_cmd_full(["curl", "-fsSL", "--max-time", "120", "-o", str(tmp), RVM_RESNET50_URL], timeout=125.0)
+    if ok and tmp.is_file() and tmp.stat().st_size > 80_000_000:
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, dst)
+        return True
+    tmp.unlink(missing_ok=True)
+    return False
 
 
 def slice_widths(width: int, split: int) -> list[int]:
@@ -1016,6 +1080,34 @@ def apply_w365_action(act: str, cc_panel=None, notify_cb=None) -> bool:
             save_cfg(cfg)
             return True
         return False
+
+    if act.startswith("bg_profile:"):
+        val = act.split(":", 1)[1]
+        if val in BG_PROFILES:
+            cfg["bg_profile"] = val
+            save_cfg(cfg)
+            return True
+        return False
+
+    if act == "bg_dl_resnet50":
+        import threading
+
+        def _worker() -> None:
+            ok = download_resnet50_model()
+            msg = t("cc_w365.fb_bg_r50_ok") if ok else t("cc_w365.fb_bg_r50_fail")
+            def _done() -> bool:
+                _notify(ok, msg)
+                if cc_panel and cc_panel.shell:
+                    cc_panel.shell.refresh_view()
+                return False
+            try:
+                from gi.repository import GLib
+                GLib.idle_add(_done)
+            except Exception:
+                _done()
+
+        threading.Thread(target=_worker, name="w365-dl-r50", daemon=True).start()
+        return True
 
     if act.startswith("codec:"):
         val = act.split(":", 1)[1]

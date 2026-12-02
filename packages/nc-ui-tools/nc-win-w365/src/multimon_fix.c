@@ -569,6 +569,13 @@ SDL_Window* SDL_CreateWindowWithProperties(SDL_PropertiesID props) {
                 if (want_fs) {
                     SDL_SetWindowFullscreen(win, true);
                     SDL_SyncWindow(win);
+                    const char* bl = getenv("W365_BORDERLESS_FS");
+                    if (bl && strcmp(bl, "1") == 0) {
+                        SDL_SetWindowFullscreen(win, false);
+                        SDL_SetWindowBordered(win, false);
+                        SDL_MaximizeWindow(win);
+                        SDL_SyncWindow(win);
+                    }
                 }
             }
             return win;

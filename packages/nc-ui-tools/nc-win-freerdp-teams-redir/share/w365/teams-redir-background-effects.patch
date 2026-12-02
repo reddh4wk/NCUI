@@ -1,0 +1,4016 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 4747d43..b76292e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -6,6 +6,8 @@ pkg_check_modules(FREERDP REQUIRED IMPORTED_TARGET freerdp3 winpr3)
+ find_package(Threads REQUIRED)
+ # libwebrtc's screen capture talks to xdg-desktop-portal with GDBus.
+ pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
++pkg_check_modules(PNG REQUIRED IMPORTED_TARGET libpng)
++pkg_check_modules(GDKPIXBUF REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
+ find_program(CARGO cargo REQUIRED)
+ find_program(CBINDGEN cbindgen REQUIRED)
+ 
+@@ -60,7 +62,7 @@ target_include_directories(teams-redir-client PRIVATE ${CMAKE_BINARY_DIR}/includ
+ target_compile_options(teams-redir-client PRIVATE -Wall -Wextra -fvisibility=hidden)
+ target_link_libraries(teams-redir-client PRIVATE PkgConfig::FREERDP
+   ${FFI_LIB}
+-  PkgConfig::GIO Threads::Threads ${CMAKE_DL_LIBS} m)
++  PkgConfig::GIO PkgConfig::PNG PkgConfig::GDKPIXBUF Threads::Threads ${CMAKE_DL_LIBS} m)
+ # Export only the entry point: libwebrtc (phase 1.5) brings its own BoringSSL and abseil, and
+ # FreeRDP has OpenSSL in the same process.
+ target_link_options(teams-redir-client PRIVATE
+diff --git a/Cargo.lock b/Cargo.lock
+index b18d33f..61db233 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1571,6 +1571,9 @@ dependencies = [
+ name = "teams-redir-camera"
+ version = "0.1.0"
+ dependencies = [
++ "cc",
++ "libc",
++ "pkg-config",
+  "v4l",
+  "zune-jpeg",
+ ]
+@@ -1635,6 +1638,9 @@ dependencies = [
+ name = "teams-redir-video-window"
+ version = "0.1.0"
+ dependencies = [
++ "cc",
++ "libc",
++ "pkg-config",
+  "sdl3-sys",
+  "teams-redir-videoipc",
+ ]
+diff --git a/crates/camera/Cargo.toml b/crates/camera/Cargo.toml
+index a4cf64f..34d5c9d 100644
+--- a/crates/camera/Cargo.toml
++++ b/crates/camera/Cargo.toml
+@@ -5,6 +5,11 @@ edition.workspace = true
+ license.workspace = true
+ 
+ [dependencies]
++libc = "0.2"
+ v4l = "0.14"
+ # Camera MJPEG frames. Pure Rust.
+ zune-jpeg = "0.5"
++
++[build-dependencies]
++cc = "1.1"
++pkg-config = "0.3"
+diff --git a/crates/camera/build.rs b/crates/camera/build.rs
+new file mode 100644
+index 0000000..0e0d879
+--- /dev/null
++++ b/crates/camera/build.rs
+@@ -0,0 +1,51 @@
++use std::env;
++use std::path::PathBuf;
++
++fn main() {
++    println!("cargo:rerun-if-changed=csrc/ort_rvm.c");
++    println!("cargo:rerun-if-env-changed=TEAMS_REDIR_ORT_INCLUDE");
++
++    let mut build = cc::Build::new();
++    build.file("csrc/ort_rvm.c").flag_if_supported("-Wall").flag_if_supported("-Wextra");
++
++    let home = env::var("HOME").unwrap_or_default();
++    let mut candidates: Vec<PathBuf> = Vec::new();
++    if let Ok(explicit) = env::var("TEAMS_REDIR_ORT_INCLUDE") {
++        candidates.push(PathBuf::from(explicit));
++    }
++    candidates.push(PathBuf::from("/usr/include/onnxruntime/core/session"));
++    candidates.push(PathBuf::from("/usr/include/onnxruntime"));
++    if !home.is_empty() {
++        candidates.push(
++            PathBuf::from(&home).join(".local/share/w365/onnxruntime/usr/include/onnxruntime"),
++        );
++        candidates.push(
++            PathBuf::from(&home)
++                .join(".local/share/w365/onnxruntime/usr/include/onnxruntime/core/session"),
++        );
++    }
++
++    let ort_inc = candidates
++        .into_iter()
++        .find(|p| p.join("onnxruntime_c_api.h").is_file())
++        .expect("onnxruntime_c_api.h not found (checked /usr/include/onnxruntime and ~/.local/share/w365/onnxruntime)");
++    build.include(&ort_inc);
++
++    let png = pkg_config::Config::new()
++        .probe("libpng")
++        .expect("libpng development headers not found");
++    for inc in png.include_paths {
++        build.include(inc);
++    }
++
++    let gdk = pkg_config::Config::new()
++        .probe("gdk-pixbuf-2.0")
++        .expect("gdk-pixbuf-2.0 development headers not found");
++    for inc in gdk.include_paths {
++        build.include(inc);
++    }
++
++    build.compile("tr_ort_rvm");
++
++    println!("cargo:rustc-link-lib=dl");
++}
+diff --git a/crates/camera/csrc/ort_rvm.c b/crates/camera/csrc/ort_rvm.c
+new file mode 100644
+index 0000000..f1e7e70
+--- /dev/null
++++ b/crates/camera/csrc/ort_rvm.c
+@@ -0,0 +1,477 @@
++#define _GNU_SOURCE
++#include <dlfcn.h>
++#include <onnxruntime_c_api.h>
++#include <gdk-pixbuf/gdk-pixbuf.h>
++#include <png.h>
++#include <limits.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++int tr_rvm_reset(void* raw_ctx);
++
++typedef struct {
++    void* cpuinfo_handle;
++    void* ort_handle;
++    const OrtApi* api;
++    OrtEnv* env;
++    OrtSessionOptions* opts;
++    OrtSession* session;
++    OrtMemoryInfo* mem_info;
++    OrtValue* r_state[4];
++} TrRvmCtx;
++
++static void release_status(const OrtApi* api, OrtStatus* st) {
++    if (st && api && api->ReleaseStatus) {
++        api->ReleaseStatus(st);
++    }
++}
++
++static void* load_ort_lib(void** out_cpuinfo) {
++    *out_cpuinfo = NULL;
++    void* h = dlopen("libonnxruntime.so", RTLD_NOW | RTLD_LOCAL);
++    if (h) {
++        return h;
++    }
++    const char* env_lib = getenv("TEAMS_REDIR_ORT_LIB");
++    if (env_lib && *env_lib) {
++        h = dlopen(env_lib, RTLD_NOW | RTLD_LOCAL);
++        if (h) {
++            return h;
++        }
++    }
++    void* sys_cpu = dlopen("/usr/lib/ncui/onnxruntime/libcpuinfo.so", RTLD_NOW | RTLD_GLOBAL);
++    h = dlopen("/usr/lib/ncui/onnxruntime/libonnxruntime.so", RTLD_NOW | RTLD_LOCAL);
++    if (h) {
++        *out_cpuinfo = sys_cpu;
++        return h;
++    }
++    if (sys_cpu) {
++        dlclose(sys_cpu);
++    }
++    const char* home = getenv("HOME");
++    if (home && *home) {
++        char cpu_path[PATH_MAX];
++        char ort_path[PATH_MAX];
++        snprintf(cpu_path, sizeof(cpu_path), "%s/.local/share/w365/onnxruntime/usr/lib/libcpuinfo.so", home);
++        snprintf(ort_path, sizeof(ort_path), "%s/.local/share/w365/onnxruntime/usr/lib/libonnxruntime.so", home);
++        void* usr_cpu = dlopen(cpu_path, RTLD_NOW | RTLD_GLOBAL);
++        h = dlopen(ort_path, RTLD_NOW | RTLD_LOCAL);
++        if (h) {
++            *out_cpuinfo = usr_cpu;
++            return h;
++        }
++        if (usr_cpu) {
++            dlclose(usr_cpu);
++        }
++    }
++    return NULL;
++}
++
++static const OrtApi* resolve_ort_api(void* ort_handle) {
++    typedef const OrtApiBase* (*get_api_base_fn)(void);
++    get_api_base_fn fn = (get_api_base_fn)dlsym(ort_handle, "OrtGetApiBase");
++    if (!fn) {
++        return NULL;
++    }
++    const OrtApiBase* base = fn();
++    if (!base || !base->GetApi) {
++        return NULL;
++    }
++    const uint32_t versions[] = {ORT_API_VERSION, 24, 20, 17, 14};
++    for (size_t i = 0; i < sizeof(versions) / sizeof(versions[0]); i++) {
++        const OrtApi* api = base->GetApi(versions[i]);
++        if (api) {
++            return api;
++        }
++    }
++    return NULL;
++}
++
++static void free_states(TrRvmCtx* ctx) {
++    for (int i = 0; i < 4; i++) {
++        if (ctx->r_state[i]) {
++            ctx->api->ReleaseValue(ctx->r_state[i]);
++            ctx->r_state[i] = NULL;
++        }
++    }
++}
++
++void tr_rvm_destroy(void* raw_ctx) {
++    TrRvmCtx* ctx = (TrRvmCtx*)raw_ctx;
++    if (!ctx) {
++        return;
++    }
++    if (ctx->api) {
++        free_states(ctx);
++        if (ctx->session) ctx->api->ReleaseSession(ctx->session);
++        if (ctx->opts) ctx->api->ReleaseSessionOptions(ctx->opts);
++        if (ctx->mem_info) ctx->api->ReleaseMemoryInfo(ctx->mem_info);
++        if (ctx->env) ctx->api->ReleaseEnv(ctx->env);
++    }
++    if (ctx->ort_handle) dlclose(ctx->ort_handle);
++    if (ctx->cpuinfo_handle) dlclose(ctx->cpuinfo_handle);
++    free(ctx);
++}
++
++static int try_append_cuda(const OrtApi* api, void* ort_handle, OrtSessionOptions* opts) {
++    if (api->CreateCUDAProviderOptions && api->SessionOptionsAppendExecutionProvider_CUDA_V2 &&
++        api->ReleaseCUDAProviderOptions) {
++        OrtCUDAProviderOptionsV2* cuda_opts = NULL;
++        OrtStatus* st = api->CreateCUDAProviderOptions(&cuda_opts);
++        if (!st && cuda_opts) {
++            if (api->UpdateCUDAProviderOptions) {
++                const char* keys[2] = {"device_id", "cudnn_conv_algo_search"};
++                const char* vals[2] = {"0", "HEURISTIC"};
++                release_status(api, api->UpdateCUDAProviderOptions(cuda_opts, keys, vals, 2));
++            }
++            st = api->SessionOptionsAppendExecutionProvider_CUDA_V2(opts, cuda_opts);
++            api->ReleaseCUDAProviderOptions(cuda_opts);
++            if (!st) {
++                return 1;
++            }
++            release_status(api, st);
++        } else {
++            release_status(api, st);
++        }
++    }
++    typedef OrtStatus* (*cuda_ep_fn)(OrtSessionOptions*, int);
++    cuda_ep_fn cuda_fn = (cuda_ep_fn)dlsym(ort_handle, "OrtSessionOptionsAppendExecutionProvider_CUDA");
++    if (cuda_fn) {
++        OrtStatus* cuda_st = cuda_fn(opts, 0);
++        if (!cuda_st) {
++            return 1;
++        }
++        release_status(api, cuda_st);
++    }
++    return 0;
++}
++
++static OrtSessionOptions* make_session_opts(const OrtApi* api, int threads) {
++    OrtSessionOptions* opts = NULL;
++    OrtStatus* st = api->CreateSessionOptions(&opts);
++    if (st || !opts) {
++        release_status(api, st);
++        return NULL;
++    }
++    release_status(api, api->SetIntraOpNumThreads(opts, threads));
++    release_status(api, api->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL));
++    return opts;
++}
++
++void* tr_rvm_create(const char* model_path, int intra_threads, int prefer_gpu, int* out_using_gpu) {
++    if (out_using_gpu) {
++        *out_using_gpu = 0;
++    }
++    if (!model_path || !*model_path) {
++        return NULL;
++    }
++    TrRvmCtx* ctx = (TrRvmCtx*)calloc(1, sizeof(TrRvmCtx));
++    if (!ctx) {
++        return NULL;
++    }
++
++    ctx->ort_handle = load_ort_lib(&ctx->cpuinfo_handle);
++    if (!ctx->ort_handle) {
++        tr_rvm_destroy(ctx);
++        return NULL;
++    }
++    ctx->api = resolve_ort_api(ctx->ort_handle);
++    if (!ctx->api) {
++        tr_rvm_destroy(ctx);
++        return NULL;
++    }
++
++    const OrtApi* api = ctx->api;
++    OrtStatus* st = api->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "teams-redir-rvm", &ctx->env);
++    if (st) {
++        release_status(api, st);
++        tr_rvm_destroy(ctx);
++        return NULL;
++    }
++
++    int threads = intra_threads > 0 ? intra_threads : 4;
++    ctx->opts = make_session_opts(api, threads);
++    if (!ctx->opts) {
++        tr_rvm_destroy(ctx);
++        return NULL;
++    }
++
++    int cuda_added = prefer_gpu ? try_append_cuda(api, ctx->ort_handle, ctx->opts) : 0;
++    st = api->CreateSession(ctx->env, model_path, ctx->opts, &ctx->session);
++    if (st && cuda_added) {
++        release_status(api, st);
++        api->ReleaseSessionOptions(ctx->opts);
++        ctx->opts = make_session_opts(api, threads);
++        cuda_added = 0;
++        if (!ctx->opts) {
++            tr_rvm_destroy(ctx);
++            return NULL;
++        }
++        st = api->CreateSession(ctx->env, model_path, ctx->opts, &ctx->session);
++    }
++    if (st) {
++        release_status(api, st);
++        tr_rvm_destroy(ctx);
++        return NULL;
++    }
++    if (out_using_gpu) {
++        *out_using_gpu = cuda_added;
++    }
++
++    st = api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &ctx->mem_info);
++    if (st) {
++        release_status(api, st);
++        tr_rvm_destroy(ctx);
++        return NULL;
++    }
++
++    /* Initial recurrent hidden states [1, 1, 1, 1] float32 = 0.0 */
++    if (tr_rvm_reset(ctx) != 0) {
++        tr_rvm_destroy(ctx);
++        return NULL;
++    }
++
++    return ctx;
++}
++
++int tr_rvm_reset(void* raw_ctx) {
++    TrRvmCtx* ctx = (TrRvmCtx*)raw_ctx;
++    if (!ctx || !ctx->api) {
++        return -1;
++    }
++    const OrtApi* api = ctx->api;
++    OrtAllocator* alloc = NULL;
++    OrtStatus* st = api->GetAllocatorWithDefaultOptions(&alloc);
++    if (st || !alloc) {
++        release_status(api, st);
++        return -1;
++    }
++    free_states(ctx);
++    const int64_t r_shape[4] = {1, 1, 1, 1};
++    for (int i = 0; i < 4; i++) {
++        st = api->CreateTensorAsOrtValue(alloc, r_shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &ctx->r_state[i]);
++        if (st || !ctx->r_state[i]) {
++            release_status(api, st);
++            free_states(ctx);
++            return -1;
++        }
++        float* r_ptr = NULL;
++        st = api->GetTensorMutableData(ctx->r_state[i], (void**)&r_ptr);
++        if (st || !r_ptr) {
++            release_status(api, st);
++            free_states(ctx);
++            return -1;
++        }
++        r_ptr[0] = 0.0f;
++    }
++    return 0;
++}
++
++int tr_rvm_alpha(
++    void* raw_ctx,
++    const float* src_chw,
++    int h,
++    int w,
++    float downsample_ratio,
++    uint8_t* out_alpha_hw
++) {
++    TrRvmCtx* ctx = (TrRvmCtx*)raw_ctx;
++    if (!ctx || !ctx->api || !ctx->session || !src_chw || !out_alpha_hw || h <= 0 || w <= 0) {
++        return -1;
++    }
++    for (int i = 0; i < 4; i++) {
++        if (!ctx->r_state[i] && tr_rvm_reset(ctx) != 0) {
++            return -1;
++        }
++    }
++
++    const OrtApi* api = ctx->api;
++    const int64_t src_shape[4] = {1, 3, (int64_t)h, (int64_t)w};
++    const int64_t ds_shape[1] = {1};
++    float ds_val = downsample_ratio;
++    OrtValue* src_val = NULL;
++    OrtValue* ds_val_t = NULL;
++
++    OrtStatus* st = api->CreateTensorWithDataAsOrtValue(
++        ctx->mem_info,
++        (void*)src_chw,
++        (size_t)3 * (size_t)h * (size_t)w * sizeof(float),
++        src_shape,
++        4,
++        ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
++        &src_val
++    );
++    if (st || !src_val) {
++        release_status(api, st);
++        if (src_val) api->ReleaseValue(src_val);
++        return -1;
++    }
++
++    st = api->CreateTensorWithDataAsOrtValue(
++        ctx->mem_info,
++        &ds_val,
++        sizeof(float),
++        ds_shape,
++        1,
++        ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
++        &ds_val_t
++    );
++    if (st || !ds_val_t) {
++        release_status(api, st);
++        api->ReleaseValue(src_val);
++        if (ds_val_t) api->ReleaseValue(ds_val_t);
++        return -1;
++    }
++
++    const char* in_names[6] = {"src", "r1i", "r2i", "r3i", "r4i", "downsample_ratio"};
++    const OrtValue* in_vals[6] = {
++        src_val,
++        ctx->r_state[0],
++        ctx->r_state[1],
++        ctx->r_state[2],
++        ctx->r_state[3],
++        ds_val_t,
++    };
++    const char* out_names[5] = {"pha", "r1o", "r2o", "r3o", "r4o"};
++    OrtValue* out_vals[5] = {NULL, NULL, NULL, NULL, NULL};
++
++    st = api->Run(ctx->session, NULL, in_names, in_vals, 6, out_names, 5, out_vals);
++    api->ReleaseValue(src_val);
++    api->ReleaseValue(ds_val_t);
++
++    if (st || !out_vals[0]) {
++        release_status(api, st);
++        for (int i = 0; i < 5; i++) {
++            if (out_vals[i]) api->ReleaseValue(out_vals[i]);
++        }
++        return -1;
++    }
++
++    float* pha = NULL;
++    st = api->GetTensorMutableData(out_vals[0], (void**)&pha);
++    if (st || !pha) {
++        release_status(api, st);
++        for (int i = 0; i < 5; i++) {
++            if (out_vals[i]) api->ReleaseValue(out_vals[i]);
++        }
++        return -1;
++    }
++
++    size_t n = (size_t)h * (size_t)w;
++    for (size_t i = 0; i < n; i++) {
++        float v = (pha[i] - 0.06f) * (1.0f / 0.88f);
++        if (v <= 0.0f) {
++            out_alpha_hw[i] = 0;
++        } else if (v >= 1.0f) {
++            out_alpha_hw[i] = 255;
++        } else {
++            out_alpha_hw[i] = (uint8_t)(v * 255.0f + 0.5f);
++        }
++    }
++
++    api->ReleaseValue(out_vals[0]);
++    for (int i = 0; i < 4; i++) {
++        if (ctx->r_state[i]) {
++            api->ReleaseValue(ctx->r_state[i]);
++        }
++        ctx->r_state[i] = out_vals[i + 1];
++    }
++    return 0;
++}
++
++static uint8_t* decode_png_rgb(const char* path, int* out_w, int* out_h) {
++    png_image img;
++    memset(&img, 0, sizeof(img));
++    img.version = PNG_IMAGE_VERSION;
++    if (!png_image_begin_read_from_file(&img, path)) {
++        png_image_free(&img);
++        return NULL;
++    }
++    if (img.width == 0 || img.height == 0 || img.width > 8192 || img.height > 8192) {
++        png_image_free(&img);
++        return NULL;
++    }
++    img.format = PNG_FORMAT_RGB;
++    size_t sz = PNG_IMAGE_SIZE(img);
++    uint8_t* dst = (uint8_t*)malloc(sz);
++    if (!dst) {
++        png_image_free(&img);
++        return NULL;
++    }
++    png_color bg = {24, 24, 24};
++    if (!png_image_finish_read(&img, &bg, dst, 0, NULL)) {
++        free(dst);
++        png_image_free(&img);
++        return NULL;
++    }
++    *out_w = (int)img.width;
++    *out_h = (int)img.height;
++    png_image_free(&img);
++    return dst;
++}
++
++uint8_t* tr_decode_image_rgb(const char* path, int* out_w, int* out_h) {
++    if (!path || !*path || !out_w || !out_h) {
++        return NULL;
++    }
++    *out_w = 0;
++    *out_h = 0;
++
++    uint8_t* png_rgb = decode_png_rgb(path, out_w, out_h);
++    if (png_rgb) {
++        return png_rgb;
++    }
++
++    GError* gerr = NULL;
++    GdkPixbuf* pb = gdk_pixbuf_new_from_file(path, &gerr);
++    if (!pb) {
++        if (gerr) {
++            fprintf(stderr, "teams-redir-camera: gdk_pixbuf failed for %s: %s\n", path, gerr->message);
++            g_error_free(gerr);
++        }
++        return NULL;
++    }
++    int w = gdk_pixbuf_get_width(pb);
++    int h = gdk_pixbuf_get_height(pb);
++    int ch = gdk_pixbuf_get_n_channels(pb);
++    int rs = gdk_pixbuf_get_rowstride(pb);
++    const guint8* px = gdk_pixbuf_read_pixels(pb);
++
++    if (w <= 0 || h <= 0 || (ch != 3 && ch != 4) || !px) {
++        g_object_unref(pb);
++        return NULL;
++    }
++
++    uint8_t* dst = (uint8_t*)malloc((size_t)w * (size_t)h * 3);
++    if (!dst) {
++        g_object_unref(pb);
++        return NULL;
++    }
++
++    for (int y = 0; y < h; y++) {
++        const guint8* row = px + (size_t)y * (size_t)rs;
++        uint8_t* drow = dst + (size_t)y * (size_t)w * 3;
++        if (ch == 3) {
++            memcpy(drow, row, (size_t)w * 3);
++        } else {
++            for (int x = 0; x < w; x++) {
++                uint32_t a = row[x * 4 + 3];
++                uint32_t bg = 24;
++                drow[x * 3 + 0] = (uint8_t)((row[x * 4 + 0] * a + bg * (255 - a) + 127) / 255);
++                drow[x * 3 + 1] = (uint8_t)((row[x * 4 + 1] * a + bg * (255 - a) + 127) / 255);
++                drow[x * 3 + 2] = (uint8_t)((row[x * 4 + 2] * a + bg * (255 - a) + 127) / 255);
++            }
++        }
++    }
++
++    g_object_unref(pb);
++    *out_w = w;
++    *out_h = h;
++    return dst;
++}
++
++void tr_free_image_rgb(uint8_t* buf) {
++    free(buf);
++}
+diff --git a/crates/camera/src/effects.rs b/crates/camera/src/effects.rs
+new file mode 100644
+index 0000000..0b73afd
+--- /dev/null
++++ b/crates/camera/src/effects.rs
+@@ -0,0 +1,1034 @@
++//! Virtual background effects (blur & image replacement) using Robust Video Matting (ONNX).
++
++use std::collections::HashMap;
++use std::ffi::CString;
++use std::path::{Path, PathBuf};
++use std::process::Command;
++use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
++use std::sync::{Arc, Mutex, OnceLock};
++
++use crate::Frame;
++
++const RVM_MODEL_MOBILENET: &str = "rvm_mobilenetv3_fp32.onnx";
++const RVM_MODEL_RESNET50: &str = "rvm_resnet50_fp32.onnx";
++const CUDA_EP_SO: &str = "/usr/lib/libonnxruntime_providers_cuda.so";
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum BgProfile {
++    Auto,
++    Quality,
++    Fast,
++}
++
++fn parse_bg_profile() -> BgProfile {
++    match std::env::var("TEAMS_REDIR_BG_PROFILE")
++        .unwrap_or_default()
++        .trim()
++        .to_ascii_lowercase()
++        .as_str()
++    {
++        "quality" | "hq" | "gpu" => BgProfile::Quality,
++        "fast" | "speed" | "cpu" => BgProfile::Fast,
++        _ => BgProfile::Auto,
++    }
++}
++
++unsafe extern "C" {
++    fn tr_rvm_create(
++        model_path: *const libc::c_char,
++        intra_threads: libc::c_int,
++        prefer_gpu: libc::c_int,
++        out_using_gpu: *mut libc::c_int,
++    ) -> *mut libc::c_void;
++    fn tr_rvm_reset(ctx: *mut libc::c_void) -> libc::c_int;
++    fn tr_rvm_alpha(
++        ctx: *mut libc::c_void,
++        src_chw: *const f32,
++        h: libc::c_int,
++        w: libc::c_int,
++        downsample_ratio: f32,
++        out_alpha_hw: *mut u8,
++    ) -> libc::c_int;
++    fn tr_rvm_destroy(ctx: *mut libc::c_void);
++    fn tr_decode_image_rgb(
++        path: *const libc::c_char,
++        out_w: *mut libc::c_int,
++        out_h: *mut libc::c_int,
++    ) -> *mut u8;
++    fn tr_free_image_rgb(buf: *mut u8);
++}
++
++#[derive(Debug, Clone, PartialEq, Eq, Default)]
++pub enum EffectMode {
++    #[default]
++    None,
++    Blur,
++    Replacement {
++        url: String,
++    },
++}
++
++struct StateStore {
++    effects: HashMap<String, EffectMode>,
++    bg_images: HashMap<String, Arc<DecodedRgb>>,
++    in_flight: HashMap<String, bool>,
++}
++
++struct DecodedRgb {
++    width: u32,
++    height: u32,
++    rgb: Vec<u8>,
++}
++
++static GEN: AtomicU64 = AtomicU64::new(0);
++static ACTIVE_COUNT: AtomicUsize = AtomicUsize::new(0);
++static STORE: OnceLock<Mutex<StateStore>> = OnceLock::new();
++
++fn store() -> &'static Mutex<StateStore> {
++    STORE.get_or_init(|| {
++        Mutex::new(StateStore {
++            effects: HashMap::new(),
++            bg_images: HashMap::new(),
++            in_flight: HashMap::new(),
++        })
++    })
++}
++
++pub fn normalize_device_id(raw: &str) -> String {
++    raw.trim().strip_prefix("camera:").unwrap_or(raw.trim()).to_owned()
++}
++
++pub fn any_active() -> bool {
++    ACTIVE_COUNT.load(Ordering::Acquire) > 0
++}
++
++pub fn current_effect(device_id: &str) -> EffectMode {
++    let key = normalize_device_id(device_id);
++    let g = store().lock().unwrap();
++    g.effects.get(&key).cloned().unwrap_or(EffectMode::None)
++}
++
++pub fn enable_blur(device_id: &str) {
++    set_effect(device_id, EffectMode::Blur);
++}
++
++pub fn enable_replacement(device_id: &str, url: &str) {
++    let clean_url = url.trim().to_owned();
++    if clean_url.is_empty() {
++        return;
++    }
++    set_effect(device_id, EffectMode::Replacement { url: clean_url.clone() });
++    ensure_background_loaded(&clean_url);
++}
++
++fn set_effect(device_id: &str, mode: EffectMode) {
++    let key = normalize_device_id(device_id);
++    if key.is_empty() {
++        return;
++    }
++    let mut g = store().lock().unwrap();
++    let was_active = matches!(g.effects.get(&key), Some(m) if *m != EffectMode::None);
++    let now_active = mode != EffectMode::None;
++    if !was_active && now_active {
++        ACTIVE_COUNT.fetch_add(1, Ordering::Release);
++    } else if was_active && !now_active {
++        ACTIVE_COUNT.fetch_sub(1, Ordering::Release);
++    }
++    if now_active {
++        g.effects.insert(key, mode);
++    } else {
++        g.effects.remove(&key);
++    }
++    GEN.fetch_add(1, Ordering::Release);
++}
++
++/// Disable effects on `device_id`. When `kind` is `"Blur"` or `"Replacement"`, only clears a
++/// matching active mode so rapid UI switches don't race against an earlier DisableEffects call.
++pub fn disable_effect(device_id: &str, kind: Option<&str>) {
++    let key = normalize_device_id(device_id);
++    if key.is_empty() {
++        return;
++    }
++    let mut g = store().lock().unwrap();
++    let Some(cur) = g.effects.get(&key) else {
++        return;
++    };
++    let should_remove = match kind.map(str::trim) {
++        Some(k) if k.starts_with("Blur") => matches!(cur, EffectMode::Blur),
++        Some("Replacement") => matches!(cur, EffectMode::Replacement { .. }),
++        _ => true,
++    };
++    if should_remove {
++        g.effects.remove(&key);
++        ACTIVE_COUNT.fetch_sub(1, Ordering::Release);
++        GEN.fetch_add(1, Ordering::Release);
++    }
++}
++
++fn fnv1a_hex(s: &str) -> String {
++    let mut h: u64 = 0xcbf29ce484222325;
++    for &b in s.as_bytes() {
++        h ^= u64::from(b);
++        h = h.wrapping_mul(0x100000001b3);
++    }
++    format!("{h:016x}")
++}
++
++fn bg_cache_dir() -> Option<PathBuf> {
++    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
++        let trimmed = xdg.trim();
++        if !trimmed.is_empty() {
++            return Some(PathBuf::from(trimmed).join("w365/backgrounds"));
++        }
++    }
++    std::env::var("HOME")
++        .ok()
++        .filter(|h| !h.trim().is_empty())
++        .map(|h| PathBuf::from(h).join(".cache/w365/backgrounds"))
++}
++
++fn ensure_background_loaded(url: &str) {
++    {
++        let mut g = store().lock().unwrap();
++        if g.bg_images.contains_key(url) || g.in_flight.get(url).copied().unwrap_or(false) {
++            return;
++        }
++        g.in_flight.insert(url.to_owned(), true);
++    }
++    let url_owned = url.to_owned();
++    std::thread::Builder::new()
++        .name("teams-redir-bg".into())
++        .spawn(move || {
++            let decoded = fetch_and_decode_bg(&url_owned);
++            let mut g = store().lock().unwrap();
++            g.in_flight.remove(&url_owned);
++            if let Some(img) = decoded {
++                g.bg_images.insert(url_owned, Arc::new(img));
++            }
++        })
++        .ok();
++}
++
++fn fetch_and_decode_bg(url: &str) -> Option<DecodedRgb> {
++    let local_path: PathBuf = if url.starts_with("https://") {
++        let dir = bg_cache_dir()?;
++        std::fs::create_dir_all(&dir).ok()?;
++        let dst = dir.join(format!("{}.img", fnv1a_hex(url)));
++        if !dst.is_file() {
++            let tmp = dir.join(format!("{}.tmp", fnv1a_hex(url)));
++            let status = Command::new("curl")
++                .args(["-fsSL", "--max-time", "12", "-o"])
++                .arg(&tmp)
++                .arg(url)
++                .status()
++                .ok()?;
++            if !status.success() || !tmp.is_file() {
++                let _ = std::fs::remove_file(&tmp);
++                return None;
++            }
++            if std::fs::rename(&tmp, &dst).is_err() {
++                let _ = std::fs::remove_file(&tmp);
++                return None;
++            }
++        }
++        dst
++    } else if let Some(rest) = url.strip_prefix("file://") {
++        PathBuf::from(rest)
++    } else {
++        PathBuf::from(url)
++    };
++
++    if !local_path.is_file() {
++        return None;
++    }
++    decode_rgb_file(&local_path)
++}
++
++fn decode_rgb_file(path: &Path) -> Option<DecodedRgb> {
++    if let Ok(bytes) = std::fs::read(path)
++        && bytes.len() >= 3
++        && bytes[0] == 0xff
++        && bytes[1] == 0xd8
++    {
++        let mut dec = zune_jpeg::JpegDecoder::new(zune_jpeg::zune_core::bytestream::ZCursor::new(&bytes));
++        if let Ok(rgb) = dec.decode()
++            && let Some(info) = dec.info()
++            && info.width > 0
++            && info.height > 0
++            && rgb.len() == (info.width as usize) * (info.height as usize) * 3
++        {
++            return Some(DecodedRgb {
++                width: u32::from(info.width),
++                height: u32::from(info.height),
++                rgb,
++            });
++        }
++    }
++
++    let c_path = CString::new(path.to_str()?).ok()?;
++    let mut w: libc::c_int = 0;
++    let mut h: libc::c_int = 0;
++    let ptr = unsafe { tr_decode_image_rgb(c_path.as_ptr(), &mut w, &mut h) };
++    if ptr.is_null() || w <= 0 || h <= 0 {
++        if !ptr.is_null() {
++            unsafe { tr_free_image_rgb(ptr) };
++        }
++        eprintln!("teams-redir-camera: failed to decode background {}", path.display());
++        return None;
++    }
++    let len = (w as usize) * (h as usize) * 3;
++    let rgb = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
++    unsafe { tr_free_image_rgb(ptr) };
++    Some(DecodedRgb {
++        width: w as u32,
++        height: h as u32,
++        rgb,
++    })
++}
++
++fn find_model_file(filename: &str) -> Option<PathBuf> {
++    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
++        let p = PathBuf::from(xdg.trim()).join("w365/models").join(filename);
++        if p.is_file() {
++            return Some(p);
++        }
++    }
++    if let Ok(home) = std::env::var("HOME") {
++        let p = PathBuf::from(home.trim()).join(".local/share/w365/models").join(filename);
++        if p.is_file() {
++            return Some(p);
++        }
++    }
++    let sys = PathBuf::from("/usr/share/ncui/w365").join(filename);
++    sys.is_file().then_some(sys)
++}
++
++fn resolve_model(profile: BgProfile) -> Option<(PathBuf, bool)> {
++    if let Ok(explicit) = std::env::var("TEAMS_REDIR_RVM_MODEL") {
++        let p = PathBuf::from(explicit.trim());
++        if p.is_file() {
++            let is_r50 = p
++                .file_name()
++                .and_then(|s| s.to_str())
++                .is_some_and(|n| n.contains("resnet50"));
++            return Some((p, is_r50));
++        }
++    }
++    let want_r50 = match profile {
++        BgProfile::Quality => true,
++        BgProfile::Fast => false,
++        BgProfile::Auto => Path::new(CUDA_EP_SO).is_file(),
++    };
++    if want_r50 && let Some(p) = find_model_file(RVM_MODEL_RESNET50) {
++        return Some((p, true));
++    }
++    if let Some(p) = find_model_file(RVM_MODEL_MOBILENET) {
++        return Some((p, false));
++    }
++    find_model_file(RVM_MODEL_RESNET50).map(|p| (p, true))
++}
++
++struct RvmRunner {
++    ctx: *mut libc::c_void,
++    width: usize,
++    height: usize,
++    downsample: f32,
++    stride: u32,
++    #[cfg(test)]
++    using_gpu: bool,
++}
++
++unsafe impl Send for RvmRunner {}
++
++impl RvmRunner {
++    fn open() -> Option<Self> {
++        let profile = parse_bg_profile();
++        let (path, is_r50) = resolve_model(profile)?;
++        let c_path = CString::new(path.to_str()?).ok()?;
++        let prefer_gpu = match profile {
++            BgProfile::Quality => true,
++            BgProfile::Fast => false,
++            BgProfile::Auto => Path::new(CUDA_EP_SO).is_file(),
++        };
++        let threads = std::thread::available_parallelism()
++            .map(|n| (n.get() / 4).clamp(4, 8))
++            .unwrap_or(4) as libc::c_int;
++        let mut using_gpu_flag: libc::c_int = 0;
++        let ctx = unsafe {
++            tr_rvm_create(
++                c_path.as_ptr(),
++                threads,
++                libc::c_int::from(prefer_gpu),
++                &mut using_gpu_flag,
++            )
++        };
++        if ctx.is_null() {
++            return None;
++        }
++        let using_gpu = using_gpu_flag != 0;
++        let (width, height, downsample, stride) = if using_gpu {
++            match profile {
++                BgProfile::Fast => (448usize, 256usize, 0.5f32, 2u32),
++                BgProfile::Quality | BgProfile::Auto => (512usize, 288usize, 0.5f32, 1u32),
++            }
++        } else {
++            match (profile, is_r50) {
++                (BgProfile::Quality, true) => (384usize, 224usize, 0.5f32, 3u32),
++                (BgProfile::Quality, false) => (512usize, 288usize, 0.5f32, 2u32),
++                (_, true) => (384usize, 224usize, 0.5f32, 3u32),
++                (_, false) => (448usize, 256usize, 0.5f32, 2u32),
++            }
++        };
++        let model_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("rvm.onnx");
++        eprintln!(
++            "teams-redir-camera: RVM ready (profile={profile:?}, model={model_name}, ep={}, {}x{}, ds={downsample}, stride={stride})",
++            if using_gpu { "CUDA" } else { "CPU" },
++            width,
++            height,
++        );
++        Some(Self {
++            ctx,
++            width,
++            height,
++            downsample,
++            stride,
++            #[cfg(test)]
++            using_gpu,
++        })
++    }
++
++    fn reset(&mut self) {
++        if !self.ctx.is_null() {
++            unsafe {
++                tr_rvm_reset(self.ctx);
++            }
++        }
++    }
++
++    fn infer(&mut self, src_chw: &[f32], alpha_out: &mut [u8]) -> bool {
++        let px = self.width * self.height;
++        if self.ctx.is_null() || src_chw.len() < 3 * px || alpha_out.len() < px {
++            return false;
++        }
++        unsafe {
++            tr_rvm_alpha(
++                self.ctx,
++                src_chw.as_ptr(),
++                self.height as libc::c_int,
++                self.width as libc::c_int,
++                self.downsample,
++                alpha_out.as_mut_ptr(),
++            ) == 0
++        }
++    }
++}
++
++impl Drop for RvmRunner {
++    fn drop(&mut self) {
++        if !self.ctx.is_null() {
++            unsafe {
++                tr_rvm_destroy(self.ctx);
++            }
++            self.ctx = std::ptr::null_mut();
++        }
++    }
++}
++
++struct CachedRep {
++    url: String,
++    frame: Frame,
++}
++
++/// Per-capture-thread virtual background processor.
++pub struct Processor {
++    cam_id: String,
++    seen_gen: u64,
++    mode: EffectMode,
++    rvm: Option<RvmRunner>,
++    rvm_failed: bool,
++    frame_idx: u32,
++    has_alpha: bool,
++    src_chw: Vec<f32>,
++    alpha: Vec<u8>,
++    blur_y: Vec<u8>,
++    blur_u: Vec<u8>,
++    blur_v: Vec<u8>,
++    blur_tmp: Vec<u8>,
++    cached_rep: Option<CachedRep>,
++}
++
++impl Processor {
++    pub fn new(cam_id: &str) -> Self {
++        Self {
++            cam_id: normalize_device_id(cam_id),
++            seen_gen: u64::MAX,
++            mode: EffectMode::None,
++            rvm: None,
++            rvm_failed: false,
++            frame_idx: 0,
++            has_alpha: false,
++            src_chw: Vec::new(),
++            alpha: Vec::new(),
++            blur_y: Vec::new(),
++            blur_u: Vec::new(),
++            blur_v: Vec::new(),
++            blur_tmp: Vec::new(),
++            cached_rep: None,
++        }
++    }
++
++    pub fn apply(&mut self, frame: &mut Frame) -> bool {
++        let cur_gen = GEN.load(Ordering::Acquire);
++        if cur_gen != self.seen_gen {
++            self.seen_gen = cur_gen;
++            let next_mode = current_effect(&self.cam_id);
++            if (next_mode == EffectMode::None) != (self.mode == EffectMode::None) {
++                if let Some(rvm) = self.rvm.as_mut() {
++                    rvm.reset();
++                }
++                self.has_alpha = false;
++                self.frame_idx = 0;
++            }
++            self.mode = next_mode;
++        }
++
++        let rep_url: Option<String> = match &self.mode {
++            EffectMode::None => return false,
++            EffectMode::Blur => None,
++            EffectMode::Replacement { url } => Some(url.clone()),
++        };
++
++        if self.rvm.is_none() && !self.rvm_failed {
++            match RvmRunner::open() {
++                Some(r) => {
++                    let px = r.width * r.height;
++                    self.src_chw.resize(3 * px, 0.0);
++                    self.alpha.resize(px, 0);
++                    self.has_alpha = false;
++                    self.frame_idx = 0;
++                    self.rvm = Some(r);
++                }
++                None => {
++                    self.rvm_failed = true;
++                    eprintln!(
++                        "teams-redir-camera: background effects unavailable (missing onnxruntime or RVM ONNX model)"
++                    );
++                    return false;
++                }
++            }
++        }
++        let Some(rvm) = self.rvm.as_mut() else {
++            return false;
++        };
++        let (aw, ah, stride) = (rvm.width, rvm.height, rvm.stride.max(1));
++
++        if !self.has_alpha || (self.frame_idx % stride == 0) {
++            i420_to_rvm_chw(frame, aw, ah, &mut self.src_chw);
++            if !rvm.infer(&self.src_chw, &mut self.alpha) {
++                return false;
++            }
++            self.has_alpha = true;
++        }
++        self.frame_idx = self.frame_idx.wrapping_add(1);
++
++        if let Some(url) = rep_url {
++            if let Some(rep_frame) =
++                resolve_rep_frame(&mut self.cached_rep, &url, frame.width, frame.height)
++            {
++                composite_i420_frame(frame, rep_frame, &self.alpha, aw, ah);
++                return true;
++            }
++        }
++
++        self.apply_blur_composite(frame, aw, ah);
++        true
++    }
++
++    fn apply_blur_composite(&mut self, frame: &mut Frame, aw: usize, ah: usize) {
++        let w = frame.width as usize;
++        let h = frame.height as usize;
++        let cw = w / 2;
++        let ch = h / 2;
++        let bw = (cw / 2).max(4);
++        let bh = (ch / 2).max(4);
++        let blen = bw * bh;
++
++        self.blur_y.resize(blen, 16);
++        self.blur_u.resize(blen, 128);
++        self.blur_v.resize(blen, 128);
++        self.blur_tmp.resize(blen, 0);
++
++        for by in 0..bh {
++            let sy_y = (by * h / bh).min(h - 1);
++            let sy_c = (by * ch / bh).min(ch - 1);
++            for bx in 0..bw {
++                let sx_y = (bx * w / bw).min(w - 1);
++                let sx_c = (bx * cw / bw).min(cw - 1);
++                self.blur_y[by * bw + bx] = frame.y[sy_y * w + sx_y];
++                self.blur_u[by * bw + bx] = frame.u[sy_c * cw + sx_c];
++                self.blur_v[by * bw + bx] = frame.v[sy_c * cw + sx_c];
++            }
++        }
++
++        let rad = (bw / 48).clamp(3, 8);
++        box_blur_3x(&mut self.blur_y, &mut self.blur_tmp, bw, bh, rad);
++        box_blur_3x(&mut self.blur_u, &mut self.blur_tmp, bw, bh, rad);
++        box_blur_3x(&mut self.blur_v, &mut self.blur_tmp, bw, bh, rad);
++
++        composite_i420_blurred(
++            frame,
++            &self.alpha,
++            aw,
++            ah,
++            &self.blur_y,
++            &self.blur_u,
++            &self.blur_v,
++            bw,
++            bh,
++        );
++    }
++}
++
++fn i420_to_rvm_chw(frame: &Frame, dst_w: usize, dst_h: usize, out: &mut [f32]) {
++    let w = frame.width as usize;
++    let h = frame.height as usize;
++    let cw = w / 2;
++    let ch = h / 2;
++    let plane_sz = dst_w * dst_h;
++    let (r_plane, rest) = out.split_at_mut(plane_sz);
++    let (g_plane, b_plane) = rest.split_at_mut(plane_sz);
++    let max_x = w.saturating_sub(1);
++    let max_y = h.saturating_sub(1);
++    let max_cx = cw.saturating_sub(1);
++    let max_cy = ch.saturating_sub(1);
++
++    for dy in 0..dst_h {
++        let sy0 = (dy * h) / dst_h;
++        let sy1 = (sy0 + 1).min(max_y);
++        let scy = (sy0 / 2).min(max_cy);
++        let y_row0 = sy0 * w;
++        let y_row1 = sy1 * w;
++        let c_row = scy * cw;
++        let d_row = dy * dst_w;
++        for dx in 0..dst_w {
++            let sx0 = (dx * w) / dst_w;
++            let sx1 = (sx0 + 1).min(max_x);
++            let scx = (sx0 / 2).min(max_cx);
++            let y_avg = (i32::from(frame.y[y_row0 + sx0])
++                + i32::from(frame.y[y_row0 + sx1])
++                + i32::from(frame.y[y_row1 + sx0])
++                + i32::from(frame.y[y_row1 + sx1])
++                + 2)
++                >> 2;
++            let yv = y_avg - 16;
++            let u = i32::from(frame.u[c_row + scx]) - 128;
++            let v = i32::from(frame.v[c_row + scx]) - 128;
++            let y298 = 298 * yv + 128;
++            let r = ((y298 + 409 * v) >> 8).clamp(0, 255) as f32 / 255.0;
++            let g = ((y298 - 100 * u - 208 * v) >> 8).clamp(0, 255) as f32 / 255.0;
++            let b = ((y298 + 516 * u) >> 8).clamp(0, 255) as f32 / 255.0;
++            let di = d_row + dx;
++            r_plane[di] = r;
++            g_plane[di] = g;
++            b_plane[di] = b;
++        }
++    }
++}
++
++fn box_blur_3x(buf: &mut [u8], tmp: &mut [u8], w: usize, h: usize, radius: usize) {
++    if w == 0 || h == 0 || radius == 0 {
++        return;
++    }
++    let rad = radius as isize;
++    for _ in 0..3 {
++        // Horizontal pass: buf -> tmp
++        for y in 0..h {
++            let row = &buf[y * w..(y + 1) * w];
++            let dst = &mut tmp[y * w..(y + 1) * w];
++            let mut sum: i32 = 0;
++            let mut count: i32 = 0;
++            for kx in 0..=rad.min((w as isize) - 1) {
++                sum += i32::from(row[kx as usize]);
++                count += 1;
++            }
++            for x in 0..w {
++                dst[x] = (sum / count) as u8;
++                let rem_x = (x as isize) - rad;
++                let add_x = (x as isize) + rad + 1;
++                if rem_x >= 0 {
++                    sum -= i32::from(row[rem_x as usize]);
++                    count -= 1;
++                }
++                if add_x < w as isize {
++                    sum += i32::from(row[add_x as usize]);
++                    count += 1;
++                }
++            }
++        }
++        // Vertical pass: tmp -> buf
++        for x in 0..w {
++            let mut sum: i32 = 0;
++            let mut count: i32 = 0;
++            for ky in 0..=rad.min((h as isize) - 1) {
++                sum += i32::from(tmp[(ky as usize) * w + x]);
++                count += 1;
++            }
++            for y in 0..h {
++                buf[y * w + x] = (sum / count) as u8;
++                let rem_y = (y as isize) - rad;
++                let add_y = (y as isize) + rad + 1;
++                if rem_y >= 0 {
++                    sum -= i32::from(tmp[(rem_y as usize) * w + x]);
++                    count -= 1;
++                }
++                if add_y < h as isize {
++                    sum += i32::from(tmp[(add_y as usize) * w + x]);
++                    count += 1;
++                }
++            }
++        }
++    }
++}
++
++fn build_lerp_lut(dst_len: usize, src_len: usize) -> Vec<(usize, usize, u32)> {
++    let mut out = Vec::with_capacity(dst_len);
++    let max_i = src_len.saturating_sub(1);
++    let den = dst_len.max(1);
++    for i in 0..dst_len {
++        let fp = ((i * max_i) << 8) / den;
++        let i0 = (fp >> 8).min(max_i);
++        let i1 = (i0 + 1).min(max_i);
++        out.push((i0, i1, (fp & 0xff) as u32));
++    }
++    out
++}
++
++#[inline]
++fn sample_lut(plane: &[u8], pw: usize, x: (usize, usize, u32), y: (usize, usize, u32)) -> u8 {
++    let r0 = y.0 * pw;
++    let r1 = y.1 * pw;
++    let c00 = u32::from(plane[r0 + x.0]);
++    let c10 = u32::from(plane[r0 + x.1]);
++    let c01 = u32::from(plane[r1 + x.0]);
++    let c11 = u32::from(plane[r1 + x.1]);
++    let top = c00 * (256 - x.2) + c10 * x.2;
++    let bot = c01 * (256 - x.2) + c11 * x.2;
++    ((top * (256 - y.2) + bot * y.2 + 32768) >> 16) as u8
++}
++
++#[inline]
++fn blend_u8(fg: u8, bg: u8, a: u8) -> u8 {
++    let a256 = u32::from(a) + (u32::from(a) >> 7);
++    ((u32::from(fg) * a256 + u32::from(bg) * (256 - a256) + 128) >> 8) as u8
++}
++
++fn composite_i420_blurred(
++    frame: &mut Frame,
++    alpha: &[u8],
++    aw: usize,
++    ah: usize,
++    blur_y: &[u8],
++    blur_u: &[u8],
++    blur_v: &[u8],
++    bw: usize,
++    bh: usize,
++) {
++    let w = frame.width as usize;
++    let h = frame.height as usize;
++    let ax_y = build_lerp_lut(w, aw);
++    let ay_y = build_lerp_lut(h, ah);
++    let bx_y = build_lerp_lut(w, bw);
++    let by_y = build_lerp_lut(h, bh);
++
++    for py in 0..h {
++        let row_off = py * w;
++        let ayl = ay_y[py];
++        let byl = by_y[py];
++        for px in 0..w {
++            let a = sample_lut(alpha, aw, ax_y[px], ayl);
++            if a < 252 {
++                let bg = sample_lut(blur_y, bw, bx_y[px], byl);
++                frame.y[row_off + px] = blend_u8(frame.y[row_off + px], bg, a);
++            }
++        }
++    }
++    let cw = w / 2;
++    let ch = h / 2;
++    let ax_c = build_lerp_lut(cw, aw);
++    let ay_c = build_lerp_lut(ch, ah);
++    let bx_c = build_lerp_lut(cw, bw);
++    let by_c = build_lerp_lut(ch, bh);
++    for py in 0..ch {
++        let row_off = py * cw;
++        let ayl = ay_c[py];
++        let byl = by_c[py];
++        for px in 0..cw {
++            let a = sample_lut(alpha, aw, ax_c[px], ayl);
++            if a < 252 {
++                let bxl = bx_c[px];
++                let bgu = sample_lut(blur_u, bw, bxl, byl);
++                let bgv = sample_lut(blur_v, bw, bxl, byl);
++                frame.u[row_off + px] = blend_u8(frame.u[row_off + px], bgu, a);
++                frame.v[row_off + px] = blend_u8(frame.v[row_off + px], bgv, a);
++            }
++        }
++    }
++}
++
++fn composite_i420_frame(frame: &mut Frame, bg: &Frame, alpha: &[u8], aw: usize, ah: usize) {
++    let w = frame.width as usize;
++    let h = frame.height as usize;
++    let ax_y = build_lerp_lut(w, aw);
++    let ay_y = build_lerp_lut(h, ah);
++    for py in 0..h {
++        let row_off = py * w;
++        let ayl = ay_y[py];
++        for px in 0..w {
++            let a = sample_lut(alpha, aw, ax_y[px], ayl);
++            if a < 252 {
++                let idx = row_off + px;
++                frame.y[idx] = blend_u8(frame.y[idx], bg.y[idx], a);
++            }
++        }
++    }
++    let cw = w / 2;
++    let ch = h / 2;
++    let ax_c = build_lerp_lut(cw, aw);
++    let ay_c = build_lerp_lut(ch, ah);
++    for py in 0..ch {
++        let row_off = py * cw;
++        let ayl = ay_c[py];
++        for px in 0..cw {
++            let a = sample_lut(alpha, aw, ax_c[px], ayl);
++            if a < 252 {
++                let idx = row_off + px;
++                frame.u[idx] = blend_u8(frame.u[idx], bg.u[idx], a);
++                frame.v[idx] = blend_u8(frame.v[idx], bg.v[idx], a);
++            }
++        }
++    }
++}
++
++fn resolve_rep_frame<'a>(
++    cached: &'a mut Option<CachedRep>,
++    url: &str,
++    target_w: u32,
++    target_h: u32,
++) -> Option<&'a Frame> {
++    let hit = cached
++        .as_ref()
++        .is_some_and(|c| c.url == url && c.frame.width == target_w && c.frame.height == target_h);
++    if hit {
++        return cached.as_ref().map(|c| &c.frame);
++    }
++    let img = {
++        let g = store().lock().unwrap();
++        g.bg_images.get(url).cloned()
++    };
++    let img = match img {
++        Some(i) => i,
++        None => {
++            ensure_background_loaded(url);
++            return None;
++        }
++    };
++    let converted = rgb_cover_to_i420(&img, target_w, target_h)?;
++    *cached = Some(CachedRep {
++        url: url.to_owned(),
++        frame: converted,
++    });
++    cached.as_ref().map(|c| &c.frame)
++}
++
++fn rgb_cover_to_i420(img: &DecodedRgb, target_w: u32, target_h: u32) -> Option<Frame> {
++    let sw = img.width as usize;
++    let sh = img.height as usize;
++    let tw = target_w as usize;
++    let th = target_h as usize;
++    if sw == 0 || sh == 0 || tw < 2 || th < 2 || !tw.is_multiple_of(2) || !th.is_multiple_of(2) {
++        return None;
++    }
++
++    // Object-fit: cover crop centered inside source image.
++    let (crop_w, crop_h, crop_x0, crop_y0) = if sw * th > tw * sh {
++        let cw = ((sh * tw) / th).max(1).min(sw);
++        (cw, sh, (sw - cw) / 2, 0usize)
++    } else {
++        let ch = ((sw * th) / tw).max(1).min(sh);
++        (sw, ch, 0usize, (sh - ch) / 2)
++    };
++
++    let mut rgb_scaled = vec![0u8; tw * th * 3];
++    for dy in 0..th {
++        let sy = crop_y0 + (dy * crop_h) / th;
++        let sy_next = (sy + 1).min(sh - 1);
++        for dx in 0..tw {
++            let sx = crop_x0 + (dx * crop_w) / tw;
++            let sx_next = (sx + 1).min(sw - 1);
++            let i00 = (sy * sw + sx) * 3;
++            let i10 = (sy * sw + sx_next) * 3;
++            let i01 = (sy_next * sw + sx) * 3;
++            let i11 = (sy_next * sw + sx_next) * 3;
++            let di = (dy * tw + dx) * 3;
++            for c in 0..3 {
++                let v = (u16::from(img.rgb[i00 + c])
++                    + u16::from(img.rgb[i10 + c])
++                    + u16::from(img.rgb[i01 + c])
++                    + u16::from(img.rgb[i11 + c])
++                    + 2)
++                    / 4;
++                rgb_scaled[di + c] = v as u8;
++            }
++        }
++    }
++
++    let mut y = vec![0u8; tw * th];
++    let mut u = vec![0u8; (tw / 2) * (th / 2)];
++    let mut v = vec![0u8; (tw / 2) * (th / 2)];
++    for py in 0..th {
++        for px in 0..tw {
++            let i = (py * tw + px) * 3;
++            let (r, g, b) = (i32::from(rgb_scaled[i]), i32::from(rgb_scaled[i + 1]), i32::from(rgb_scaled[i + 2]));
++            let y_full = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
++            let y_val = y_full.clamp(0, 255) as u8;
++            // Standard RGB->limited Y is 16 + (65.7*R + 129*G + 25.1*B)/256 which directly yields 16..235.
++            y[py * tw + px] = y_val.clamp(16, 235);
++        }
++    }
++    for cy in 0..(th / 2) {
++        for cx in 0..(tw / 2) {
++            let mut r_sum = 0i32;
++            let mut g_sum = 0i32;
++            let mut b_sum = 0i32;
++            for oy in 0..2 {
++                for ox in 0..2 {
++                    let i = ((cy * 2 + oy) * tw + (cx * 2 + ox)) * 3;
++                    r_sum += i32::from(rgb_scaled[i]);
++                    g_sum += i32::from(rgb_scaled[i + 1]);
++                    b_sum += i32::from(rgb_scaled[i + 2]);
++                }
++            }
++            let r = (r_sum + 2) / 4;
++            let g = (g_sum + 2) / 4;
++            let b = (b_sum + 2) / 4;
++            let cb = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
++            let cr = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
++            let ci = cy * (tw / 2) + cx;
++            u[ci] = cb.clamp(16, 240) as u8;
++            v[ci] = cr.clamp(16, 240) as u8;
++        }
++    }
++
++    Some(Frame {
++        width: target_w,
++        height: target_h,
++        y,
++        u,
++        v,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::time::Instant;
++
++    #[test]
++    fn effect_lifecycle_guards_against_disable_race() {
++        let id = "camera:v4l2:test-bus-race:99";
++        disable_effect(id, None);
++        assert_eq!(current_effect(id), EffectMode::None);
++
++        enable_blur(id);
++        assert_eq!(current_effect(id), EffectMode::Blur);
++
++        // Switching directly from Blur to Replacement leaves Replacement even if DisableEffects(Blur) arrives late.
++        enable_replacement(id, "/tmp/nonexistent-bg.png");
++        disable_effect(id, Some("Blur"));
++        assert!(matches!(current_effect(id), EffectMode::Replacement { .. }));
++
++        disable_effect(id, Some("Replacement"));
++        assert_eq!(current_effect(id), EffectMode::None);
++    }
++
++    #[test]
++    fn rvm_blur_and_replacement_benchmark_and_range_check() {
++        let Some((mpath, _)) = resolve_model(BgProfile::Auto) else {
++            eprintln!("skipping RVM test: no RVM ONNX model present");
++            return;
++        };
++        assert!(mpath.is_file());
++        let w = 1280u32;
++        let h = 720u32;
++        let mut frame = Frame {
++            width: w,
++            height: h,
++            y: vec![160; (w * h) as usize],
++            u: vec![128; ((w * h) / 4) as usize],
++            v: vec![128; ((w * h) / 4) as usize],
++        };
++        // Paint a dark border / bright center pattern so Blur produces measurable difference.
++        for py in 0..h as usize {
++            for px in 0..w as usize {
++                if px < 220 || px > 1060 {
++                    frame.y[py * w as usize + px] = if (px + py) % 2 == 0 { 40 } else { 220 };
++                }
++            }
++        }
++
++        let dev_id = "camera:v4l2:bench-bus:0";
++        enable_blur(dev_id);
++        let mut proc = Processor::new(dev_id);
++
++        let mut warm = frame.clone();
++        assert!(proc.apply(&mut warm), "RVM processor should run Blur cleanly");
++
++        let t0 = Instant::now();
++        let iters = 10u32;
++        for _ in 0..iters {
++            let mut f = frame.clone();
++            assert!(proc.apply(&mut f));
++            assert!(f.y.iter().all(|&b| (16..=235).contains(&b)));
++        }
++        let avg_ms = t0.elapsed().as_secs_f64() * 1000.0 / f64::from(iters);
++        let (aw, ah, stride, gpu) = proc
++            .rvm
++            .as_ref()
++            .map(|r| (r.width, r.height, r.stride, r.using_gpu))
++            .unwrap_or((0, 0, 1, false));
++        eprintln!(
++            "RVM 1280x720 ({aw}x{ah} stride={stride} gpu={gpu}) avg latency: {avg_ms:.2} ms/frame"
++        );
++
++        // Test Replacement using existing JPEG fixture (wait briefly for bg loader thread).
++        let jpg = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/bars-64x48.jpg");
++        let jpg_str = jpg.to_str().unwrap();
++        enable_replacement(dev_id, jpg_str);
++        for _ in 0..50 {
++            if store().lock().unwrap().bg_images.contains_key(jpg_str) {
++                break;
++            }
++            std::thread::sleep(std::time::Duration::from_millis(10));
++        }
++        assert!(store().lock().unwrap().bg_images.contains_key(jpg_str), "bg image should decode");
++        let mut rep_f = frame.clone();
++        assert!(proc.apply(&mut rep_f));
++        assert!(rep_f.y.iter().all(|&b| (16..=235).contains(&b)));
++        assert!(proc.cached_rep.is_some(), "replacement I420 frame should be cached and composited");
++
++        // Also test in-process libpng decoding on any cached Teams PNG background if present.
++        if let Some(dir) = bg_cache_dir()
++            && let Ok(entries) = std::fs::read_dir(dir)
++            && let Some(png_path) = entries
++                .flatten()
++                .map(|e| e.path())
++                .find(|p| p.extension().and_then(|s| s.to_str()) == Some("img"))
++        {
++            let dec = decode_rgb_file(&png_path).expect("in-process libpng should decode Teams PNG");
++            assert!(dec.width > 0 && dec.height > 0);
++            assert_eq!(dec.rgb.len(), (dec.width as usize) * (dec.height as usize) * 3);
++        }
++
++        disable_effect(dev_id, None);
++    }
++}
+diff --git a/crates/camera/src/lib.rs b/crates/camera/src/lib.rs
+index ecb85d7..3e42802 100644
+--- a/crates/camera/src/lib.rs
++++ b/crates/camera/src/lib.rs
+@@ -19,6 +19,7 @@ use v4l::video::Capture as _;
+ use v4l::{Device, FourCC};
+ 
+ pub mod convert;
++pub mod effects;
+ 
+ /// A camera as the device list shows it.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+@@ -158,6 +159,17 @@ impl Capture {
+         if !is_mjpeg && fmt.fourcc != YUYV {
+             return Err(format!("the camera gave {}, not MJPG or YUYV", fmt.fourcc));
+         }
++        let cam_id = (|| {
++            let caps = dev.query_caps().ok()?;
++            let idx = path
++                .file_name()?
++                .to_str()?
++                .trim_start_matches("video")
++                .parse::<u32>()
++                .ok()?;
++            Some(format!("v4l2:{}:{idx}", caps.bus))
++        })()
++        .unwrap_or_default();
+         let stop = Arc::new(AtomicBool::new(false));
+         let flag = stop.clone();
+         let thread = std::thread::Builder::new()
+@@ -166,6 +178,7 @@ impl Capture {
+                 let Ok(mut stream) = Stream::with_buffers(&dev, Type::VideoCapture, 4) else {
+                     return;
+                 };
++                let mut fx: Option<effects::Processor> = None;
+                 while !flag.load(Ordering::SeqCst) {
+                     let Ok((buf, meta)) = stream.next() else {
+                         break;
+@@ -177,7 +190,11 @@ impl Capture {
+                         convert::yuyv_to_i420(data, width, height)
+                     };
+                     // A damaged frame is dropped; webcams produce one now and then.
+-                    if let Some(frame) = frame {
++                    if let Some(mut frame) = frame {
++                        if !cam_id.is_empty() && effects::any_active() {
++                            fx.get_or_insert_with(|| effects::Processor::new(&cam_id))
++                                .apply(&mut frame);
++                        }
+                         sink(frame);
+                     }
+                 }
+diff --git a/crates/ffi/src/lib.rs b/crates/ffi/src/lib.rs
+index eb9fe5c..2b3bcba 100644
+--- a/crates/ffi/src/lib.rs
++++ b/crates/ffi/src/lib.rs
+@@ -17,6 +17,7 @@ use rpc::{Channel, Config, ConnId, Core, Host, LogLevel, SessionInfo};
+ 
+ pub const TR_CH_WEBRTC: c_int = 1;
+ pub const TR_CH_CPC: c_int = 2;
++pub const TR_CH_GEOMETRY: c_int = 3;
+ 
+ /// Callbacks into the shim. They are called from the dispatcher thread and must be thread-safe.
+ #[repr(C)]
+@@ -48,6 +49,7 @@ fn channel_from(ch: c_int) -> Option<Channel> {
+     match ch {
+         TR_CH_WEBRTC => Some(Channel::Webrtc),
+         TR_CH_CPC => Some(Channel::Cpc),
++        TR_CH_GEOMETRY => Some(Channel::Geometry),
+         _ => None,
+     }
+ }
+diff --git a/crates/rpc/src/config.rs b/crates/rpc/src/config.rs
+index 066b95a..b7e2bf2 100644
+--- a/crates/rpc/src/config.rs
++++ b/crates/rpc/src/config.rs
+@@ -203,6 +203,7 @@ impl Config {
+             && match channel {
+                 Channel::Webrtc => true,
+                 Channel::Cpc => self.cpc != CpcMode::Off,
++                Channel::Geometry => self.video,
+             }
+     }
+ 
+@@ -230,14 +231,29 @@ fn new_uuid() -> String {
+         .unwrap_or_else(|_| "00000000-0000-4000-8000-000000000000".to_owned())
+ }
+ 
++/// One logical RDP monitor reported by FreeRDP (`rdpMonitor`).
++#[derive(Debug, Clone, Default, PartialEq, Eq)]
++pub struct MonitorInfo {
++    pub index: usize,
++    pub orig_screen: u32,
++    pub x: i32,
++    pub y: i32,
++    pub width: i32,
++    pub height: i32,
++    pub primary: bool,
++    pub scale: u32,
++}
++
+ /// What the shim reads from FreeRDP's settings. Passed as JSON:
+-/// `{"display":{"width":W,"height":H},"client":{"name":"FreeRDP","version":"3.x"}}`.
++/// `{"display":{"width":W,"height":H},"client":{"name":"FreeRDP","version":"3.x"},"monitors":[...]}`.
+ #[derive(Debug, Clone, Default, PartialEq, Eq)]
+ pub struct SessionInfo {
+     pub width: u32,
+     pub height: u32,
++    pub fullscreen: bool,
+     pub client_name: String,
+     pub client_version: String,
++    pub monitors: Vec<MonitorInfo>,
+ }
+ 
+ impl SessionInfo {
+@@ -255,11 +271,36 @@ impl SessionInfo {
+                 .unwrap_or_default()
+                 .to_owned()
+         };
++        let monitors = v
++            .pointer("/monitors")
++            .and_then(Value::as_array)
++            .map(|arr| {
++                arr.iter()
++                    .enumerate()
++                    .map(|(i, m)| MonitorInfo {
++                        index: m["index"].as_u64().map(|n| n as usize).unwrap_or(i),
++                        orig_screen: m["origScreen"].as_u64().unwrap_or(i as u64) as u32,
++                        x: m["x"].as_i64().unwrap_or(0) as i32,
++                        y: m["y"].as_i64().unwrap_or(0) as i32,
++                        width: m["width"].as_i64().unwrap_or(0) as i32,
++                        height: m["height"].as_i64().unwrap_or(0) as i32,
++                        primary: m["primary"].as_bool().unwrap_or(false),
++                        scale: m["scale"].as_u64().unwrap_or(100) as u32,
++                    })
++                    .filter(|m| m.width > 0 && m.height > 0)
++                    .collect()
++            })
++            .unwrap_or_default();
+         SessionInfo {
+             width: num("/display/width"),
+             height: num("/display/height"),
++            fullscreen: v
++                .pointer("/display/fullscreen")
++                .and_then(Value::as_bool)
++                .unwrap_or(false),
+             client_name: s("/client/name"),
+             client_version: s("/client/version"),
++            monitors,
+         }
+     }
+ }
+diff --git a/crates/rpc/src/core.rs b/crates/rpc/src/core.rs
+index 818d0cf..b983f69 100644
+--- a/crates/rpc/src/core.rs
++++ b/crates/rpc/src/core.rs
+@@ -15,6 +15,7 @@ use transcript::{Dir, Transcript};
+ use crate::callalert::CallAlerts;
+ use crate::config::{self, Config, SessionInfo};
+ use crate::devices::{Device, DeviceSource, SystemDevices, media_device_infos};
++use crate::geometry;
+ use crate::host::{Channel, ConnId, Host, LogLevel};
+ use crate::media_objects;
+ use crate::mediadevices;
+@@ -100,7 +101,9 @@ impl Core {
+             conns: BTreeMap::new(),
+             device_conns: BTreeSet::new(),
+             announced: None,
++            last_geom: BTreeMap::new(),
+         };
++        state.send_desktop_info();
+         // The device watcher lists devices off the dispatcher thread (`pactl` takes a few ms) and
+         // hands the list over; the dispatcher decides whether Teams needs telling.
+         let (watcher_stop, watcher) = match config.device_poll {
+@@ -228,6 +231,8 @@ struct State {
+     device_conns: BTreeSet<ConnId>,
+     /// The device list (the `enumerateDevices` array) Teams last heard.
+     announced: Option<serde_json::Value>,
++    /// Last MS-RDPEGT packet logged per mappingId, to suppress identical consecutive repeats.
++    last_geom: BTreeMap<u64, geometry::GeometryUpdate>,
+ }
+ 
+ impl State {
+@@ -235,6 +240,87 @@ impl State {
+         self.host.log(level, msg.as_ref());
+     }
+ 
++    fn send_desktop_info(&self) {
++        if self.session.width > 0 && self.session.height > 0 {
++            self.pcs.surface.control(videoipc::Message::Desktop {
++                width: self.session.width,
++                height: self.session.height,
++                fullscreen: self.session.fullscreen,
++            });
++        }
++    }
++
++    fn send_geometry_to_surface(&self, elem_id: u64, pkt: Option<&geometry::GeometryUpdate>) {
++        let (rect, rgn) = match pkt {
++            Some(p) if p.update_type == geometry::GEOMETRY_UPDATE => {
++                let d = geometry::desktop_rect(p);
++                let rect = videoipc::Rect {
++                    left: d.left,
++                    top: d.top,
++                    right: d.right,
++                    bottom: d.bottom,
++                };
++                let rgn = p
++                    .rgn_rects
++                    .iter()
++                    .map(|r| videoipc::Rect {
++                        left: r.left,
++                        top: r.top,
++                        right: r.right,
++                        bottom: r.bottom,
++                    })
++                    .collect();
++                (rect, rgn)
++            }
++            _ => (videoipc::Rect::default(), Vec::new()),
++        };
++        self.pcs.surface.control(videoipc::Message::Geometry {
++            window: elem_id as u32,
++            rect,
++            rgn,
++        });
++    }
++
++    fn log_monitors(&self) {
++        if self.session.monitors.is_empty() {
++            self.log(
++                LogLevel::Info,
++                format!(
++                    "geometry: session desktop {}x{} (no rdpMonitor array)",
++                    self.session.width, self.session.height
++                ),
++            );
++            return;
++        }
++        let desc: Vec<String> = self
++            .session
++            .monitors
++            .iter()
++            .map(|m| {
++                format!(
++                    "#{}(orig={}, {}x{}@({},{}) scale={}%{})",
++                    m.index,
++                    m.orig_screen,
++                    m.width,
++                    m.height,
++                    m.x,
++                    m.y,
++                    m.scale,
++                    if m.primary { " PRIMARY" } else { "" }
++                )
++            })
++            .collect();
++        self.log(
++            LogLevel::Info,
++            format!(
++                "geometry: session desktop {}x{} monitors=[{}]",
++                self.session.width,
++                self.session.height,
++                desc.join(", ")
++            ),
++        );
++    }
++
+     fn open_transcript(&mut self) {
+         let Some(dir) = self.config.transcript_dir.clone() else {
+             return;
+@@ -275,6 +361,9 @@ impl State {
+                     LogLevel::Info,
+                     format!("channel opened: {} (conn {conn})", ch.name()),
+                 );
++                if ch == Channel::Geometry {
++                    self.log_monitors();
++                }
+             }
+             Input::Closed(conn) => {
+                 self.pcs.conn_closed(conn);
+@@ -290,11 +379,20 @@ impl State {
+                     LogLevel::Debug,
+                     format!("session changed: {}x{}", s.width, s.height),
+                 );
++                let monitors_changed = self.session.monitors != s.monitors
++                    || self.session.width != s.width
++                    || self.session.height != s.height
++                    || self.session.fullscreen != s.fullscreen;
+                 self.session = s;
++                if monitors_changed {
++                    self.send_desktop_info();
++                    self.log_monitors();
++                }
+             }
+             Input::Data(conn, data) => match self.conns.get(&conn).copied() {
+                 Some(Channel::Webrtc) => self.on_webrtc(conn, &data),
+                 Some(Channel::Cpc) => self.on_cpc(conn, &data),
++                Some(Channel::Geometry) => self.on_geometry(conn, &data),
+                 None => self.log(
+                     LogLevel::Warn,
+                     format!("data on unknown conn {conn} dropped"),
+@@ -380,6 +478,7 @@ impl State {
+         let bytes = match channel {
+             Channel::Webrtc => frame::webrtc_outbound(json),
+             Channel::Cpc => frame::cpc_outbound(json),
++            Channel::Geometry => return,
+         };
+         self.record(Dir::Out, conn, &bytes);
+         // Reply sizes are logged because the host-side size cap is unknown (plan §8).
+@@ -428,7 +527,16 @@ impl State {
+             }
+             peerconnection::OBJECT_TYPE => self.pcs.handle(conn, &req),
+             t if media_objects::handles(t) => {
+-                self.pcs.handle_object(conn, self.devices.as_ref(), &req)
++                let out = self.pcs.handle_object(conn, self.devices.as_ref(), &req);
++                if t == media_objects::MEDIA_ELEMENT
++                    && req.name == "notifyVisibilityChanged"
++                    && let Some(elem_id) = req.object_id.as_ref().and_then(|v| v.as_u64())
++                    && let Some(mid) = self.pcs.mapping_for_element(elem_id)
++                    && let Some(pkt) = self.last_geom.get(&mid)
++                {
++                    self.send_geometry_to_surface(elem_id, Some(pkt));
++                }
++                out
+             }
+             _ => screens::handle(self.config.screen_share, &req)
+                 .or_else(|| mediadevices::handle(self.devices.as_ref(), &req)),
+@@ -547,6 +655,114 @@ impl State {
+             ..Default::default()
+         }
+     }
++
++    fn on_geometry(&mut self, conn: ConnId, data: &[u8]) {
++        let pkt = match geometry::parse_packet(data) {
++            Ok(p) => p,
++            Err(e) => {
++                self.log(
++                    LogLevel::Warn,
++                    format!(
++                        "geometry conn {conn}: {e}; hex={}",
++                        geometry::format_hex_prefix(data, 48)
++                    ),
++                );
++                return;
++            }
++        };
++        let elem_id = self.pcs.element_for_mapping(pkt.mapping_id);
++        let elem = elem_id
++            .map(|id| id.to_string())
++            .unwrap_or_else(|| "?".into());
++        if pkt.update_type == geometry::GEOMETRY_CLEAR {
++            self.last_geom.remove(&pkt.mapping_id);
++            if let Some(id) = elem_id {
++                self.send_geometry_to_surface(id, None);
++            }
++            self.log(
++                LogLevel::Info,
++                format!(
++                    "geometry conn {conn}: CLEAR mapping=0x{:016x} elem={elem}",
++                    pkt.mapping_id
++                ),
++            );
++            return;
++        }
++        if self.last_geom.get(&pkt.mapping_id) == Some(&pkt) {
++            return;
++        }
++        if let Some(id) = elem_id {
++            self.send_geometry_to_surface(id, Some(&pkt));
++        }
++        let desk = geometry::desktop_rect(&pkt);
++        let mut hits = geometry::map_to_monitors(
++            desk,
++            &self.session.monitors,
++            self.session.width,
++            self.session.height,
++        );
++        if hits.is_empty() {
++            hits = geometry::map_to_monitors(
++                pkt.rect,
++                &self.session.monitors,
++                self.session.width,
++                self.session.height,
++            );
++        }
++        let mon_str = hits
++            .iter()
++            .map(|h| {
++                format!(
++                    "#{}(orig={} local=({},{})..({},{}) {}x{})",
++                    h.index,
++                    h.orig_screen,
++                    h.local.left,
++                    h.local.top,
++                    h.local.right,
++                    h.local.bottom,
++                    h.local.width(),
++                    h.local.height()
++                )
++            })
++            .collect::<Vec<_>>()
++            .join(" ");
++        let rgn_str = pkt
++            .rgn_rects
++            .iter()
++            .take(6)
++            .map(|r| format!("({},{})..({},{})", r.left, r.top, r.right, r.bottom))
++            .collect::<Vec<_>>()
++            .join(";");
++        self.log(
++            LogLevel::Debug,
++            format!(
++                "geometry conn {conn}: UPDATE mapping=0x{:016x} elem={elem} tl=0x{:x} \
++                 rect=({},{})..({},{})[{}x{}] tlRect=({},{})..({},{})[{}x{}] \
++                 desk=({},{})..({},{}) rgn={}({}) monitors=[{mon_str}]",
++                pkt.mapping_id,
++                pkt.top_level_id,
++                pkt.rect.left,
++                pkt.rect.top,
++                pkt.rect.right,
++                pkt.rect.bottom,
++                pkt.rect.width(),
++                pkt.rect.height(),
++                pkt.top_level.left,
++                pkt.top_level.top,
++                pkt.top_level.right,
++                pkt.top_level.bottom,
++                pkt.top_level.width(),
++                pkt.top_level.height(),
++                desk.left,
++                desk.top,
++                desk.right,
++                desk.bottom,
++                pkt.rgn_rects.len(),
++                rgn_str,
++            ),
++        );
++        self.last_geom.insert(pkt.mapping_id, pkt);
++    }
+ }
+ 
+ #[cfg(test)]
+@@ -616,8 +832,10 @@ mod tests {
+         let session = SessionInfo {
+             width: 1280,
+             height: 720,
++            fullscreen: false,
+             client_name: "FreeRDP".into(),
+             client_version: "3.32.2".into(),
++            monitors: Vec::new(),
+         };
+         Core::with_devices(
+             host.clone(),
+diff --git a/crates/rpc/src/geometry.rs b/crates/rpc/src/geometry.rs
+new file mode 100644
+index 0000000..c52dd7f
+--- /dev/null
++++ b/crates/rpc/src/geometry.rs
+@@ -0,0 +1,418 @@
++//! MS-RDPEGT (`Microsoft::Windows::RDS::Geometry::v08.01`) packet parser and generic
++//! multi-monitor coordinate mapper.
++
++use crate::config::MonitorInfo;
++
++pub const GEOMETRY_UPDATE: u32 = 1;
++pub const GEOMETRY_CLEAR: u32 = 2;
++
++const MAX_RGN_RECTS: usize = 256;
++
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
++pub struct Rect {
++    pub left: i32,
++    pub top: i32,
++    pub right: i32,
++    pub bottom: i32,
++}
++
++impl Rect {
++    pub fn width(self) -> i32 {
++        (self.right - self.left).max(0)
++    }
++
++    pub fn height(self) -> i32 {
++        (self.bottom - self.top).max(0)
++    }
++
++    pub fn is_empty(self) -> bool {
++        self.right <= self.left || self.bottom <= self.top
++    }
++
++    pub fn intersect(self, other: Rect) -> Option<Rect> {
++        let r = Rect {
++            left: self.left.max(other.left),
++            top: self.top.max(other.top),
++            right: self.right.min(other.right),
++            bottom: self.bottom.min(other.bottom),
++        };
++        (!r.is_empty()).then_some(r)
++    }
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct GeometryUpdate {
++    pub mapping_id: u64,
++    pub update_type: u32,
++    pub top_level_id: u64,
++    pub rect: Rect,
++    pub top_level: Rect,
++    pub rgn_bound: Option<Rect>,
++    pub rgn_rects: Vec<Rect>,
++}
++
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct MonitorHit {
++    pub index: usize,
++    pub orig_screen: u32,
++    pub primary: bool,
++    pub local: Rect,
++}
++
++fn read_u32(buf: &[u8], off: usize) -> Option<u32> {
++    let b: [u8; 4] = buf.get(off..off + 4)?.try_into().ok()?;
++    Some(u32::from_le_bytes(b))
++}
++
++fn read_i32(buf: &[u8], off: usize) -> Option<i32> {
++    let b: [u8; 4] = buf.get(off..off + 4)?.try_into().ok()?;
++    Some(i32::from_le_bytes(b))
++}
++
++fn read_u64(buf: &[u8], off: usize) -> Option<u64> {
++    let b: [u8; 8] = buf.get(off..off + 8)?.try_into().ok()?;
++    Some(u64::from_le_bytes(b))
++}
++
++fn read_rect(buf: &[u8], off: usize) -> Option<Rect> {
++    Some(Rect {
++        left: read_i32(buf, off)?,
++        top: read_i32(buf, off + 4)?,
++        right: read_i32(buf, off + 8)?,
++        bottom: read_i32(buf, off + 12)?,
++    })
++}
++
++/// Parses an MS-RDPEGT `MAPPED_GEOMETRY_PACKET`.
++///
++/// Accepts both the bare packet starting at `version` (as parsed by FreeRDP's `geometry` channel)
++/// and packets prefixed with a 4-byte `cbGeometryData` total length field.
++pub fn parse_packet(data: &[u8]) -> Result<GeometryUpdate, String> {
++    if data.len() < 16 {
++        return Err(format!("truncated geometry packet ({} bytes)", data.len()));
++    }
++    let first = read_u32(data, 0).unwrap_or(0);
++    let base = if first == 1 {
++        0
++    } else if data.len() >= 20 && first as usize == data.len() && read_u32(data, 4) == Some(1) {
++        4
++    } else {
++        return Err(format!(
++            "unexpected geometry header (len={}, first=0x{first:08x})",
++            data.len()
++        ));
++    };
++
++    let mapping_id = read_u64(data, base + 4).ok_or("missing mappingId")?;
++    let update_type = read_u32(data, base + 12).ok_or("missing updateType")?;
++
++    if update_type == GEOMETRY_CLEAR {
++        return Ok(GeometryUpdate {
++            mapping_id,
++            update_type,
++            top_level_id: 0,
++            rect: Rect::default(),
++            top_level: Rect::default(),
++            rgn_bound: None,
++            rgn_rects: Vec::new(),
++        });
++    }
++
++    if update_type != GEOMETRY_UPDATE {
++        return Err(format!("unknown updateType={update_type}"));
++    }
++
++    // Header up to cbGeometryBuffer: version(4) + mappingId(8) + updateType(4) + flags(4)
++    // + topLevelId(8) + rect(16) + topLevel(16) + geometryType(4) + cbGeometryBuffer(4) = 68.
++    let min_len = base + 68;
++    if data.len() < min_len {
++        return Err(format!(
++            "truncated GEOMETRY_UPDATE ({} < {min_len} bytes)",
++            data.len()
++        ));
++    }
++
++    let top_level_id = read_u64(data, base + 20).ok_or("missing topLevelId")?;
++    let rect = read_rect(data, base + 28).ok_or("missing rect")?;
++    let top_level = read_rect(data, base + 44).ok_or("missing topLevel rect")?;
++    let _geometry_type = read_u32(data, base + 60).ok_or("missing geometryType")?;
++    let cb_buf = read_u32(data, base + 64).ok_or("missing cbGeometryBuffer")? as usize;
++
++    let mut rgn_bound = None;
++    let mut rgn_rects = Vec::new();
++    let rgn_off = base + 68;
++    if cb_buf >= 32 && rgn_off + cb_buf <= data.len() {
++        let rgn = &data[rgn_off..rgn_off + cb_buf];
++        let dw_size = read_u32(rgn, 0).unwrap_or(0) as usize;
++        let n_count = read_u32(rgn, 8).unwrap_or(0) as usize;
++        rgn_bound = read_rect(rgn, 16);
++        let rects_off = dw_size.max(32);
++        let max_fit = rgn.len().saturating_sub(rects_off) / 16;
++        let count = n_count.min(max_fit).min(MAX_RGN_RECTS);
++        rgn_rects.reserve(count);
++        for i in 0..count {
++            if let Some(r) = read_rect(rgn, rects_off + i * 16) {
++                rgn_rects.push(r);
++            }
++        }
++    }
++
++    Ok(GeometryUpdate {
++        mapping_id,
++        update_type,
++        top_level_id,
++        rect,
++        top_level,
++        rgn_bound,
++        rgn_rects,
++    })
++}
++
++/// Maps a virtual-desktop rectangle onto every intersecting monitor in `monitors`, returning
++/// monitor-local coordinates. Falls back to `(0, 0, fallback_w, fallback_h)` when `monitors` is
++/// empty (single-monitor sessions without `/multimon`).
++pub fn map_to_monitors(
++    desktop_rect: Rect,
++    monitors: &[MonitorInfo],
++    fallback_w: u32,
++    fallback_h: u32,
++) -> Vec<MonitorHit> {
++    if desktop_rect.is_empty() {
++        return Vec::new();
++    }
++    if monitors.is_empty() {
++        let bounds = Rect {
++            left: 0,
++            top: 0,
++            right: fallback_w as i32,
++            bottom: fallback_h as i32,
++        };
++        return desktop_rect
++            .intersect(bounds)
++            .map(|local| {
++                vec![MonitorHit {
++                    index: 0,
++                    orig_screen: 0,
++                    primary: true,
++                    local,
++                }]
++            })
++            .unwrap_or_default();
++    }
++
++    let mut hits = Vec::new();
++    for m in monitors {
++        let m_rect = Rect {
++            left: m.x,
++            top: m.y,
++            right: m.x.saturating_add(m.width),
++            bottom: m.y.saturating_add(m.height),
++        };
++        if let Some(inter) = desktop_rect.intersect(m_rect) {
++            hits.push(MonitorHit {
++                index: m.index,
++                orig_screen: m.orig_screen,
++                primary: m.primary,
++                local: Rect {
++                    left: inter.left - m.x,
++                    top: inter.top - m.y,
++                    right: inter.right - m.x,
++                    bottom: inter.bottom - m.y,
++                },
++            });
++        }
++    }
++    hits
++}
++
++/// Computes the absolute virtual-desktop rectangle for a geometry update.
++///
++/// In MS-RDPEGT, `left/top/right/bottom` are relative to `topLevelLeft/topLevelTop`, while
++/// `topLevelLeft/topLevelTop` are in virtual-desktop coordinates.
++pub fn desktop_rect(pkt: &GeometryUpdate) -> Rect {
++    Rect {
++        left: pkt.top_level.left.saturating_add(pkt.rect.left),
++        top: pkt.top_level.top.saturating_add(pkt.rect.top),
++        right: pkt.top_level.left.saturating_add(pkt.rect.right),
++        bottom: pkt.top_level.top.saturating_add(pkt.rect.bottom),
++    }
++}
++
++pub fn format_hex_prefix(data: &[u8], max_bytes: usize) -> String {
++    data.iter()
++        .take(max_bytes)
++        .map(|b| format!("{b:02x}"))
++        .collect::<Vec<_>>()
++        .join(" ")
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn build_update_packet(with_len_prefix: bool) -> Vec<u8> {
++        let mut rgn = Vec::new();
++        rgn.extend_from_slice(&32u32.to_le_bytes()); // dwSize
++        rgn.extend_from_slice(&1u32.to_le_bytes()); // iType = RDH_RECTANGLES
++        rgn.extend_from_slice(&2u32.to_le_bytes()); // nCount = 2
++        rgn.extend_from_slice(&32u32.to_le_bytes()); // nRgnSize
++        for v in [0i32, 0, 640, 360] {
++            rgn.extend_from_slice(&v.to_le_bytes()); // rcBound
++        }
++        for v in [0i32, 0, 300, 360, 350, 0, 640, 360] {
++            rgn.extend_from_slice(&v.to_le_bytes()); // 2 rects
++        }
++
++        let mut body = Vec::new();
++        body.extend_from_slice(&1u32.to_le_bytes()); // version
++        body.extend_from_slice(&0x8000_183d_0003_044cu64.to_le_bytes()); // mappingId
++        body.extend_from_slice(&GEOMETRY_UPDATE.to_le_bytes()); // updateType
++        body.extend_from_slice(&0u32.to_le_bytes()); // flags
++        body.extend_from_slice(&0x0003_01b6u64.to_le_bytes()); // topLevelId
++        for v in [10i32, 40, 650, 400] {
++            body.extend_from_slice(&v.to_le_bytes()); // left, top, right, bottom
++        }
++        for v in [1280i32, -1440, 3045, -335] {
++            body.extend_from_slice(&v.to_le_bytes()); // topLevel rect (on negative-Y top monitor)
++        }
++        body.extend_from_slice(&2u32.to_le_bytes()); // geometryType = RGNDATA
++        body.extend_from_slice(&(rgn.len() as u32).to_le_bytes());
++        body.extend_from_slice(&rgn);
++
++        if with_len_prefix {
++            let mut out = Vec::with_capacity(4 + body.len());
++            out.extend_from_slice(&((4 + body.len()) as u32).to_le_bytes());
++            out.extend_from_slice(&body);
++            out
++        } else {
++            body
++        }
++    }
++
++    #[test]
++    fn parses_update_with_and_without_length_prefix() {
++        for pref in [false, true] {
++            let pkt = parse_packet(&build_update_packet(pref)).unwrap();
++            assert_eq!(pkt.mapping_id, 0x8000_183d_0003_044c);
++            assert_eq!(pkt.update_type, GEOMETRY_UPDATE);
++            assert_eq!(pkt.top_level_id, 0x0003_01b6);
++            assert_eq!(
++                pkt.rect,
++                Rect {
++                    left: 10,
++                    top: 40,
++                    right: 650,
++                    bottom: 400
++                }
++            );
++            assert_eq!(pkt.rgn_rects.len(), 2);
++            assert_eq!(pkt.rgn_rects[1].left, 350);
++        }
++    }
++
++    #[test]
++    fn parses_clear_packet() {
++        let mut p = Vec::new();
++        p.extend_from_slice(&1u32.to_le_bytes());
++        p.extend_from_slice(&42u64.to_le_bytes());
++        p.extend_from_slice(&GEOMETRY_CLEAR.to_le_bytes());
++        let pkt = parse_packet(&p).unwrap();
++        assert_eq!(pkt.mapping_id, 42);
++        assert_eq!(pkt.update_type, GEOMETRY_CLEAR);
++    }
++
++    #[test]
++    fn maps_across_arbitrary_multi_monitor_layouts() {
++        let monitors = vec![
++            MonitorInfo {
++                index: 0,
++                orig_screen: 0,
++                x: 0,
++                y: 0,
++                width: 2560,
++                height: 1440,
++                primary: true,
++                scale: 100,
++            },
++            MonitorInfo {
++                index: 1,
++                orig_screen: 0,
++                x: 2560,
++                y: 0,
++                width: 2560,
++                height: 1440,
++                primary: false,
++                scale: 100,
++            },
++            MonitorInfo {
++                index: 2,
++                orig_screen: 1,
++                x: 1280,
++                y: -1440,
++                width: 2560,
++                height: 1440,
++                primary: false,
++                scale: 100,
++            },
++        ];
++
++        // Straddling monitor 0 and monitor 1 horizontally.
++        let hits = map_to_monitors(
++            Rect {
++                left: 2400,
++                top: 100,
++                right: 2800,
++                bottom: 500,
++            },
++            &monitors,
++            5120,
++            2880,
++        );
++        assert_eq!(hits.len(), 2);
++        assert_eq!(hits[0].index, 0);
++        assert_eq!(
++            hits[0].local,
++            Rect {
++                left: 2400,
++                top: 100,
++                right: 2560,
++                bottom: 500
++            }
++        );
++        assert_eq!(hits[1].index, 1);
++        assert_eq!(
++            hits[1].local,
++            Rect {
++                left: 0,
++                top: 100,
++                right: 240,
++                bottom: 500
++            }
++        );
++
++        // Negative-Y monitor above primary.
++        let top_hits = map_to_monitors(
++            Rect {
++                left: 1300,
++                top: -1400,
++                right: 1940,
++                bottom: -1040,
++            },
++            &monitors,
++            5120,
++            2880,
++        );
++        assert_eq!(top_hits.len(), 1);
++        assert_eq!(top_hits[0].index, 2);
++        assert_eq!(top_hits[0].orig_screen, 1);
++        assert_eq!(
++            top_hits[0].local,
++            Rect {
++                left: 20,
++                top: 40,
++                right: 660,
++                bottom: 400
++            }
++        );
++    }
++}
+diff --git a/crates/rpc/src/host.rs b/crates/rpc/src/host.rs
+index 0c9d4b2..72799ae 100644
+--- a/crates/rpc/src/host.rs
++++ b/crates/rpc/src/host.rs
+@@ -1,8 +1,9 @@
+-/// The two DVCs the plugin listens on.
++/// The DVCs the plugin listens on.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+ pub enum Channel {
+     Webrtc,
+     Cpc,
++    Geometry,
+ }
+ 
+ impl Channel {
+@@ -10,6 +11,7 @@ impl Channel {
+         match self {
+             Channel::Webrtc => "webrtc",
+             Channel::Cpc => "cpc",
++            Channel::Geometry => "geometry",
+         }
+     }
+ }
+diff --git a/crates/rpc/src/lib.rs b/crates/rpc/src/lib.rs
+index d631c4b..149b0f8 100644
+--- a/crates/rpc/src/lib.rs
++++ b/crates/rpc/src/lib.rs
+@@ -6,6 +6,7 @@ pub mod callalert;
+ pub mod config;
+ pub mod core;
+ pub mod devices;
++pub mod geometry;
+ pub mod host;
+ pub mod media_objects;
+ pub mod mediadevices;
+diff --git a/crates/rpc/src/media_objects.rs b/crates/rpc/src/media_objects.rs
+index 08a0082..a02f392 100644
+--- a/crates/rpc/src/media_objects.rs
++++ b/crates/rpc/src/media_objects.rs
+@@ -331,6 +331,7 @@ impl PeerConnections {
+                 kind,
+                 source: None,
+                 bound: None,
++                mapping_id: None,
+             },
+         );
+         ok(req, format!("MediaElement {id} {}", req.args))
+@@ -504,7 +505,8 @@ impl PeerConnections {
+             Ok(id) => id,
+             Err(o) => return o,
+         };
+-        let first = req.args_array().first().unwrap_or(&req.args);
++        let args = req.args_array();
++        let first = args.first().unwrap_or(&req.args);
+         let visible = match first {
+             Value::Bool(b) => Some(*b),
+             Value::String(s) => match s.as_str() {
+@@ -517,6 +519,13 @@ impl PeerConnections {
+                 .find_map(|k| o.get(*k).and_then(Value::as_bool)),
+             _ => None,
+         };
++        let mapping_id = args.get(1).and_then(|v| {
++            v.as_u64()
++                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
++        });
++        if let (Some(mid), Some(e)) = (mapping_id, self.elements.get_mut(&id)) {
++            e.mapping_id = Some(mid);
++        }
+         if let (Some(visible), true) = (visible, self.is_video(id)) {
+             self.surface.control(videoipc::Message::Visible {
+                 window: id as u32,
+diff --git a/crates/rpc/src/peerconnection.rs b/crates/rpc/src/peerconnection.rs
+index fd908c7..f535453 100644
+--- a/crates/rpc/src/peerconnection.rs
++++ b/crates/rpc/src/peerconnection.rs
+@@ -105,6 +105,8 @@ pub(crate) struct Element {
+     /// The stream last set as `srcObject`, and the video track of it that is showing here.
+     pub(crate) source: Option<u64>,
+     pub(crate) bound: Option<Arc<dyn Track>>,
++    /// MS-RDPEGT `mappingId` announced by `notifyVisibilityChanged([visible, "<mappingId>"])`.
++    pub(crate) mapping_id: Option<u64>,
+ }
+ 
+ pub(crate) struct DataChannelRecord {
+@@ -172,6 +174,16 @@ impl PeerConnections {
+         }
+     }
+ 
++    pub(crate) fn element_for_mapping(&self, mapping_id: u64) -> Option<u64> {
++        self.elements
++            .iter()
++            .find_map(|(&id, e)| (e.mapping_id == Some(mapping_id)).then_some(id))
++    }
++
++    pub(crate) fn mapping_for_element(&self, elem_id: u64) -> Option<u64> {
++        self.elements.get(&elem_id).and_then(|e| e.mapping_id)
++    }
++
+     /// Returns `None` for methods not handled here.
+     pub fn handle(&mut self, conn: ConnId, req: &RpcRequest) -> Option<Outcome> {
+         Some(match req.name.as_str() {
+diff --git a/crates/rpc/src/redirector.rs b/crates/rpc/src/redirector.rs
+index b7c1ee0..e112bf8 100644
+--- a/crates/rpc/src/redirector.rs
++++ b/crates/rpc/src/redirector.rs
+@@ -56,10 +56,61 @@ pub fn handle(
+             replies: Vec::new(),
+             note: Some(format!("{} {}", req.name, req.args)),
+         }),
++        "EnableEffects" => Some(enable_effects(req)),
++        "DisableEffects" => Some(disable_effects(req)),
++        "notifyClipRectChanged" => Some(notify_clip_rect_changed(req)),
+         _ => None,
+     }
+ }
+ 
++fn notify_clip_rect_changed(req: &RpcRequest) -> Outcome {
++    let args = req.args_array();
++    let active = args.first().and_then(Value::as_bool).unwrap_or(false);
++    let r = args.get(1);
++    let left = r.and_then(|v| v["left"].as_i64()).unwrap_or(0);
++    let top = r.and_then(|v| v["top"].as_i64()).unwrap_or(0);
++    let right = r.and_then(|v| v["right"].as_i64()).unwrap_or(0);
++    let bottom = r.and_then(|v| v["bottom"].as_i64()).unwrap_or(0);
++    Outcome {
++        replies: envelope::ok_empty(req).into_iter().collect(),
++        note: Some(format!(
++            "active={active} rect=({left},{top})..({right},{bottom}) [{}x{}]",
++            (right - left).max(0),
++            (bottom - top).max(0)
++        )),
++    }
++}
++
++fn enable_effects(req: &RpcRequest) -> Outcome {
++    let args = req.args_array();
++    let cam_id = args.first().and_then(Value::as_str).unwrap_or("");
++    let kind = args.get(1).and_then(Value::as_str).unwrap_or("");
++    let param = args.get(2).and_then(Value::as_str).unwrap_or("");
++    if kind.starts_with("Blur") {
++        camera::effects::enable_blur(cam_id);
++    } else if kind == "Replacement" && !param.is_empty() {
++        camera::effects::enable_replacement(cam_id, param);
++    }
++    Outcome {
++        replies: envelope::ok_empty(req).into_iter().collect(),
++        note: Some(format!("EnableEffects cam={cam_id} kind={kind}")),
++    }
++}
++
++fn disable_effects(req: &RpcRequest) -> Outcome {
++    let args = req.args_array();
++    let cam_id = args.first().and_then(Value::as_str).unwrap_or("");
++    let kind = args.get(1).and_then(Value::as_str);
++    camera::effects::disable_effect(cam_id, kind);
++    Outcome {
++        replies: envelope::ok_empty(req).into_iter().collect(),
++        note: Some(format!(
++            "DisableEffects cam={cam_id} kind={}",
++            kind.unwrap_or("")
++        )),
++    }
++}
++
+ fn set_version_info(
+     config: &Config,
+     session: &SessionInfo,
+@@ -125,12 +176,12 @@ pub fn session_info_args(config: &Config, session: &SessionInfo, microphone: boo
+         },
+         "session": { "vdiMode": 0, "endpointId": config.endpoint_id() },
+         "features": {
+-            "clipRectMode": "disabled",
++            "clipRectMode": if config.video { "clipRegion" } else { "disabled" },
+             "screenshare": if config.screen_share { "enabled" } else { "disabled" },
+             "multimonitorscreenshare": "disabled",
+                         "unifiedplan": "enabled",
+             "datachannel": "disabled",
+-            "backgroundeffects": "disabled",
++            "backgroundeffects": if config.video { "enabled" } else { "disabled" },
+             "givecontrolv2": "disabled",
+             "mirrormyselfvideo": "disabled",
+             "secondaryringer": "disabled",
+@@ -332,4 +383,66 @@ mod tests {
+             .is_none()
+         );
+     }
++
++    #[test]
++    fn backgroundeffects_follows_video_and_handles_enable_disable() {
++        let s = SessionInfo::default();
++        let on = session_info_args(&config(), &s, true);
++        assert_eq!(on["features"]["backgroundeffects"], json!("enabled"));
++        let off = Config::from_lookup(|k| (k == "TEAMS_REDIR_VIDEO").then(|| "off".to_owned()));
++        assert_eq!(
++            session_info_args(&off, &s, true)["features"]["backgroundeffects"],
++            json!("disabled")
++        );
++
++        let cam = "camera:v4l2:test-rpc-bus:7";
++        let blur = run(&format!(
++            r#"{{"rpcObjectType":"RDWebRTCRedirector","rpcName":"EnableEffects","rpcArgs":["{cam}","Blur"],"rpcCallId":11}}"#
++        ))
++        .unwrap();
++        assert_eq!(
++            serde_json::from_str::<Value>(&blur.replies[0]).unwrap()["hr"],
++            json!(0)
++        );
++        assert_eq!(
++            camera::effects::current_effect(cam),
++            camera::effects::EffectMode::Blur
++        );
++
++        let rep = run(&format!(
++            r#"{{"rpcObjectType":"RDWebRTCRedirector","rpcName":"EnableEffects","rpcArgs":["{cam}","Replacement","https://statics.teams.cdn.office.net/bg.png"],"rpcCallId":12}}"#
++        ))
++        .unwrap();
++        assert_eq!(
++            serde_json::from_str::<Value>(&rep.replies[0]).unwrap()["hr"],
++            json!(0)
++        );
++
++        // Stale DisableEffects(Blur) must not clobber Replacement.
++        let dis_blur = run(&format!(
++            r#"{{"rpcObjectType":"RDWebRTCRedirector","rpcName":"DisableEffects","rpcArgs":["{cam}","Blur"],"rpcCallId":13}}"#
++        ))
++        .unwrap();
++        assert_eq!(
++            serde_json::from_str::<Value>(&dis_blur.replies[0]).unwrap()["hr"],
++            json!(0)
++        );
++        assert!(matches!(
++            camera::effects::current_effect(cam),
++            camera::effects::EffectMode::Replacement { .. }
++        ));
++
++        let dis_rep = run(&format!(
++            r#"{{"rpcObjectType":"RDWebRTCRedirector","rpcName":"DisableEffects","rpcArgs":["{cam}","Replacement"],"rpcCallId":14}}"#
++        ))
++        .unwrap();
++        assert_eq!(
++            serde_json::from_str::<Value>(&dis_rep.replies[0]).unwrap()["hr"],
++            json!(0)
++        );
++        assert_eq!(
++            camera::effects::current_effect(cam),
++            camera::effects::EffectMode::None
++        );
++    }
+ }
+diff --git a/crates/rpc/src/video.rs b/crates/rpc/src/video.rs
+index 2db3675..8675ce7 100644
+--- a/crates/rpc/src/video.rs
++++ b/crates/rpc/src/video.rs
+@@ -37,6 +37,9 @@ struct Outbox {
+     controls: VecDeque<Message>,
+     /// The newest unsent frame of each window.
+     frames: HashMap<u32, Message>,
++    /// Latest desktop size/mode, sent on helper spawn and whenever updated while running.
++    desktop: Option<Message>,
++    desktop_dirty: bool,
+     shutdown: bool,
+ }
+ 
+@@ -98,6 +101,13 @@ impl VideoSurface for HelperSurface {
+             return;
+         }
+         let mut o = self.shared.outbox.lock().unwrap();
++        if matches!(message, Message::Desktop { .. }) {
++            o.desktop = Some(message);
++            o.desktop_dirty = true;
++            drop(o);
++            self.shared.wake.notify_one();
++            return;
++        }
+         // A closed window needs no picture that was waiting for it.
+         if let Message::Close { window } = &message {
+             o.frames.remove(window);
+@@ -125,27 +135,40 @@ fn run(shared: &Shared, available: &Mutex<bool>, helper: Option<PathBuf>, log: L
+     let mut child: Option<(Child, std::process::ChildStdin)> = None;
+     let mut failed_at: Option<Instant> = None;
+     loop {
+-        let (controls, frames) = {
++        let (controls, frames, desktop, desktop_dirty) = {
+             let mut o = shared.outbox.lock().unwrap();
+-            while o.controls.is_empty() && o.frames.is_empty() && !o.shutdown {
++            while o.controls.is_empty()
++                && o.frames.is_empty()
++                && !(child.is_some() && o.desktop_dirty)
++                && !o.shutdown
++            {
+                 o = shared.wake.wait(o).unwrap();
+             }
+             // On shutdown what is queued is still sent: the loop ends once there is nothing left.
+-            if o.controls.is_empty() && o.frames.is_empty() {
++            if o.controls.is_empty() && o.frames.is_empty() && !(child.is_some() && o.desktop_dirty)
++            {
+                 break;
+             }
++            let dirty = std::mem::take(&mut o.desktop_dirty);
+             (
+                 std::mem::take(&mut o.controls),
+                 std::mem::take(&mut o.frames),
++                o.desktop.clone(),
++                dirty,
+             )
+         };
++        let mut just_spawned = false;
+         if child.is_none() {
++            if controls.is_empty() && frames.is_empty() {
++                continue;
++            }
+             if failed_at.is_some_and(|t| t.elapsed() < RETRY) {
+                 continue;
+             }
+             match spawn(helper.as_deref()) {
+                 Ok(c) => {
+                     child = Some(c);
++                    just_spawned = true;
+                     failed_at = None;
+                     *available.lock().unwrap() = true;
+                 }
+@@ -162,6 +185,11 @@ fn run(shared: &Shared, available: &Mutex<bool>, helper: Option<PathBuf>, log: L
+             continue;
+         };
+         let mut bytes = Vec::new();
++        if (just_spawned || desktop_dirty)
++            && let Some(ref d) = desktop
++        {
++            d.encode(&mut bytes);
++        }
+         for m in controls.iter().chain(frames.values()) {
+             m.encode(&mut bytes);
+         }
+diff --git a/crates/video-window/Cargo.toml b/crates/video-window/Cargo.toml
+index 0b72455..383a2f5 100644
+--- a/crates/video-window/Cargo.toml
++++ b/crates/video-window/Cargo.toml
+@@ -9,5 +9,10 @@ name = "teams-redir-video"
+ path = "src/main.rs"
+ 
+ [dependencies]
++libc = "0.2"
+ videoipc.workspace = true
+ sdl3-sys = "0.7"
++
++[build-dependencies]
++cc = "1.1"
++pkg-config = "0.3"
+diff --git a/crates/video-window/build.rs b/crates/video-window/build.rs
+new file mode 100644
+index 0000000..cf382fa
+--- /dev/null
++++ b/crates/video-window/build.rs
+@@ -0,0 +1,20 @@
++fn main() {
++    println!("cargo:rerun-if-changed=csrc/layer_overlay.c");
++    let layer = pkg_config::Config::new()
++        .probe("gtk-layer-shell-0")
++        .expect("gtk-layer-shell-0 development headers not found");
++    let gtk = pkg_config::Config::new()
++        .probe("gtk+-3.0")
++        .expect("gtk+-3.0 development headers not found");
++
++    let mut build = cc::Build::new();
++    build
++        .file("csrc/layer_overlay.c")
++        .flag_if_supported("-Wall")
++        .flag_if_supported("-Wextra")
++        .flag_if_supported("-O3");
++    for inc in layer.include_paths.into_iter().chain(gtk.include_paths) {
++        build.include(inc);
++    }
++    build.compile("tr_layer_overlay");
++}
+diff --git a/crates/video-window/csrc/layer_overlay.c b/crates/video-window/csrc/layer_overlay.c
+new file mode 100644
+index 0000000..ff9bb04
+--- /dev/null
++++ b/crates/video-window/csrc/layer_overlay.c
+@@ -0,0 +1,691 @@
++#define _GNU_SOURCE
++#include <cairo.h>
++#include <gdk/gdk.h>
++#include <gtk/gtk.h>
++#include <gtk-layer-shell/gtk-layer-shell.h>
++#include <math.h>
++#include <stdatomic.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define MAX_MONITORS 16
++#define MAX_ELEMS 32
++#define MAX_RGN 256
++
++typedef struct {
++    int32_t left;
++    int32_t top;
++    int32_t right;
++    int32_t bottom;
++} TrRect;
++
++typedef struct {
++    GdkMonitor* mon;
++    GtkWidget* win;
++    GtkWidget* da;
++    int x, y, w, h;
++    int win_x, win_y, win_w, win_h;
++    bool shown;
++} MonitorOverlay;
++
++typedef struct {
++    bool used;
++    uint32_t id;
++    bool visible;
++    bool mirrored;
++    uint8_t fit; /* 0 = Fill, 1 = Contain, 2 = Cover */
++    cairo_surface_t* surface;
++    int fw, fh;
++    TrRect desk;
++    TrRect rgn[MAX_RGN];
++    size_t rgn_count;
++} VideoElem;
++
++typedef int (*tr_drain_fn)(void* user);
++
++static MonitorOverlay g_mons[MAX_MONITORS];
++static int g_mon_count = 0;
++static int g_bb_x = 0, g_bb_y = 0, g_bb_w = 0, g_bb_h = 0;
++
++static uint32_t g_desk_w = 0, g_desk_h = 0;
++static bool g_fullscreen = true;
++
++static VideoElem g_elems[MAX_ELEMS];
++
++static tr_drain_fn g_drain_fn = NULL;
++static void* g_drain_user = NULL;
++static atomic_bool g_wake_pending = false;
++
++static void make_click_through(GtkWidget* win) {
++    cairo_region_t* empty = cairo_region_create();
++    gtk_widget_input_shape_combine_region(win, empty);
++    GdkWindow* gwin = gtk_widget_get_window(win);
++    if (gwin) {
++        gdk_window_input_shape_combine_region(gwin, empty, 0, 0);
++    }
++    cairo_region_destroy(empty);
++}
++
++static void on_win_realize(GtkWidget* win, gpointer user) {
++    (void)user;
++    make_click_through(win);
++}
++
++static void on_win_size_allocate(GtkWidget* win, GdkRectangle* alloc, gpointer user) {
++    (void)alloc;
++    (void)user;
++    make_click_through(win);
++}
++
++static void get_scale(double* sx, double* sy) {
++    if (g_desk_w > 0 && g_desk_h > 0 && g_bb_w > 0 && g_bb_h > 0) {
++        *sx = (double)g_bb_w / (double)g_desk_w;
++        *sy = (double)g_bb_h / (double)g_desk_h;
++    } else {
++        *sx = 1.0;
++        *sy = 1.0;
++    }
++}
++
++static void sync_monitor_windows(void) {
++    double sx, sy;
++    get_scale(&sx, &sy);
++
++    for (int m = 0; m < g_mon_count; m++) {
++        MonitorOverlay* mo = &g_mons[m];
++        if (!mo->win || !mo->da) {
++            continue;
++        }
++        if (!g_fullscreen) {
++            if (mo->shown) {
++                gtk_widget_hide(mo->win);
++                mo->shown = false;
++                mo->win_w = 0;
++                mo->win_h = 0;
++            }
++            continue;
++        }
++
++        int min_x = mo->w, min_y = mo->h, max_x = 0, max_y = 0;
++        for (int i = 0; i < MAX_ELEMS; i++) {
++            VideoElem* e = &g_elems[i];
++            if (!e->used || !e->visible || !e->surface || e->fw <= 0 || e->fh <= 0) {
++                continue;
++            }
++            if (e->desk.right <= e->desk.left || e->desk.bottom <= e->desk.top || e->rgn_count == 0) {
++                continue;
++            }
++            double vx = round((double)g_bb_x + (double)e->desk.left * sx - (double)mo->x) + 1.0;
++            double vy = round((double)g_bb_y + (double)e->desk.top * sy - (double)mo->y);
++            double vx2 = round((double)g_bb_x + (double)e->desk.right * sx - (double)mo->x) + 1.0;
++            double vy2 = round((double)g_bb_y + (double)e->desk.bottom * sy - (double)mo->y);
++            int x0 = (int)floor(fmax(0.0, vx));
++            int y0 = (int)floor(fmax(0.0, vy));
++            int x1 = (int)ceil(fmin((double)mo->w, vx2));
++            int y1 = (int)ceil(fmin((double)mo->h, vy2));
++            if (x1 > x0 && y1 > y0) {
++                if (x0 < min_x) min_x = x0;
++                if (y0 < min_y) min_y = y0;
++                if (x1 > max_x) max_x = x1;
++                if (y1 > max_y) max_y = y1;
++            }
++        }
++
++        if (max_x <= min_x || max_y <= min_y) {
++            if (mo->shown) {
++                gtk_widget_hide(mo->win);
++                mo->shown = false;
++                mo->win_w = 0;
++                mo->win_h = 0;
++            }
++            continue;
++        }
++
++        int bx = min_x;
++        int by = min_y;
++        int bw = max_x - min_x;
++        int bh = max_y - min_y;
++        if (!mo->shown || bx != mo->win_x || by != mo->win_y || bw != mo->win_w || bh != mo->win_h) {
++            mo->win_x = bx;
++            mo->win_y = by;
++            mo->win_w = bw;
++            mo->win_h = bh;
++            gtk_layer_set_margin(GTK_WINDOW(mo->win), GTK_LAYER_SHELL_EDGE_LEFT, bx);
++            gtk_layer_set_margin(GTK_WINDOW(mo->win), GTK_LAYER_SHELL_EDGE_TOP, by);
++            gtk_widget_set_size_request(mo->da, bw, bh);
++            gtk_widget_set_size_request(mo->win, bw, bh);
++            gtk_window_resize(GTK_WINDOW(mo->win), bw, bh);
++            if (!mo->shown) {
++                gtk_widget_show_all(mo->win);
++                make_click_through(mo->win);
++                mo->shown = true;
++            }
++            gtk_widget_queue_draw(mo->da);
++        }
++    }
++}
++
++static void invalidate_rect_global(TrRect r) {
++    if (r.right <= r.left || r.bottom <= r.top) {
++        return;
++    }
++    double sx, sy;
++    get_scale(&sx, &sy);
++    double gx0 = (double)g_bb_x + (double)r.left * sx + 1.0;
++    double gy0 = (double)g_bb_y + (double)r.top * sy;
++    double gx1 = (double)g_bb_x + (double)r.right * sx + 1.0;
++    double gy1 = (double)g_bb_y + (double)r.bottom * sy;
++
++    for (int i = 0; i < g_mon_count; i++) {
++        MonitorOverlay* mo = &g_mons[i];
++        if (!mo->shown || !mo->da || mo->win_w <= 0 || mo->win_h <= 0) {
++            continue;
++        }
++        int x0 = (int)floor(gx0 - (double)(mo->x + mo->win_x)) - 2;
++        int y0 = (int)floor(gy0 - (double)(mo->y + mo->win_y)) - 2;
++        int x1 = (int)ceil(gx1 - (double)(mo->x + mo->win_x)) + 2;
++        int y1 = (int)ceil(gy1 - (double)(mo->y + mo->win_y)) + 2;
++        if (x0 < 0) x0 = 0;
++        if (y0 < 0) y0 = 0;
++        if (x1 > mo->win_w) x1 = mo->win_w;
++        if (y1 > mo->win_h) y1 = mo->win_h;
++        if (x1 > x0 && y1 > y0) {
++            gtk_widget_queue_draw_area(mo->da, x0, y0, x1 - x0, y1 - y0);
++        }
++    }
++}
++
++static void invalidate_all(void) {
++    for (int i = 0; i < g_mon_count; i++) {
++        if (g_mons[i].shown && g_mons[i].da) {
++            gtk_widget_queue_draw(g_mons[i].da);
++        }
++    }
++}
++
++static gboolean on_draw(GtkWidget* da, cairo_t* cr, gpointer user) {
++    (void)da;
++    MonitorOverlay* mo = (MonitorOverlay*)user;
++
++    cairo_save(cr);
++    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.0);
++    cairo_paint(cr);
++    cairo_restore(cr);
++
++    if (!g_fullscreen || !mo->shown || mo->win_w <= 0 || mo->win_h <= 0) {
++        return FALSE;
++    }
++
++    double sx, sy;
++    get_scale(&sx, &sy);
++
++    for (int i = 0; i < MAX_ELEMS; i++) {
++        VideoElem* e = &g_elems[i];
++        if (!e->used || !e->visible || !e->surface || e->fw <= 0 || e->fh <= 0) {
++            continue;
++        }
++        if (e->desk.right <= e->desk.left || e->desk.bottom <= e->desk.top || e->rgn_count == 0) {
++            continue;
++        }
++
++        /* MS-RDPEGT clip regions end 1px short on the right (w-1); +1px X centers inside the host frame. */
++        double vx = round((double)g_bb_x + (double)e->desk.left * sx - (double)mo->x) + 1.0 - (double)mo->win_x;
++        double vy = round((double)g_bb_y + (double)e->desk.top * sy - (double)mo->y) - (double)mo->win_y;
++        double vx2 = round((double)g_bb_x + (double)e->desk.right * sx - (double)mo->x) + 1.0 - (double)mo->win_x;
++        double vy2 = round((double)g_bb_y + (double)e->desk.bottom * sy - (double)mo->y) - (double)mo->win_y;
++        double vw = vx2 - vx;
++        double vh = vy2 - vy;
++
++        if (vx2 <= 0.0 || vy2 <= 0.0 || vx >= (double)mo->win_w || vy >= (double)mo->win_h || vw <= 0.0 || vh <= 0.0) {
++            continue;
++        }
++
++        cairo_save(cr);
++        cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
++
++        bool any_rgn = false;
++        for (size_t r = 0; r < e->rgn_count; r++) {
++            double rx = floor(vx + (double)e->rgn[r].left * sx);
++            double ry = floor(vy + (double)e->rgn[r].top * sy);
++            double rx2 = ceil(vx + (double)e->rgn[r].right * sx);
++            double ry2 = ceil(vy + (double)e->rgn[r].bottom * sy);
++            double rw = rx2 - rx;
++            double rh = ry2 - ry;
++            if (rw > 0.0 && rh > 0.0) {
++                cairo_rectangle(cr, rx, ry, rw, rh);
++                any_rgn = true;
++            }
++        }
++        if (!any_rgn) {
++            cairo_restore(cr);
++            continue;
++        }
++        cairo_clip(cr);
++
++        /* Opaque black letterbox backdrop inside visible clip region. */
++        cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 1.0);
++        cairo_rectangle(cr, vx, vy, vw, vh);
++        cairo_fill(cr);
++
++        double pw = (double)e->fw;
++        double ph = (double)e->fh;
++        double src_x = 0.0, src_y = 0.0, src_w = pw, src_h = ph;
++        double dst_x = vx, dst_y = vy, dst_w = vw, dst_h = vh;
++
++        if (e->fit == 1) { /* Contain */
++            double sc = fmin(vw / pw, vh / ph);
++            dst_w = pw * sc;
++            dst_h = ph * sc;
++            dst_x = vx + (vw - dst_w) * 0.5;
++            dst_y = vy + (vh - dst_h) * 0.5;
++        } else if (e->fit == 2) { /* Cover */
++            double sc = fmax(vw / pw, vh / ph);
++            src_w = vw / sc;
++            src_h = vh / sc;
++            src_x = (pw - src_w) * 0.5;
++            src_y = (ph - src_h) * 0.5;
++        }
++
++        if (dst_w > 0.5 && dst_h > 0.5 && src_w > 0.5 && src_h > 0.5) {
++            cairo_rectangle(cr, dst_x, dst_y, dst_w, dst_h);
++            cairo_clip(cr);
++            if (e->mirrored) {
++                cairo_translate(cr, dst_x + dst_w, dst_y);
++                cairo_scale(cr, -dst_w / src_w, dst_h / src_h);
++            } else {
++                cairo_translate(cr, dst_x, dst_y);
++                cairo_scale(cr, dst_w / src_w, dst_h / src_h);
++            }
++            cairo_translate(cr, -src_x, -src_y);
++            cairo_set_source_surface(cr, e->surface, 0.0, 0.0);
++            cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
++            cairo_paint(cr);
++        }
++
++        cairo_restore(cr);
++    }
++
++    return FALSE;
++}
++
++static bool topo_contains(const char* env, const char* plug_name) {
++    if (!env || !*env || !plug_name || !*plug_name) {
++        return true;
++    }
++    size_t plen = strlen(plug_name);
++    const char* p = env;
++    while (*p) {
++        const char* semi = strchr(p, ';');
++        const char* end = semi ? semi : p + strlen(p);
++        const char* colon = memchr(p, ':', (size_t)(end - p));
++        size_t nlen = colon ? (size_t)(colon - p) : (size_t)(end - p);
++        if (nlen == plen && strncmp(p, plug_name, plen) == 0) {
++            return true;
++        }
++        p = semi ? semi + 1 : end;
++    }
++    return false;
++}
++
++static void destroy_monitors(void) {
++    for (int i = 0; i < g_mon_count; i++) {
++        if (g_mons[i].win) {
++            gtk_widget_destroy(g_mons[i].win);
++        }
++    }
++    memset(g_mons, 0, sizeof(g_mons));
++    g_mon_count = 0;
++}
++
++static void rebuild_monitors(GdkDisplay* display) {
++    destroy_monitors();
++    if (!display) {
++        return;
++    }
++    GdkScreen* screen = gdk_display_get_default_screen(display);
++    int n = gdk_display_get_n_monitors(display);
++    const char* topo = getenv("W365_TOPOLOGY");
++
++    GdkMonitor* picked[MAX_MONITORS];
++    GdkRectangle geoms[MAX_MONITORS];
++    int count = 0;
++
++    for (int pass = 0; pass < 2 && count == 0; pass++) {
++        bool filter = (pass == 0 && topo && *topo);
++        for (int i = 0; i < n && count < MAX_MONITORS; i++) {
++            GdkMonitor* m = gdk_display_get_monitor(display, i);
++            if (!m) continue;
++            if (filter) {
++                G_GNUC_BEGIN_IGNORE_DEPRECATIONS
++                char* plug = gdk_screen_get_monitor_plug_name(screen, i);
++                G_GNUC_END_IGNORE_DEPRECATIONS
++                bool ok = plug ? topo_contains(topo, plug) : false;
++                g_free(plug);
++                if (!ok) continue;
++            }
++            gdk_monitor_get_geometry(m, &geoms[count]);
++            picked[count++] = m;
++        }
++    }
++
++    if (count == 0) {
++        return;
++    }
++
++    int min_x = geoms[0].x;
++    int min_y = geoms[0].y;
++    int max_x = geoms[0].x + geoms[0].width;
++    int max_y = geoms[0].y + geoms[0].height;
++    for (int i = 1; i < count; i++) {
++        if (geoms[i].x < min_x) min_x = geoms[i].x;
++        if (geoms[i].y < min_y) min_y = geoms[i].y;
++        if (geoms[i].x + geoms[i].width > max_x) max_x = geoms[i].x + geoms[i].width;
++        if (geoms[i].y + geoms[i].height > max_y) max_y = geoms[i].y + geoms[i].height;
++    }
++    g_bb_x = min_x;
++    g_bb_y = min_y;
++    g_bb_w = max_x - min_x;
++    g_bb_h = max_y - min_y;
++
++    GdkVisual* rgba = gdk_screen_get_rgba_visual(screen);
++
++    for (int i = 0; i < count; i++) {
++        MonitorOverlay* mo = &g_mons[i];
++        mo->mon = picked[i];
++        mo->x = geoms[i].x;
++        mo->y = geoms[i].y;
++        mo->w = geoms[i].width;
++        mo->h = geoms[i].height;
++
++        GtkWidget* win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
++        if (rgba) {
++            gtk_widget_set_visual(win, rgba);
++        }
++        gtk_widget_set_app_paintable(win, TRUE);
++        gtk_window_set_decorated(GTK_WINDOW(win), FALSE);
++        gtk_window_set_accept_focus(GTK_WINDOW(win), FALSE);
++        gtk_window_set_focus_on_map(GTK_WINDOW(win), FALSE);
++
++        gtk_layer_init_for_window(GTK_WINDOW(win));
++        gtk_layer_set_namespace(GTK_WINDOW(win), "teams-redir-overlay");
++        gtk_layer_set_layer(GTK_WINDOW(win), GTK_LAYER_SHELL_LAYER_OVERLAY);
++        gtk_layer_set_monitor(GTK_WINDOW(win), picked[i]);
++        gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_TOP, TRUE);
++        gtk_layer_set_anchor(GTK_WINDOW(win), GTK_LAYER_SHELL_EDGE_LEFT, TRUE);
++        gtk_layer_set_exclusive_zone(GTK_WINDOW(win), -1);
++        gtk_layer_set_keyboard_interactivity(GTK_WINDOW(win), FALSE);
++
++        GtkWidget* da = gtk_drawing_area_new();
++        gtk_widget_set_app_paintable(da, TRUE);
++        gtk_container_add(GTK_CONTAINER(win), da);
++
++        g_signal_connect(win, "realize", G_CALLBACK(on_win_realize), NULL);
++        g_signal_connect(win, "size-allocate", G_CALLBACK(on_win_size_allocate), NULL);
++        g_signal_connect(da, "draw", G_CALLBACK(on_draw), mo);
++
++        mo->win = win;
++        mo->da = da;
++        mo->shown = false;
++    }
++    g_mon_count = count;
++    sync_monitor_windows();
++}
++
++static void on_monitors_changed(GdkDisplay* display, GdkMonitor* mon, gpointer user) {
++    (void)mon;
++    (void)user;
++    rebuild_monitors(display);
++    invalidate_all();
++}
++
++static VideoElem* find_or_create_elem(uint32_t id, bool create) {
++    int free_idx = -1;
++    for (int i = 0; i < MAX_ELEMS; i++) {
++        if (g_elems[i].used && g_elems[i].id == id) {
++            return &g_elems[i];
++        }
++        if (!g_elems[i].used && free_idx < 0) {
++            free_idx = i;
++        }
++    }
++    if (!create || free_idx < 0) {
++        return NULL;
++    }
++    VideoElem* e = &g_elems[free_idx];
++    memset(e, 0, sizeof(*e));
++    e->used = true;
++    e->id = id;
++    e->visible = true;
++    e->fit = 1; /* Contain */
++    return e;
++}
++
++static inline uint8_t clamp_u8(int v) {
++    return (uint8_t)(v < 0 ? 0 : (v > 255 ? 255 : v));
++}
++
++static void i420_to_rgb24(const uint8_t* i420, int w, int h, uint8_t* dst, int stride) {
++    int cw = (w + 1) / 2;
++    int ch = (h + 1) / 2;
++    const uint8_t* y_plane = i420;
++    const uint8_t* u_plane = y_plane + (size_t)w * (size_t)h;
++    const uint8_t* v_plane = u_plane + (size_t)cw * (size_t)ch;
++
++    for (int y = 0; y < h; y++) {
++        const uint8_t* yrow = y_plane + (size_t)y * (size_t)w;
++        const uint8_t* urow = u_plane + (size_t)(y >> 1) * (size_t)cw;
++        const uint8_t* vrow = v_plane + (size_t)(y >> 1) * (size_t)cw;
++        uint32_t* out = (uint32_t*)(dst + (size_t)y * (size_t)stride);
++        for (int x = 0; x < w; x++) {
++            int yy = (int)yrow[x] - 16;
++            int uu = (int)urow[x >> 1] - 128;
++            int vv = (int)vrow[x >> 1] - 128;
++            int c = yy < 0 ? 0 : yy;
++            int r = (298 * c + 409 * vv + 128) >> 8;
++            int g = (298 * c - 100 * uu - 208 * vv + 128) >> 8;
++            int b = (298 * c + 516 * uu + 128) >> 8;
++            out[x] = 0xFF000000u
++                   | ((uint32_t)clamp_u8(r) << 16)
++                   | ((uint32_t)clamp_u8(g) << 8)
++                   | (uint32_t)clamp_u8(b);
++        }
++    }
++}
++
++int tr_overlay_try_init(void) {
++    const char* ov = getenv("TEAMS_REDIR_OVERLAY");
++    if (ov && (strcmp(ov, "off") == 0 || strcmp(ov, "0") == 0 || strcmp(ov, "false") == 0)) {
++        return 0;
++    }
++    if (!getenv("WAYLAND_DISPLAY")) {
++        return 0;
++    }
++    int argc = 0;
++    char** argv = NULL;
++    if (!gtk_init_check(&argc, &argv)) {
++        return 0;
++    }
++    if (!gtk_layer_is_supported()) {
++        return 0;
++    }
++    GdkDisplay* display = gdk_display_get_default();
++    if (!display) {
++        return 0;
++    }
++
++    GtkCssProvider* css = gtk_css_provider_new();
++    gtk_css_provider_load_from_data(css, "window { background-color: transparent; }", -1, NULL);
++    gtk_style_context_add_provider_for_screen(
++        gdk_display_get_default_screen(display),
++        GTK_STYLE_PROVIDER(css),
++        GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
++    g_object_unref(css);
++
++    rebuild_monitors(display);
++    if (g_mon_count == 0) {
++        return 0;
++    }
++    g_signal_connect(display, "monitor-added", G_CALLBACK(on_monitors_changed), NULL);
++    g_signal_connect(display, "monitor-removed", G_CALLBACK(on_monitors_changed), NULL);
++    return 1;
++}
++
++static gboolean idle_drain_cb(gpointer user) {
++    (void)user;
++    atomic_store(&g_wake_pending, false);
++    if (g_drain_fn && !g_drain_fn(g_drain_user)) {
++        gtk_main_quit();
++    }
++    return G_SOURCE_REMOVE;
++}
++
++void tr_overlay_wake(void) {
++    bool expected = false;
++    if (atomic_compare_exchange_strong(&g_wake_pending, &expected, true)) {
++        g_idle_add(idle_drain_cb, NULL);
++    }
++}
++
++void tr_overlay_run(tr_drain_fn drain_fn, void* user) {
++    g_drain_fn = drain_fn;
++    g_drain_user = user;
++    tr_overlay_wake();
++    gtk_main();
++
++    for (int i = 0; i < MAX_ELEMS; i++) {
++        if (g_elems[i].surface) {
++            cairo_surface_destroy(g_elems[i].surface);
++            g_elems[i].surface = NULL;
++        }
++        g_elems[i].used = false;
++    }
++    destroy_monitors();
++}
++
++void tr_overlay_set_desktop(uint32_t width, uint32_t height, int fullscreen) {
++    bool changed = (g_desk_w != width || g_desk_h != height || g_fullscreen != (fullscreen != 0));
++    g_desk_w = width;
++    g_desk_h = height;
++    g_fullscreen = (fullscreen != 0);
++    if (changed) {
++        sync_monitor_windows();
++        invalidate_all();
++    }
++}
++
++void tr_overlay_frame(uint32_t id, uint32_t width, uint32_t height, const uint8_t* planes) {
++    if (!planes || width == 0 || height == 0) {
++        return;
++    }
++    VideoElem* e = find_or_create_elem(id, true);
++    if (!e) {
++        return;
++    }
++    bool on_screen = g_fullscreen && e->visible && e->rgn_count > 0 &&
++                     e->desk.right > e->desk.left && e->desk.bottom > e->desk.top;
++    if (e->surface && !on_screen) {
++        return;
++    }
++    bool had_surface = (e->surface != NULL);
++    if (!e->surface || e->fw != (int)width || e->fh != (int)height) {
++        if (e->surface) {
++            cairo_surface_destroy(e->surface);
++        }
++        e->surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, (int)width, (int)height);
++        e->fw = (int)width;
++        e->fh = (int)height;
++    }
++    cairo_surface_flush(e->surface);
++    uint8_t* dst = cairo_image_surface_get_data(e->surface);
++    int stride = cairo_image_surface_get_stride(e->surface);
++    if (dst && stride > 0) {
++        i420_to_rgb24(planes, (int)width, (int)height, dst, stride);
++        cairo_surface_mark_dirty(e->surface);
++    }
++    if (!had_surface && on_screen) {
++        sync_monitor_windows();
++    }
++    if (on_screen) {
++        invalidate_rect_global(e->desk);
++    }
++}
++
++void tr_overlay_geometry(
++    uint32_t id,
++    int32_t left,
++    int32_t top,
++    int32_t right,
++    int32_t bottom,
++    const int32_t* rgn_ltrb,
++    size_t rgn_count) {
++    VideoElem* e = find_or_create_elem(id, true);
++    if (!e) {
++        return;
++    }
++    TrRect old_rect = e->desk;
++    e->desk.left = left;
++    e->desk.top = top;
++    e->desk.right = right;
++    e->desk.bottom = bottom;
++
++    size_t n = rgn_count > MAX_RGN ? MAX_RGN : rgn_count;
++    e->rgn_count = n;
++    for (size_t i = 0; i < n; i++) {
++        e->rgn[i].left = rgn_ltrb[i * 4 + 0];
++        e->rgn[i].top = rgn_ltrb[i * 4 + 1];
++        e->rgn[i].right = rgn_ltrb[i * 4 + 2];
++        e->rgn[i].bottom = rgn_ltrb[i * 4 + 3];
++    }
++
++    sync_monitor_windows();
++    invalidate_rect_global(old_rect);
++    invalidate_rect_global(e->desk);
++}
++
++void tr_overlay_visible(uint32_t id, int visible) {
++    VideoElem* e = find_or_create_elem(id, true);
++    if (!e) {
++        return;
++    }
++    e->visible = (visible != 0);
++    sync_monitor_windows();
++    invalidate_rect_global(e->desk);
++}
++
++void tr_overlay_mirror(uint32_t id, int mirrored) {
++    VideoElem* e = find_or_create_elem(id, true);
++    if (!e) {
++        return;
++    }
++    e->mirrored = (mirrored != 0);
++    invalidate_rect_global(e->desk);
++}
++
++void tr_overlay_fit(uint32_t id, uint8_t fit) {
++    VideoElem* e = find_or_create_elem(id, true);
++    if (!e) {
++        return;
++    }
++    e->fit = fit;
++    invalidate_rect_global(e->desk);
++}
++
++void tr_overlay_close(uint32_t id) {
++    VideoElem* e = find_or_create_elem(id, false);
++    if (!e) {
++        return;
++    }
++    TrRect old_rect = e->desk;
++    if (e->surface) {
++        cairo_surface_destroy(e->surface);
++        e->surface = NULL;
++    }
++    e->used = false;
++    e->rgn_count = 0;
++    sync_monitor_windows();
++    invalidate_rect_global(old_rect);
++}
+diff --git a/crates/video-window/src/main.rs b/crates/video-window/src/main.rs
+index 0edfb4a..6c03e41 100644
+--- a/crates/video-window/src/main.rs
++++ b/crates/video-window/src/main.rs
+@@ -178,6 +178,7 @@ impl App {
+                 }
+                 None => self.pending.entry(window).or_default().title = Some(title),
+             },
++            Message::Desktop { .. } | Message::Geometry { .. } => {}
+         }
+     }
+ 
+@@ -476,8 +477,135 @@ fn read_input(wake: u32) -> Receiver<Message> {
+     rx
+ }
+ 
++unsafe extern "C" {
++    fn tr_overlay_try_init() -> libc::c_int;
++    fn tr_overlay_wake();
++    fn tr_overlay_run(
++        drain_fn: unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int,
++        user: *mut libc::c_void,
++    );
++    fn tr_overlay_set_desktop(width: u32, height: u32, fullscreen: libc::c_int);
++    fn tr_overlay_frame(id: u32, width: u32, height: u32, planes: *const u8);
++    fn tr_overlay_geometry(
++        id: u32,
++        left: i32,
++        top: i32,
++        right: i32,
++        bottom: i32,
++        rgn_ltrb: *const i32,
++        rgn_count: usize,
++    );
++    fn tr_overlay_visible(id: u32, visible: libc::c_int);
++    fn tr_overlay_mirror(id: u32, mirrored: libc::c_int);
++    fn tr_overlay_fit(id: u32, fit: u8);
++    fn tr_overlay_close(id: u32);
++}
++
++unsafe extern "C" fn drain_overlay(user: *mut libc::c_void) -> libc::c_int {
++    // SAFETY: `user` points to the live `Receiver<Message>` on `run_overlay_mode`'s stack.
++    let rx = unsafe { &*(user as *const Receiver<Message>) };
++    let mut batch = Vec::new();
++    let mut disconnected = false;
++    loop {
++        match rx.try_recv() {
++            Ok(m) => batch.push(m),
++            Err(mpsc::TryRecvError::Empty) => break,
++            Err(mpsc::TryRecvError::Disconnected) => {
++                disconnected = true;
++                break;
++            }
++        }
++    }
++    for m in coalesce(batch) {
++        // SAFETY: called on the GTK main thread after `tr_overlay_try_init()` succeeded.
++        unsafe {
++            match m {
++                Message::Desktop {
++                    width,
++                    height,
++                    fullscreen,
++                } => tr_overlay_set_desktop(width, height, libc::c_int::from(fullscreen)),
++                Message::Frame {
++                    window,
++                    width,
++                    height,
++                    planes,
++                } => tr_overlay_frame(window, width, height, planes.as_ptr()),
++                Message::Geometry { window, rect, rgn } => {
++                    let mut flat = Vec::with_capacity(rgn.len() * 4);
++                    for r in &rgn {
++                        flat.push(r.left);
++                        flat.push(r.top);
++                        flat.push(r.right);
++                        flat.push(r.bottom);
++                    }
++                    tr_overlay_geometry(
++                        window,
++                        rect.left,
++                        rect.top,
++                        rect.right,
++                        rect.bottom,
++                        flat.as_ptr(),
++                        rgn.len(),
++                    );
++                }
++                Message::Visible { window, visible } => {
++                    tr_overlay_visible(window, libc::c_int::from(visible));
++                }
++                Message::Mirror { window, mirrored } => {
++                    tr_overlay_mirror(window, libc::c_int::from(mirrored));
++                }
++                Message::Fit { window, fit } => tr_overlay_fit(window, fit as u8),
++                Message::Close { window } => tr_overlay_close(window),
++                Message::Title { .. } => {}
++            }
++        }
++    }
++    libc::c_int::from(!disconnected)
++}
++
++fn run_overlay_mode() {
++    let (tx, rx) = mpsc::channel();
++    std::thread::spawn(move || {
++        let mut stdin = io::stdin().lock();
++        let mut magic = [0u8; 4];
++        if stdin.read_exact(&mut magic).is_err() || magic != MAGIC {
++            eprintln!("teams-redir-video: not started by the add-in (bad stream header)");
++            std::process::exit(2);
++        }
++        loop {
++            match read_message(&mut stdin) {
++                Ok(Some(m)) => {
++                    if tx.send(m).is_err() {
++                        break;
++                    }
++                    // SAFETY: thread-safe GLib idle wakeup.
++                    unsafe { tr_overlay_wake() };
++                }
++                Ok(None) => break,
++                Err(e) => {
++                    eprintln!("teams-redir-video: {e}");
++                    break;
++                }
++            }
++        }
++        drop(tx);
++        // SAFETY: wake main loop so `drain_overlay` sees `Disconnected` and quits cleanly.
++        unsafe { tr_overlay_wake() };
++    });
++
++    // SAFETY: `rx` lives on this stack frame until `tr_overlay_run` returns.
++    unsafe {
++        tr_overlay_run(drain_overlay, (&rx as *const Receiver<Message>) as *mut libc::c_void);
++    }
++}
++
+ fn main() {
+     let check = std::env::var_os("TEAMS_REDIR_VIDEO_CHECK").is_some();
++    if !check && unsafe { tr_overlay_try_init() } != 0 {
++        run_overlay_mode();
++        return;
++    }
+     // SAFETY: plain SDL setup calls; strings are NUL-terminated literals.
+     let wake = unsafe {
+         SDL_SetHint(SDL_HINT_APP_ID, c"teams-redir-video".as_ptr());
+diff --git a/crates/videoipc/src/lib.rs b/crates/videoipc/src/lib.rs
+index 405eeff..a042699 100644
+--- a/crates/videoipc/src/lib.rs
++++ b/crates/videoipc/src/lib.rs
+@@ -47,6 +47,15 @@ impl Fit {
+     }
+ }
+ 
++/// Axis-aligned rectangle `(left, top)..(right, bottom)` in pixels.
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
++pub struct Rect {
++    pub left: i32,
++    pub top: i32,
++    pub right: i32,
++    pub bottom: i32,
++}
++
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum Message {
+     Frame {
+@@ -77,6 +86,19 @@ pub enum Message {
+         window: u32,
+         title: String,
+     },
++    /// RDP virtual desktop dimensions and whether FreeRDP runs fullscreen/multimon.
++    Desktop {
++        width: u32,
++        height: u32,
++        fullscreen: bool,
++    },
++    /// MS-RDPEGT video placement rectangle in RDP virtual-desktop coordinates, plus visible
++    /// clip-region rectangles relative to `(rect.left, rect.top)`.
++    Geometry {
++        window: u32,
++        rect: Rect,
++        rgn: Vec<Rect>,
++    },
+ }
+ 
+ const FRAME: u8 = 1;
+@@ -85,6 +107,9 @@ const VISIBLE: u8 = 3;
+ const MIRROR: u8 = 4;
+ const FIT: u8 = 5;
+ const TITLE: u8 = 6;
++const DESKTOP: u8 = 7;
++const GEOMETRY: u8 = 8;
++const MAX_RGN_RECTS: usize = 256;
+ 
+ /// Bytes of one I420 plane set.
+ pub fn frame_len(width: u32, height: u32) -> usize {
+@@ -114,7 +139,9 @@ impl Message {
+             | Message::Visible { window, .. }
+             | Message::Mirror { window, .. }
+             | Message::Fit { window, .. }
+-            | Message::Title { window, .. } => *window,
++            | Message::Title { window, .. }
++            | Message::Geometry { window, .. } => *window,
++            Message::Desktop { .. } => 0,
+         }
+     }
+ 
+@@ -137,6 +164,31 @@ impl Message {
+             Message::Mirror { mirrored, .. } => (MIRROR, vec![u8::from(*mirrored)]),
+             Message::Fit { fit, .. } => (FIT, vec![*fit as u8]),
+             Message::Title { title, .. } => (TITLE, title.as_bytes().to_vec()),
++            Message::Desktop {
++                width,
++                height,
++                fullscreen,
++            } => {
++                let mut p = Vec::with_capacity(9);
++                p.extend_from_slice(&width.to_le_bytes());
++                p.extend_from_slice(&height.to_le_bytes());
++                p.push(u8::from(*fullscreen));
++                (DESKTOP, p)
++            }
++            Message::Geometry { rect, rgn, .. } => {
++                let count = rgn.len().min(MAX_RGN_RECTS);
++                let mut p = Vec::with_capacity(20 + count * 16);
++                for v in [rect.left, rect.top, rect.right, rect.bottom] {
++                    p.extend_from_slice(&v.to_le_bytes());
++                }
++                p.extend_from_slice(&(count as u32).to_le_bytes());
++                for r in rgn.iter().take(count) {
++                    for v in [r.left, r.top, r.right, r.bottom] {
++                        p.extend_from_slice(&v.to_le_bytes());
++                    }
++                }
++                (GEOMETRY, p)
++            }
+         };
+         out.push(kind);
+         out.extend_from_slice(&self.window().to_le_bytes());
+@@ -206,6 +258,37 @@ pub fn read_message<R: Read>(r: &mut R) -> io::Result<Option<Message>> {
+             window,
+             title: String::from_utf8(payload).map_err(|_| bad("title is not UTF-8"))?,
+         },
++        DESKTOP => {
++            if payload.len() != 9 || payload[8] > 1 {
++                return Err(bad("bad desktop message"));
++            }
++            Message::Desktop {
++                width: u32::from_le_bytes(payload[0..4].try_into().unwrap()),
++                height: u32::from_le_bytes(payload[4..8].try_into().unwrap()),
++                fullscreen: payload[8] == 1,
++            }
++        }
++        GEOMETRY => {
++            if payload.len() < 20 {
++                return Err(bad("short geometry message"));
++            }
++            let read_rect = |off: usize| Rect {
++                left: i32::from_le_bytes(payload[off..off + 4].try_into().unwrap()),
++                top: i32::from_le_bytes(payload[off + 4..off + 8].try_into().unwrap()),
++                right: i32::from_le_bytes(payload[off + 8..off + 12].try_into().unwrap()),
++                bottom: i32::from_le_bytes(payload[off + 12..off + 16].try_into().unwrap()),
++            };
++            let rect = read_rect(0);
++            let count = u32::from_le_bytes(payload[16..20].try_into().unwrap()) as usize;
++            if count > MAX_RGN_RECTS || payload.len() != 20 + count * 16 {
++                return Err(bad("bad geometry rect count"));
++            }
++            let mut rgn = Vec::with_capacity(count);
++            for i in 0..count {
++                rgn.push(read_rect(20 + i * 16));
++            }
++            Message::Geometry { window, rect, rgn }
++        }
+         _ => return Err(bad("unknown message type")),
+     }))
+ }
+@@ -246,6 +329,26 @@ mod tests {
+                 window: 7,
+                 title: "Teams: you".into(),
+             },
++            Message::Desktop {
++                width: 5120,
++                height: 2880,
++                fullscreen: true,
++            },
++            Message::Geometry {
++                window: 7,
++                rect: Rect {
++                    left: 402,
++                    top: 1740,
++                    right: 1806,
++                    bottom: 2528,
++                },
++                rgn: vec![Rect {
++                    left: 0,
++                    top: 0,
++                    right: 1404,
++                    bottom: 760,
++                }],
++            },
+         ] {
+             assert_eq!(roundtrip(&m), m);
+         }
+diff --git a/shim/shim.c b/shim/shim.c
+index 058cf4a..44723d7 100644
+--- a/shim/shim.c
++++ b/shim/shim.c
+@@ -20,13 +20,16 @@
+ #include "tr_core.h"
+ 
+ #define TR_PLUGIN_NAME "teams-redir"
+-#define TR_NUM_CHANNELS 2
++#define TR_NUM_CHANNELS 3
+ /* The host opens several webrtc.1 connections at once (three within 3 ms were seen), so each
+  * accepted connection gets its own slot and id. */
+ #define TR_MAX_CONNS 32
+ 
+ static const char* const tr_channel_names[TR_NUM_CHANNELS + 1] = {
+-	NULL, "com.microsoft.rdc.dvc.webrtc.1", "com.microsoft.rdc.dvc.cpc.1"
++	NULL,
++	"com.microsoft.rdc.dvc.webrtc.1",
++	"com.microsoft.rdc.dvc.cpc.1",
++	"Microsoft::Windows::RDS::Geometry::v08.01"
+ };
+ 
+ typedef struct TrPlugin TrPlugin;
+@@ -139,12 +142,42 @@ static void tr_session_json(const rdpSettings* settings, char* out, size_t cap)
+ 	char version[96];
+ 	const UINT32 w = freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth);
+ 	const UINT32 h = freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight);
++	const BOOL fs = freerdp_settings_get_bool(settings, FreeRDP_Fullscreen) ||
++	                freerdp_settings_get_bool(settings, FreeRDP_UseMultimon);
++	const UINT32 mon_count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
+ 
+ 	tr_json_escape(version, sizeof(version), freerdp_get_version_string());
+-	(void)snprintf(out, cap,
+-	               "{\"display\":{\"width\":%u,\"height\":%u},"
+-	               "\"client\":{\"name\":\"FreeRDP\",\"version\":\"%s\"}}",
+-	               (unsigned)w, (unsigned)h, version);
++	int pos = snprintf(out, cap,
++	                   "{\"display\":{\"width\":%u,\"height\":%u,\"fullscreen\":%s},"
++	                   "\"client\":{\"name\":\"FreeRDP\",\"version\":\"%s\"},\"monitors\":[",
++	                   (unsigned)w, (unsigned)h, fs ? "true" : "false", version);
++	if (pos < 0 || (size_t)pos >= cap)
++	{
++		if (cap > 0)
++			out[cap - 1] = '\0';
++		return;
++	}
++	size_t used = (size_t)pos;
++	int wrote_any = 0;
++	for (UINT32 i = 0; i < mon_count && i < 16; i++)
++	{
++		const rdpMonitor* m = (const rdpMonitor*)freerdp_settings_get_pointer_array(
++		    settings, FreeRDP_MonitorDefArray, i);
++		if (!m || m->width <= 0 || m->height <= 0)
++			continue;
++		const UINT32 scale = m->attributes.desktopScaleFactor ? m->attributes.desktopScaleFactor : 100;
++		int n = snprintf(out + used, cap - used,
++		                 "%s{\"index\":%u,\"origScreen\":%u,\"x\":%d,\"y\":%d,"
++		                 "\"width\":%d,\"height\":%d,\"primary\":%s,\"scale\":%u}",
++		                 wrote_any ? "," : "", (unsigned)i, (unsigned)m->orig_screen,
++		                 (int)m->x, (int)m->y, (int)m->width, (int)m->height,
++		                 m->is_primary ? "true" : "false", (unsigned)scale);
++		if (n < 0 || used + (size_t)n + 3 >= cap)
++			break;
++		used += (size_t)n;
++		wrote_any = 1;
++	}
++	(void)snprintf(out + used, cap - used, "]}");
+ }
+ 
+ /* ---- DVC channel callbacks ---- */
+@@ -231,7 +264,7 @@ static UINT tr_on_new_connection(IWTSListenerCallback* lcb, IWTSVirtualChannel*
+ static UINT tr_initialize(IWTSPlugin* plugin, IWTSVirtualChannelManager* mgr)
+ {
+ 	TrPlugin* p = (TrPlugin*)plugin;
+-	char session[256];
++	char session[4096];
+ 	tr_host_api api = { 0 };
+ 
+ 	api.user = p;
+@@ -265,6 +298,12 @@ static UINT tr_initialize(IWTSPlugin* plugin, IWTSVirtualChannelManager* mgr)
+ 		const UINT rc = mgr->CreateListener(mgr, tr_channel_names[ch], 0, &p->listeners[ch].iface, NULL);
+ 		if (rc != CHANNEL_RC_OK)
+ 		{
++			if (ch == TR_CH_GEOMETRY)
++			{
++				WLog_Print(p->log, WLOG_WARN, "CreateListener(%s) failed: %u (continuing without geometry)",
++				           tr_channel_names[ch], rc);
++				continue;
++			}
+ 			WLog_Print(p->log, WLOG_ERROR, "CreateListener(%s) failed: %u", tr_channel_names[ch], rc);
+ 			return rc;
+ 		}
+@@ -275,7 +314,13 @@ static UINT tr_initialize(IWTSPlugin* plugin, IWTSVirtualChannelManager* mgr)
+ 
+ static UINT tr_connected(IWTSPlugin* plugin)
+ {
+-	(void)plugin;
++	TrPlugin* p = (TrPlugin*)plugin;
++	if (p && p->core && p->iface.pInterface)
++	{
++		char session[4096];
++		tr_session_json(p->iface.pInterface, session, sizeof(session));
++		tr_core_session_changed(p->core, session);
++	}
+ 	return CHANNEL_RC_OK;
+ }
+ 
+diff --git a/tests/shim_test.c b/tests/shim_test.c
+index b485545..0adecaf 100644
+--- a/tests/shim_test.c
++++ b/tests/shim_test.c
+@@ -168,7 +168,7 @@ int main(int argc, char** argv)
+ 	IWTSVirtualChannelManager mgr = { 0 };
+ 	mgr.CreateListener = mock_create_listener;
+ 	CHECK(registered->Initialize(registered, &mgr) == CHANNEL_RC_OK);
+-	CHECK(n_listeners == 2);
++	CHECK(n_listeners == 3);
+ 	CHECK(registered->Connected(registered) == CHANNEL_RC_OK);
+ 
+ 	/* cpc.1: VMHello in, ClientHello out (bare JSON, no NUL). */

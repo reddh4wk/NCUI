@@ -33,6 +33,7 @@ class _NiriOutputMapMixin:
         inset_x: int = 12,
         font_px: float = 11.5,
         show_footer: bool = False,
+        primary_output: str | None = None,
     ):
         super().__init__()
         self.refresh_cb = refresh_cb
@@ -45,6 +46,7 @@ class _NiriOutputMapMixin:
         self.inset_x = max(0, int(inset_x or 0))
         self.font_px = max(8.0, float(font_px or 11.5))
         self.show_footer = bool(show_footer)
+        self.primary_output = primary_output
         self.footer_h = max(22, int(round(self.font_px * 2.15))) if self.show_footer else 0
         self.offset_x = self.inset_x + self.padding
         self.offset_y = self.padding
@@ -377,7 +379,8 @@ class _NiriOutputMapMixin:
             lx, ly = self._live_coords.get(out_name, (it["log_x"], it["log_y"]))
             sc_s = f" · {it['scale']:g}x" if abs(it["scale"] - 1.0) >= 0.01 else ""
             hz_s = f" @ {int(round(it['hz']))}Hz" if it["hz"] > 1.0 and iw >= 132 else ""
-            line1_txt = f"▸ {out_name}" if (is_sel and self.selected_output is not None) else out_name
+            prim_mark = " \u2605" if (self.primary_output and out_name == self.primary_output) else ""
+            line1_txt = f"▸ {out_name}{prim_mark}" if (is_sel and self.selected_output is not None) else f"{out_name}{prim_mark}"
             line2_txt = f"{it['log_w']}x{it['log_h']}{hz_s}{sc_s}"
             show_coords = ih >= max(56.0, self.font_px * 4.9) and iw >= 100.0
             line3_txt = f"({lx}, {ly})"
@@ -614,6 +617,7 @@ def NiriOutputMap(
     inset_x: int = 12,
     font_px: float = 11.5,
     show_footer: bool = False,
+    primary_output: str | None = None,
 ):
     global _NIRI_OUTPUT_MAP_CLS
     if _NIRI_OUTPUT_MAP_CLS is None:
@@ -637,4 +641,5 @@ def NiriOutputMap(
         inset_x=inset_x,
         font_px=font_px,
         show_footer=show_footer,
+        primary_output=primary_output,
     )

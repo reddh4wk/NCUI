@@ -6,8 +6,10 @@ from __future__ import annotations
 import json
 import os
 import pwd
+import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 STATE_FILE = Path("/run/nc-w365-tty.json")
@@ -160,14 +162,57 @@ def _extract_kdl_blocks(text: str) -> tuple[list[str], list[str]]:
     return outputs, others
 
 
-def build_ephemeral_niri_kdl(user_cfg_text: str, include_input: bool = True) -> str:
+def _read_user_primary_output(user_home: Path) -> str:
+    cfg_path = user_home / ".config" / "ncui" / "config.toml"
+    try:
+        data = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+        cand = str((data.get("display") or {}).get("primary_output") or "").strip()
+        if cand and re.fullmatch(r"[A-Za-z0-9._-]+", cand):
+            return cand
+    except Exception:
+        pass
+    return ""
+
+
+def build_ephemeral_niri_kdl(user_cfg_text: str, include_input: bool = True, primary_output: str = "") -> str:
     """Build minimal isolated Niri KDL preserving monitor outputs and input/cursor settings."""
     outputs, others = _extract_kdl_blocks(user_cfg_text)
+    signin_lines = [
+        "window-rule {",
+        '    match app-id="^w365-signin$"',
+    ]
+    if primary_output and re.fullmatch(r"[A-Za-z0-9._-]+", primary_output):
+        signin_lines.append(f'    open-on-output "{primary_output}"')
+    signin_lines.extend([
+        "    open-fullscreen true",
+        "}",
+    ])
     sections: list[str] = [
         "hotkey-overlay {\n    skip-at-startup\n}",
         "prefer-no-csd",
         "layout {\n    gaps 0\n    border {\n        off\n    }\n    focus-ring {\n        off\n    }\n}",
         "binds {\n    Mod+Shift+E { quit skip-confirmation=true; }\n}",
+        (
+            "window-rule {\n"
+            '    match app-id="^teams-redir-video$"\n'
+            "    open-floating true\n"
+            "    open-focused false\n"
+            "    default-column-width { fixed 640; }\n"
+            "    default-window-height { fixed 360; }\n"
+            '    default-floating-position x=24 y=24 relative-to="bottom-right"\n'
+            "}"
+        ),
+        (
+            "window-rule {\n"
+            '    match app-id="^teams-redir-video$" title="^Teams: your camera$"\n'
+            "    open-floating true\n"
+            "    open-focused false\n"
+            "    default-column-width { fixed 160; }\n"
+            "    default-window-height { fixed 90; }\n"
+            '    default-floating-position x=-4000 y=-4000 relative-to="top-left"\n'
+            "}"
+        ),
+        "\n".join(signin_lines),
     ]
     sections.extend(outputs)
     if include_input:
@@ -246,9 +291,10 @@ def cmd_launch_stdin() -> int:
 
     user_cfg_path = Path(pw.pw_dir) / ".config" / "niri" / "config.kdl"
     user_cfg_text = user_cfg_path.read_text(encoding="utf-8", errors="replace") if user_cfg_path.is_file() else ""
+    primary_out = _read_user_primary_output(Path(pw.pw_dir))
     cfg_path = tty_dir / "niri.kdl"
     for inc_inp in (True, False):
-        cfg_path.write_text(build_ephemeral_niri_kdl(user_cfg_text, include_input=inc_inp), encoding="utf-8")
+        cfg_path.write_text(build_ephemeral_niri_kdl(user_cfg_text, include_input=inc_inp, primary_output=primary_out), encoding="utf-8")
         os.chown(cfg_path, pw.pw_uid, pw.pw_gid)
         os.chmod(cfg_path, 0o600)
         vr = subprocess.run([NIRI_BIN, "validate", "-c", str(cfg_path)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=False)
