@@ -308,13 +308,6 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
             f"{Slider(cw_val, 'cc_ai:col_width', min_val=380, max_val=1100, step=40, width=18, show_pct=False)}  {Txt(f'{cw_val} px', role='focus_val')}",
             key_width=16,
         )
-        push_on = bool(ui_cfg.get("column_push_niri", False))
-        ui_box.add_kv(
-            t("cc_ai.kv_niri_layout"),
-            f"{SelectPill(t('cc_ai.layout_overlay'), 'cc_ai:col_push:0', selected=not push_on)} "
-            f"{SelectPill(t('cc_ai.layout_push'), 'cc_ai:col_push:1', selected=push_on)}",
-            key_width=16,
-        )
     else:
         ui_box.add_kv(t("cc_ai.kv_window_mode"), wm_pills, key_width=16)
 
@@ -344,14 +337,6 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
             b.add_kv(
                 t("cc_ai.kv_tmux_anchor"),
                 " ".join(SelectPill(t(f"cc_ai.anc_{a}"), f"cc_ai:tmux_anchor:{a}", selected=(anc == a)) for a in TMUX_ANCHORS),
-                key_width=16,
-            )
-        else:
-            wp = bool(td_cfg.get("wing_push_niri", False))
-            b.add_kv(
-                t("cc_ai.kv_wing_niri"),
-                f"{SelectPill(t('cc_ai.layout_overlay'), 'cc_ai:tmux_wing_push:0', selected=not wp)} "
-                f"{SelectPill(t('cc_ai.layout_push'), 'cc_ai:tmux_wing_push:1', selected=wp)}",
                 key_width=16,
             )
 

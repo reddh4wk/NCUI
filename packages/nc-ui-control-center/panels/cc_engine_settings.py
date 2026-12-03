@@ -20,6 +20,7 @@ from core.config import (
     set_show_hotkeys_at_startup,
     set_super_bar_focus_enabled,
     set_super_focus_target,
+    set_tiled_push_niri,
     strip_jsonc_comments,
 )
 from core.i18n import list_available_languages, set_language, t
@@ -177,6 +178,13 @@ def handle_cc_settings_link(cc_panel, uri: str) -> bool:
         val = (arg == "1")
         set_show_hotkeys_at_startup(val)
         set_feedback("settings", True, t("cc_settings.startup_hotkeys_set", p0=t("common.on") if val else t("common.off")))
+    elif cmd == "tiled_push" and arg in ("0", "1"):
+        val = (arg == "1")
+        set_tiled_push_niri(val)
+        if cc_panel and cc_panel.shell and hasattr(cc_panel.shell, "apply_layout_margins"):
+            cc_panel.shell.apply_layout_margins()
+        lbl = t("cc_settings.panel_mode_push") if val else t("cc_settings.panel_mode_overlay")
+        set_feedback("settings", True, t("cc_settings.panel_window_mode_set", p0=lbl))
     elif cmd == "super_focus" and arg in ("0", "1"):
         val = (arg == "1")
         set_super_bar_focus_enabled(val)

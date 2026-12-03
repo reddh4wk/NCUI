@@ -4,7 +4,9 @@ import copy
 import json
 import re
 import shutil
+import socket
 import subprocess
+import threading
 
 try:
     import tomllib
@@ -1411,6 +1413,44 @@ def set_show_hotkeys_at_startup(val: bool) -> bool:
     STATE.set("general", "show_hotkeys_at_startup", b)
     CONFIG.setdefault("general", {})["show_hotkeys_at_startup"] = b
     _update_toml_key_in_section("general", "show_hotkeys_at_startup", "true" if b else "false")
+    return b
+
+
+def get_tiled_push_niri(fresh: bool = False) -> bool:
+    """Return unified Tiled Push (Niri exclusive-zone) mode for Control Center and NC-AI."""
+    if fresh and tomllib is not None and os.path.isfile(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH, "rb") as f:
+                data = tomllib.load(f) or {}
+            cc = data.get("control_center") or {}
+            if "push_niri" in cc:
+                val = bool(cc.get("push_niri", False))
+                CONFIG.setdefault("control_center", {})["push_niri"] = val
+                return val
+        except Exception:
+            pass
+    return bool(CONFIG.get("control_center", {}).get("push_niri", False))
+
+
+def set_tiled_push_niri(val: bool) -> bool:
+    """Persist unified Tiled Push mode to `[control_center] push_niri` and notify live NC-AI."""
+    b = bool(val)
+    CONFIG.setdefault("control_center", {})["push_niri"] = b
+    _update_toml_key_in_section("control_center", "push_niri", "true" if b else "false")
+
+    rt_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    sock_p = os.path.join(rt_dir, "ncui-ai", "ui.sock")
+    if os.path.exists(sock_p):
+        def _notify() -> None:
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.settimeout(0.35)
+                    s.connect(sock_p)
+                    s.sendall(b'{"action":"reload_layout"}\n')
+            except OSError:
+                pass
+
+        threading.Thread(target=_notify, daemon=True).start()
     return b
 
 

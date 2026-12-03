@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
+import json
 import os
 import platform
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from core.config import CONFIG
@@ -307,3 +309,174 @@ def get_preferred_pkg_manager(aur_only: bool = False) -> str:
 
 
 detect_pkg_manager = get_preferred_pkg_manager
+
+
+def _niri_active_ws_and_windows(output_name: str | None = None) -> tuple[dict | None, list[dict]]:
+    ok_w, out_w = run_cmd(["niri", "msg", "-j", "workspaces"], timeout=0.5)
+    ok_win, out_win = run_cmd(["niri", "msg", "-j", "windows"], timeout=0.5)
+    if not (ok_w and out_w.strip() and ok_win and out_win.strip()):
+        return None, []
+    try:
+        wss = json.loads(out_w)
+        wins = json.loads(out_win)
+    except Exception:
+        return None, []
+    target_ws = None
+    if output_name:
+        target_ws = next((w for w in wss if w.get("output") == output_name and w.get("is_active")), None)
+    if target_ws is None:
+        target_ws = next((w for w in wss if w.get("is_focused")), None) or next((w for w in wss if w.get("is_active")), None)
+    if target_ws is None:
+        return None, []
+    ws_id = target_ws.get("id")
+    ws_wins = [w for w in wins if w.get("workspace_id") == ws_id and not w.get("is_floating")]
+    return target_ws, ws_wins
+
+
+def get_niri_active_window_id(output_name: str | None = None) -> int | None:
+    """Return focused Niri window ID, or active window on the target workspace if a layer surface has focus."""
+    if not (os.environ.get("NIRI_SOCKET") and has_bin("niri")):
+        return None
+    if not output_name:
+        ok_f, out_f = run_cmd(["niri", "msg", "-j", "focused-window"], timeout=0.4)
+        if ok_f and out_f.strip() and out_f.strip() != "null":
+            try:
+                wid = (json.loads(out_f) or {}).get("id")
+                if isinstance(wid, int):
+                    return wid
+            except Exception:
+                pass
+    ws, ws_wins = _niri_active_ws_and_windows(output_name)
+    if ws is None:
+        return None
+    awid = ws.get("active_window_id")
+    if isinstance(awid, int) and any(w.get("id") == awid for w in ws_wins):
+        return awid
+    if ws_wins:
+        best = max(
+            ws_wins,
+            key=lambda w: ((w.get("focus_timestamp") or {}).get("secs", 0), (w.get("focus_timestamp") or {}).get("nanos", 0)),
+        )
+        return best.get("id")
+    return None
+
+
+def prepare_niri_viewport_for_push(side: str = "left", output_name: str | None = None) -> None:
+    """Align Niri's workspace viewport BEFORE mapping a Tiled Push layer surface (preserves OnDemand focus)."""
+    if not (os.environ.get("NIRI_SOCKET") and has_bin("niri")):
+        return
+    ws, ws_wins = _niri_active_ws_and_windows(output_name)
+    if ws is None or not ws_wins:
+        return
+
+    def _col_of(w: dict) -> int:
+        pos = (w.get("layout") or {}).get("pos_in_scrolling_layout")
+        return int(pos[0]) if (isinstance(pos, list) and pos) else 9999
+
+    cols = sorted({_col_of(w) for w in ws_wins if _col_of(w) < 9999})
+    if len(cols) < 2:
+        return
+    awid = ws.get("active_window_id")
+    cur_col = next((_col_of(w) for w in ws_wins if w.get("id") == awid), cols[0])
+    if cur_col != cols[0]:
+        run_cmd(["niri", "msg", "action", "focus-column-first"], timeout=0.4)
+
+
+def realign_niri_viewport_after_push(
+    opened: bool,
+    side: str = "left",
+    prev_win_id: int | None = None,
+    output_name: str | None = None,
+    delay_s: float = 0.09,
+    detached: bool = False,
+) -> bool:
+    """Fix Niri scrolling viewport drift after a layer-shell Tiled Push exclusive-zone transition."""
+    if not (os.environ.get("NIRI_SOCKET") and has_bin("niri")):
+        return False
+    if detached:
+        code = (
+            "import sys; sys.path[:0]=sys.argv[1].split(':'); from core.probe import realign_niri_viewport_after_push as r; "
+            f"r(opened={bool(opened)!r}, side={side!r}, prev_win_id={prev_win_id!r}, output_name={output_name!r}, delay_s={float(delay_s)!r}, detached=False)"
+        )
+        spawn_bg([sys.executable, "-c", code, ":".join(sys.path)])
+        return True
+    if delay_s > 0:
+        time.sleep(delay_s)
+
+    ws, ws_wins = _niri_active_ws_and_windows(output_name)
+    if ws is None or not ws_wins:
+        return False
+
+    def _col_of(w: dict) -> int:
+        pos = (w.get("layout") or {}).get("pos_in_scrolling_layout")
+        return int(pos[0]) if (isinstance(pos, list) and pos) else 9999
+
+    ws_wins_sorted = sorted(ws_wins, key=lambda w: (_col_of(w), int(w.get("id") or 0)))
+    cols = sorted({_col_of(w) for w in ws_wins_sorted if _col_of(w) < 9999})
+    if not cols:
+        return False
+
+    id_set = {w.get("id") for w in ws_wins_sorted}
+    awid = ws.get("active_window_id")
+    restore_id = prev_win_id if (prev_win_id in id_set) else (awid if awid in id_set else ws_wins_sorted[0].get("id"))
+    restore_col = next((_col_of(w) for w in ws_wins_sorted if w.get("id") == restore_id), cols[0])
+
+    # Output logical width to avoid toggling maximize on an already-maximized 1-column workspace.
+    mon_w = 0
+    ok_o, out_o = run_cmd(["niri", "msg", "-j", "outputs"], timeout=0.4)
+    if ok_o and out_o.strip():
+        try:
+            outs = json.loads(out_o)
+            oname = ws.get("output") or output_name or ""
+            mon_w = int((((outs.get(oname) or {}).get("logical")) or {}).get("width") or 0)
+        except Exception:
+            mon_w = 0
+
+    def _act(*args: str) -> None:
+        run_cmd(["niri", "msg", "action", *args], timeout=0.5)
+
+    did_focus = False
+    is_left = (str(side or "left").strip().lower() != "right")
+    if opened:
+        if len(cols) >= 2:
+            if is_left:
+                if isinstance(restore_id, int):
+                    _act("focus-window", "--id", str(restore_id))
+                if restore_col == cols[0]:
+                    _act("focus-column-last")
+                    _act("focus-column-first")
+                else:
+                    _act("focus-column-first")
+                    if isinstance(restore_id, int):
+                        _act("focus-window", "--id", str(restore_id))
+                did_focus = True
+            else:
+                if isinstance(restore_id, int):
+                    _act("focus-window", "--id", str(restore_id))
+                if restore_col == cols[-1]:
+                    _act("focus-column-first")
+                    _act("focus-column-last")
+                else:
+                    _act("focus-column-last")
+                    if isinstance(restore_id, int):
+                        _act("focus-window", "--id", str(restore_id))
+                did_focus = True
+    else:
+        if len(cols) == 1:
+            tile_w = float((((ws_wins_sorted[0].get("layout") or {}).get("tile_size")) or [0])[0] or 0)
+            if isinstance(restore_id, int):
+                _act("focus-window", "--id", str(restore_id))
+            if mon_w <= 0 or tile_w < (mon_w - 64):
+                _act("maximize-column")
+                time.sleep(0.05)
+                _act("maximize-column")
+            did_focus = True
+        else:
+            if isinstance(restore_id, int):
+                _act("focus-window", "--id", str(restore_id))
+            _act("focus-column-last")
+            _act("focus-column-first")
+            if isinstance(restore_id, int):
+                _act("focus-window", "--id", str(restore_id))
+            did_focus = True
+    return did_focus

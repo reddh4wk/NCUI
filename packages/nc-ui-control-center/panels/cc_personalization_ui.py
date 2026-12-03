@@ -67,7 +67,6 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
     sp_cur = int(geom.get("card_spacing", 6))
     in_pad, out_mar = get_layout_margins()
     cc_side = str(cc_cfg.get("side", gen.get("side", "right")) or "right").strip().lower()
-    cc_push = bool(cc_cfg.get("push_niri", False))
     cc_w = int(cc_cfg.get("width_px", 960) or 960)
 
     # =====================================================================
@@ -131,11 +130,6 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
             f"{SelectPill(t('cc_personalization.cc_w_compact'), 'cc_pers:cc_width:840', selected=(cc_w <= 880))} "
             f"{SelectPill(t('cc_personalization.cc_w_standard'), 'cc_pers:cc_width:960', selected=(880 < cc_w <= 1040))} "
             f"{SelectPill(t('cc_personalization.cc_w_wide'), 'cc_pers:cc_width:1120', selected=(cc_w > 1040))}",
-        )
-        typo_box.add_kv(
-            t("cc_personalization.cc_niri_layout"),
-            f"{SelectPill(t('cc_personalization.cc_layout_overlay'), 'cc_pers:cc_push:0', selected=not cc_push)} "
-            f"{SelectPill(t('cc_personalization.cc_layout_push'), 'cc_pers:cc_push:1', selected=cc_push)}",
         )
 
         def _build_adv_geom(b: Box) -> None:

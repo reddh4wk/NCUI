@@ -371,6 +371,16 @@ title = "Disable Startup Hotkeys Overlay"
 short = "Skips showing the shortcuts overlay automatically at Niri login (you can still open it anytime via Super+Shift+H or the status bar)."
 verbose = "Sets `[general] show_hotkeys_at_startup = false`. Manual invocations (`nc-ctl toggle hotkeys` without `--startup`) still open across all monitors."
 
+["cc_set:tiled_push:0"]
+title = "Floating Overlay Side Panels"
+short = "Renders both Control Center and the NC-AI side column (+ lateral tmux wing) above open windows without resizing your Niri workspace."
+verbose = "Sets `[control_center] push_niri = false` (`exclusive_zone = 0`), leaving tiled columns untouched underneath."
+
+["cc_set:tiled_push:1"]
+title = "Tiled Push (Niri) Side Panels"
+short = "Reserves Niri exclusive screen space for both Control Center and the NC-AI side column (+ lateral tmux wing) so windows tile cleanly beside them."
+verbose = "Sets `[control_center] push_niri = true` (`exclusive_zone` synced to allocated panel width) and realigns Niri columns smoothly without overlap or gaps."
+
 ["cc_set:super_focus:1"]
 title = "Enable Super Single-Tap Bar Focus"
 short = "Allows tapping the Windows (`Super`) key alone (`F13` via `keyd`) to focus the native `nc-bar` and dismiss panels without pressing any combo."

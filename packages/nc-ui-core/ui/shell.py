@@ -29,6 +29,7 @@ from core.config import (
     get_hover_tooltip_delay,
     get_hover_tooltips_enabled,
     get_surface_bg_rgb,
+    get_tiled_push_niri,
     get_toast_opacity,
     get_toast_style,
     get_bar_look,
@@ -209,6 +210,9 @@ class ShellWindow(Gtk.Window):
         self._nav_sized = False
         self._last_win_size = None
         self._last_sw_size = None
+        self._last_cc_excl_zone = -1
+        self._cc_push_released = False
+        self._prev_niri_win_id = probe.get_niri_active_window_id() if self.mode == "settings" else None
 
         self.bar_look = get_bar_look()
         self.geom = THEME["geometry"]
@@ -870,6 +874,28 @@ class ShellWindow(Gtk.Window):
             return GtkLayerShell.KeyboardMode.EXCLUSIVE
         return GtkLayerShell.KeyboardMode.ON_DEMAND
 
+    def _release_cc_push_once(self) -> None:
+        if getattr(self, "_cc_push_released", False):
+            return
+        self._cc_push_released = True
+        if HAS_LAYER_SHELL and self.mode == "settings" and os.environ.get("NC_UI_OFFSCREEN") != "1":
+            was_push = (self._last_cc_excl_zone > 0) or get_tiled_push_niri()
+            try:
+                if GtkLayerShell.is_layer_window(self):
+                    GtkLayerShell.set_exclusive_zone(self, 0)
+            except Exception:
+                pass
+            self._last_cc_excl_zone = 0
+            if was_push:
+                side = str(CONFIG.get("control_center", {}).get("side", "right")).strip().lower()
+                probe.realign_niri_viewport_after_push(
+                    opened=False,
+                    side=side,
+                    prev_win_id=self._prev_niri_win_id,
+                    delay_s=0.16,
+                    detached=True,
+                )
+
     def _quit_window(self, return_to_bar: bool = False) -> None:
         if return_to_bar and self._kbd_launched and get_esc_returns_to_bar():
             try:
@@ -885,12 +911,7 @@ class ShellWindow(Gtk.Window):
                         cs.sendall(b'{"cmd": "focus-enter", "target": ""}\n')
             except Exception:
                 pass
-        if HAS_LAYER_SHELL and self.mode == "settings" and os.environ.get("NC_UI_OFFSCREEN") != "1":
-            try:
-                if GtkLayerShell.is_layer_window(self):
-                    GtkLayerShell.set_exclusive_zone(self, 0)
-            except Exception:
-                pass
+        self._release_cc_push_once()
         Gtk.main_quit()
 
     def _init_layer_shell(self) -> None:
@@ -926,6 +947,8 @@ class ShellWindow(Gtk.Window):
                 GtkLayerShell.Edge.LEFT if is_left else GtkLayerShell.Edge.RIGHT,
                 scr_margin,
             )
+            if get_tiled_push_niri():
+                probe.prepare_niri_viewport_for_push(side=side)
             self._apply_cc_exclusive_zone()
             return
 
@@ -946,18 +969,22 @@ class ShellWindow(Gtk.Window):
         GtkLayerShell.set_margin(self, v_edge, gap_top)
         self._apply_dynamic_anchor()
 
-    def _apply_cc_exclusive_zone(self) -> None:
+    def _apply_cc_exclusive_zone(self, actual_win_w: int = 0) -> None:
         if not HAS_LAYER_SHELL or self.mode != "settings" or os.environ.get("NC_UI_OFFSCREEN") == "1":
             return
-        cc_cfg = CONFIG.get("control_center", {})
-        if bool(cc_cfg.get("push_niri", False)):
+        if get_tiled_push_niri():
             _, outer_mar = get_layout_margins()
             _mon, mon_w, _mon_h = self._resolve_target_monitor()
             max_zone = max(640, mon_w - (2 * outer_mar) - 120)
-            zone_w = max(640, min(int(self._get_cc_target_width_px()), max_zone))
-            GtkLayerShell.set_exclusive_zone(self, zone_w)
-        else:
+            alloc_w = int(actual_win_w or self.get_allocated_width() or 0)
+            raw_w = alloc_w if alloc_w > 100 else int(self._get_cc_target_width_px())
+            zone_w = max(640, min(raw_w, max_zone))
+            if zone_w != self._last_cc_excl_zone:
+                GtkLayerShell.set_exclusive_zone(self, zone_w)
+                self._last_cc_excl_zone = zone_w
+        elif self._last_cc_excl_zone != 0:
             GtkLayerShell.set_exclusive_zone(self, 0)
+            self._last_cc_excl_zone = 0
 
     def _apply_dynamic_anchor(self, actual_win_w: int = None) -> None:
         if not HAS_LAYER_SHELL or self.mode == "settings" or self._is_centered_overlay() or os.environ.get("NC_UI_OFFSCREEN") == "1":
@@ -1113,7 +1140,10 @@ class ShellWindow(Gtk.Window):
                 if not self._cc_refit_pending:
                     self._cc_refit_pending = True
                     GLib.idle_add(self._on_cc_height_allocated)
-        if allocation.width > 40 and abs(allocation.width - self._last_allocated_w) > 2:
+        if self.mode == "settings":
+            if allocation.width > 100:
+                self._apply_cc_exclusive_zone(actual_win_w=int(allocation.width))
+        elif allocation.width > 40 and abs(allocation.width - self._last_allocated_w) > 2:
             self._last_allocated_w = allocation.width
             self._apply_dynamic_anchor(actual_win_w=allocation.width)
 
@@ -1382,6 +1412,10 @@ class ShellWindow(Gtk.Window):
                 _, outer_mar = get_layout_margins()
                 side = str(CONFIG.get("control_center", {}).get("side", "right")).strip().lower()
                 is_left = (side == "left")
+                was_push = (self._last_cc_excl_zone > 0)
+                is_push = get_tiled_push_niri()
+                if is_push and not was_push:
+                    probe.prepare_niri_viewport_for_push(side=side)
                 GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.LEFT, is_left)
                 GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.RIGHT, not is_left)
                 GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, outer_mar if is_left else 0)
@@ -1389,6 +1423,14 @@ class ShellWindow(Gtk.Window):
                 GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, outer_mar)
                 GtkLayerShell.set_margin(self, GtkLayerShell.Edge.BOTTOM, outer_mar)
                 self._apply_cc_exclusive_zone()
+                if was_push and not is_push:
+                    probe.realign_niri_viewport_after_push(
+                        opened=False,
+                        side=side,
+                        prev_win_id=self._prev_niri_win_id,
+                        delay_s=0.09,
+                        detached=True,
+                    )
             self._last_nav_height_px = -1
             self._last_nav_state = None
             self._nav_sized = False
@@ -1406,12 +1448,7 @@ class ShellWindow(Gtk.Window):
         self._adjust_scroll_height()
 
     def _on_shell_destroy(self, _widget) -> None:
-        if HAS_LAYER_SHELL and self.mode == "settings" and os.environ.get("NC_UI_OFFSCREEN") != "1":
-            try:
-                if GtkLayerShell.is_layer_window(self):
-                    GtkLayerShell.set_exclusive_zone(self, 0)
-            except Exception:
-                pass
+        self._release_cc_push_once()
         try:
             from core.privileges import is_sudo_session_unlocked, lock_sudo_session
             if is_sudo_session_unlocked():
@@ -1444,6 +1481,9 @@ class ShellWindow(Gtk.Window):
         self._nav_sized = False
         self._last_win_size = None
         self._last_sw_size = None
+        self._last_cc_excl_zone = -1
+        self._cc_push_released = False
+        self._prev_niri_win_id = probe.get_niri_active_window_id() if self.mode == "settings" else None
         self._last_render_sig = None
         self._stable_cols_key = None
         self._stable_cols_val = 0

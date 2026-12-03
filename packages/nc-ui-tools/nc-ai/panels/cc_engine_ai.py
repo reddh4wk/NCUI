@@ -292,12 +292,6 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
         cc_panel.request_throttled_refresh()
         return True
 
-    if act.startswith("col_push:"):
-        cfg["ui"]["column_push_niri"] = (act.split(":", 1)[1] == "1")
-        save_ai_cfg(cfg)
-        _notify_ai_ui_reload()
-        return True
-
     if act.startswith("composer_max_h:"):
         try:
             v = max(80, min(480, int(act.split(":", 1)[1])))
@@ -384,12 +378,6 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
     if act.startswith("tmux_auto_open:"):
         cfg["tmux_drawer"]["auto_open_on_exec"] = (act.split(":", 1)[1] == "1")
         save_ai_cfg(cfg)
-        return True
-
-    if act.startswith("tmux_wing_push:"):
-        cfg["tmux_drawer"]["wing_push_niri"] = (act.split(":", 1)[1] == "1")
-        save_ai_cfg(cfg)
-        _notify_ai_ui_reload()
         return True
 
     if act.startswith("tmux_width:"):

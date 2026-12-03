@@ -58,6 +58,7 @@ from core.config import (  # noqa: E402
     get_effective_window_radius,
     get_layout_margins,
     get_surface_bg_rgb,
+    get_tiled_push_niri,
 )
 from core.i18n import get_active_language, t  # noqa: E402
 from core.paths import find_bin  # noqa: E402
@@ -74,17 +75,19 @@ _BOLD_RE = re.compile(r"\*\*([^*\n]+)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*\n]+)\*(?!\*)")
 
 
-def _resolve_focused_monitor() -> tuple[Any, int, int]:
-    """Resolve currently focused Niri output to Gdk.Monitor + logical (width, height)."""
+def _resolve_focused_output_info() -> tuple[Any, int, int, str]:
+    """Resolve currently focused Niri output to (Gdk.Monitor, logical_w, logical_h, output_name)."""
     disp = Gdk.Display.get_default()
     n_x = n_y = None
     n_w = n_h = 0
+    n_name = ""
     if os.environ.get("NIRI_SOCKET") and shutil.which("niri"):
         ok, out = probe.run_cmd(["niri", "msg", "-j", "focused-output"], timeout=0.6)
         if ok and out.strip():
             try:
-                data = json.loads(out)
-                log = (data or {}).get("logical") or {}
+                data = json.loads(out) or {}
+                n_name = str(data.get("name") or "")
+                log = data.get("logical") or {}
                 if log.get("width") and log.get("height"):
                     n_w, n_h = int(log["width"]), int(log["height"])
                     n_x, n_y = log.get("x"), log.get("y")
@@ -97,12 +100,18 @@ def _resolve_focused_monitor() -> tuple[Any, int, int]:
                 if mon:
                     g = mon.get_geometry()
                     if g.x == int(n_x) and g.y == int(n_y):
-                        return mon, (n_w or int(g.width)), (n_h or int(g.height))
+                        return mon, (n_w or int(g.width)), (n_h or int(g.height)), n_name
         mon = disp.get_primary_monitor() or disp.get_monitor(0)
         if mon:
             g = mon.get_geometry()
-            return mon, (n_w or int(g.width)), (n_h or int(g.height))
-    return None, (n_w or 1920), (n_h or 1080)
+            return mon, (n_w or int(g.width)), (n_h or int(g.height)), n_name
+    return None, (n_w or 1920), (n_h or 1080), n_name
+
+
+def _resolve_focused_monitor() -> tuple[Any, int, int]:
+    """Resolve currently focused Niri output to Gdk.Monitor + logical (width, height)."""
+    mon, w, h, _ = _resolve_focused_output_info()
+    return mon, w, h
 
 
 def _font_family() -> str:
@@ -644,7 +653,7 @@ class TmuxRackWidget(Gtk.Box):
         self._lanes_cache: list[dict[str, Any]] = []
         self._tui_widgets: dict[str, EmbeddedTuiWidget] = {}
 
-        # Header (NC-UI Cairo rule bar)
+        # Header (NC-UI Cairo rule bar) — ellipsizable title + compact icon controls so wing never overflows allocated width
         self._hdr = _AiRuleBar(spacing=4)
         self._hdr.set_margin_start(10)
         self._hdr.set_margin_end(10)
@@ -653,19 +662,25 @@ class TmuxRackWidget(Gtk.Box):
         self._title_lbl = Gtk.Label()
         self._title_lbl.get_style_context().add_class("nc-ai-title")
         self._title_lbl.set_xalign(0.0)
-        self._hdr.pack_start(self._title_lbl, False, False, 0)
-        self._hdr.pack_start(_make_spacer(), True, True, 0)
+        self._title_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        self._title_lbl.set_width_chars(6)
+        self._title_lbl.set_max_width_chars(24)
+        self._hdr.pack_start(self._title_lbl, True, True, 0)
 
         self._btn_layout = self._mk_btn("", self._toggle_layout)
         self._btn_mode = self._mk_btn(
-            t("cc_ai.chat_drawer_lateral") if is_bar_drawer else t("cc_ai.chat_drawer_bar"),
+            "\uf0db" if is_bar_drawer else "\uf2d2",
             lambda *_: self._on_switch_mode(),
         )
+        self._btn_mode.set_tooltip_text(t("cc_ai.chat_drawer_lateral") if is_bar_drawer else t("cc_ai.chat_drawer_bar"))
         self._btn_w_minus = self._mk_btn("-W", lambda *_: self._on_resize_step(-80, 0))
         self._btn_w_plus = self._mk_btn("+W", lambda *_: self._on_resize_step(+80, 0))
-        self._btn_stop_all = self._mk_btn(t("cc_ai.btn_stop"), self._stop_all, "nc-ai-btn-warn")
-        self._btn_kill_all = self._mk_btn(t("cc_ai.btn_kill"), self._kill_all, "nc-ai-btn-danger")
+        self._btn_stop_all = self._mk_btn("\uf04d", self._stop_all, "nc-ai-btn-warn")
+        self._btn_stop_all.set_tooltip_text(t("cc_ai.btn_stop_lanes"))
+        self._btn_kill_all = self._mk_btn("\uf1f8", self._kill_all, "nc-ai-btn-danger")
+        self._btn_kill_all.set_tooltip_text(t("cc_ai.btn_kill_lanes"))
         self._btn_close = self._mk_btn("\uf00d", lambda *_: self._on_close(), "nc-ai-btn-danger")
+        self._btn_close.set_tooltip_text(t("common.close"))
 
         for b in (self._btn_layout, self._btn_mode, self._btn_w_minus, self._btn_w_plus, self._btn_stop_all, self._btn_kill_all, self._btn_close):
             self._hdr.pack_start(b, False, False, 0)
@@ -730,7 +745,8 @@ class TmuxRackWidget(Gtk.Box):
         cfg = load_ai_cfg()
         td = cfg["tmux_drawer"]
         layout_mode = str(td.get("layout") or "split")
-        self._btn_layout.set_label(_br(t("cc_ai.tlay_split") if layout_mode == "split" else t("cc_ai.tlay_tabs")))
+        self._btn_layout.set_label(_br("\uf0db" if layout_mode == "split" else "\uf0c9"))
+        self._btn_layout.set_tooltip_text(t("cc_ai.tlay_split") if layout_mode == "split" else t("cc_ai.tlay_tabs"))
 
         if self._offscreen_mock:
             lanes_list = [
@@ -740,7 +756,9 @@ class TmuxRackWidget(Gtk.Box):
         else:
             lanes_list = list(lanes) if lanes is not None else get_tmux_broker().list_lanes()
         self._lanes_cache = lanes_list
-        self._title_lbl.set_text(_title_wrap(f"\uf120  {t('cc_ai.chat_drawer_title')} ({len(lanes_list)})"))
+        full_title = f"\uf120 {t('cc_ai.chat_drawer_title')} ({len(lanes_list)})"
+        self._title_lbl.set_text(_title_wrap(full_title))
+        self._title_lbl.set_tooltip_text(full_title)
 
         # Clean previous children
         for ch in list(self._tab_bar.get_children()):
@@ -784,7 +802,7 @@ class TmuxRackWidget(Gtk.Box):
             self._tab_bar.hide()
             visible_lanes = lanes_list
 
-        w_px = max(420, int(td.get("width_px", 660)) - 20)
+        w_px = max(380, int(td.get("width_px", 660)) - 22)
         per_h = max(180, 560 // max(1, len(visible_lanes)))
         font_pt = float(td.get("font_size_pt", 9.0))
         broker = get_tmux_broker()
@@ -798,20 +816,27 @@ class TmuxRackWidget(Gtk.Box):
             lh.set_margin_start(10)
             lh.set_margin_end(10)
             st_dot = dot_on if ln.get("busy") else dot_off
-            info_lbl = Gtk.Label(
-                label=_title_wrap(f"{st_dot} {lid} · {ln.get('target', 'local')} · {ln.get('pids', 0)} PID")
-            )
+            lane_info = f"{st_dot} {lid} · {ln.get('target', 'local')} · {ln.get('pids', 0)} PID"
+            info_lbl = Gtk.Label(label=_title_wrap(lane_info))
             info_lbl.set_xalign(0.0)
+            info_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            info_lbl.set_width_chars(6)
+            info_lbl.set_tooltip_text(lane_info)
             info_lbl.get_style_context().add_class("nc-ai-muted")
-            lh.pack_start(info_lbl, False, False, 0)
-            lh.pack_start(_make_spacer(), True, True, 0)
+            lh.pack_start(info_lbl, True, True, 0)
 
             if len(lanes_list) > 1:
                 mx_lbl = "⤡" if self._maximized_lane == lid else "⤢"
                 lh.pack_start(self._mk_btn(mx_lbl, lambda _w, x=lid: self._toggle_max(x)), False, False, 0)
-            lh.pack_start(self._mk_btn(f"↗ {t('cc_ai.chat_drawer_popout')}", lambda _w, x=lid: self._pop_out_lane(x)), False, False, 0)
-            lh.pack_start(self._mk_btn(t("cc_ai.btn_stop"), lambda _w, x=lid: (broker.interrupt_lane(x), self.refresh_lanes()), "nc-ai-btn-warn"), False, False, 0)
-            lh.pack_start(self._mk_btn(t("cc_ai.btn_kill"), lambda _w, x=lid: self._kill_one(x), "nc-ai-btn-danger"), False, False, 0)
+            b_pop = self._mk_btn("\uf08e", lambda _w, x=lid: self._pop_out_lane(x))
+            b_pop.set_tooltip_text(t("cc_ai.chat_drawer_popout"))
+            b_stp = self._mk_btn("\uf04d", lambda _w, x=lid: (broker.interrupt_lane(x), self.refresh_lanes()), "nc-ai-btn-warn")
+            b_stp.set_tooltip_text(t("cc_ai.btn_stop"))
+            b_kil = self._mk_btn("\uf1f8", lambda _w, x=lid: self._kill_one(x), "nc-ai-btn-danger")
+            b_kil.set_tooltip_text(t("cc_ai.btn_kill"))
+            lh.pack_start(b_pop, False, False, 0)
+            lh.pack_start(b_stp, False, False, 0)
+            lh.pack_start(b_kil, False, False, 0)
 
             card = _AiCairoBox(border_color_key="structure", bg_rgba=lane_bg, header_row=lh, spacing=4)
             card.pack_start(lh, False, False, 0)
@@ -820,6 +845,8 @@ class TmuxRackWidget(Gtk.Box):
                 mock_term = Gtk.Label()
                 mock_term.set_xalign(0.0)
                 mock_term.set_yalign(0.0)
+                mock_term.set_line_wrap(True)
+                mock_term.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
                 mock_term.set_selectable(False)
                 mock_term.set_margin_start(10)
                 mock_term.set_margin_end(10)
@@ -1068,6 +1095,10 @@ class AiChatWindow(Gtk.Window):
         self._last_excl_zone: int = -1
         self._target_excl_zone: int = 0
         self._last_monitor: Any = None
+        self._last_output_name: str = ""
+        self._prev_niri_win_id: int | None = None
+        self._realign_seq: int = 0
+        self._tiled_push: bool = get_tiled_push_niri(fresh=True)
 
         # Active popover state ("plus" | "model" | "chats" | "")
         self._open_popover = ""
@@ -1115,7 +1146,7 @@ class AiChatWindow(Gtk.Window):
         self.connect("unmap", lambda *_: self._on_window_unmap())
         self.connect("delete-event", lambda *_: (self.hide_chat(), True)[1])
         self.connect("destroy", lambda *_: self._clear_exclusive_zone())
-        self.connect("size-allocate", lambda *_: self._on_size_allocated())
+        self.connect("size-allocate", self._on_size_allocated)
 
         if offscreen_mode:
             self._populate_offscreen_demo()
@@ -1159,8 +1190,8 @@ class AiChatWindow(Gtk.Window):
         max_total = max(420, mon_w - 2 * outer_m - 120)
         if kind == "wing":
             chat_w = int(self._cfg["ui"].get("column_width_px", 540))
-            max_w = max(340, min(1380, max_total - chat_w - 12))
-            self._cfg["tmux_drawer"]["width_px"] = max(340, min(max_w, int(self._cfg["tmux_drawer"].get("width_px", 660)) + delta))
+            max_w = max(420, min(1380, max_total - chat_w - 12))
+            self._cfg["tmux_drawer"]["width_px"] = max(420, min(max_w, int(self._cfg["tmux_drawer"].get("width_px", 660)) + delta))
         else:
             self._cfg["ui"]["column_width_px"] = max(380, min(min(1100, max_total), int(self._cfg["ui"].get("column_width_px", 540)) + delta))
         if not self._drag_timer_id:
@@ -1200,7 +1231,10 @@ class AiChatWindow(Gtk.Window):
             save_ai_cfg(self._cfg)
 
     def _on_handle_release(self, _w, _ev) -> bool:
+        was_drag = bool(self._drag_kind)
         self._cancel_drag(save_if_active=True)
+        if was_drag and self._is_niri_push_active():
+            self._schedule_niri_realign(opened=True, refocus_ai=False)
         return True
 
     def _pack_horizontal_layout(self, force: bool = False) -> None:
@@ -2139,16 +2173,32 @@ class AiChatWindow(Gtk.Window):
         if nc_ctl:
             probe.spawn_bg([nc_ctl, "settings", "tools", "ai"])
 
+    def _tiled_push_enabled(self, *, fresh: bool = False) -> bool:
+        if fresh:
+            self._tiled_push = get_tiled_push_niri(fresh=True)
+        return bool(self._tiled_push)
+
     def _toggle_window_mode(self) -> None:
         self._cfg = load_ai_cfg()
         cur = self._cfg["ui"].get("window_mode", "column")
-        self._cfg["ui"]["window_mode"] = "popup" if cur == "column" else "column"
+        new_mode = "popup" if cur == "column" else "column"
+        wid = probe.get_niri_active_window_id(self._last_output_name or None)
+        if wid is not None:
+            self._prev_niri_win_id = wid
+        push_en = self._tiled_push_enabled(fresh=True)
+        if push_en and new_mode == "column":
+            side = str((self._cfg.get("ui") or {}).get("column_side") or "right").strip().lower()
+            probe.prepare_niri_viewport_for_push(side=side, output_name=self._last_output_name or None)
+        self._cfg["ui"]["window_mode"] = new_mode
         save_ai_cfg(self._cfg)
         self._apply_window_geometry()
         self._refresh_composer_controls()
+        if push_en and new_mode == "popup":
+            self._schedule_niri_realign(opened=False, refocus_ai=True)
 
     def _switch_tmux_to_bar(self) -> None:
         self._cfg = load_ai_cfg()
+        was_wing = self._wing_visible
         self._cfg["tmux_drawer"]["mode"] = "bar"
         save_ai_cfg(self._cfg)
         self._wing_visible = False
@@ -2157,6 +2207,8 @@ class AiChatWindow(Gtk.Window):
         self._bar_drawer.rack.refresh_lanes(self._lanes)
         self._bar_drawer.show_all()
         self._refresh_composer_controls()
+        if was_wing and self._is_niri_push_active():
+            self._schedule_niri_realign(opened=False, refocus_ai=True)
 
     def _resize_wing_step(self, dw: int, _dh: int) -> None:
         self._cfg = load_ai_cfg()
@@ -2164,9 +2216,12 @@ class AiChatWindow(Gtk.Window):
         save_ai_cfg(self._cfg)
         self._apply_window_geometry()
         self._wing_widget.refresh_lanes(self._lanes)
+        if dw < 0 and self._is_niri_push_active():
+            self._schedule_niri_realign(opened=False, refocus_ai=True)
 
     def set_tmux_visible(self, visible: bool, anchor_x: int | None = None) -> None:
         self._cfg = load_ai_cfg()
+        self._tiled_push_enabled(fresh=True)
         if anchor_x is not None:
             self._bar_drawer._anchor_x = anchor_x
         tmode = self._cfg["tmux_drawer"].get("mode", "lateral")
@@ -2180,11 +2235,14 @@ class AiChatWindow(Gtk.Window):
             else:
                 self._bar_drawer.hide()
         else:
+            prev_wing = self._wing_visible
             self._bar_drawer.hide()
             self._wing_visible = bool(visible)
             if self._wing_visible:
                 self._wing_widget.refresh_lanes(self._lanes)
             self._apply_window_geometry()
+            if prev_wing and not self._wing_visible and self._is_niri_push_active():
+                self._schedule_niri_realign(opened=False, refocus_ai=True)
         self._refresh_composer_controls()
 
     def toggle_tmux_drawer(self, anchor_x: int | None = None) -> None:
@@ -2200,23 +2258,78 @@ class AiChatWindow(Gtk.Window):
                 return int(g.width), int(g.height)
         return 1920, 1080
 
+    def _is_niri_push_active(self) -> bool:
+        ui = self._cfg.get("ui") or {}
+        return self.get_visible() and (ui.get("window_mode") == "column") and self._tiled_push_enabled()
+
+    def _restore_ai_focus(self, seq: int) -> bool:
+        if seq == self._realign_seq and self.get_visible():
+            self._textview.grab_focus()
+        return False
+
+    def _schedule_niri_realign(self, *, opened: bool, refocus_ai: bool = True, delay_s: float = 0.09) -> None:
+        if os.environ.get("NC_UI_OFFSCREEN") == "1" or not os.environ.get("NIRI_SOCKET"):
+            return
+        self._realign_seq += 1
+        seq = self._realign_seq
+        side = str((self._cfg.get("ui") or {}).get("column_side") or "right").strip().lower()
+        out_name = self._last_output_name or None
+        prev_id = self._prev_niri_win_id
+
+        def _worker() -> None:
+            if delay_s > 0:
+                time.sleep(delay_s)
+            if seq != self._realign_seq:
+                return
+            did_focus = probe.realign_niri_viewport_after_push(
+                opened=opened,
+                side=side,
+                prev_win_id=prev_id,
+                output_name=out_name,
+                delay_s=0.0,
+            )
+            if seq == self._realign_seq and refocus_ai and did_focus and self.get_visible():
+                GLib.idle_add(self._restore_ai_focus, seq)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def _clear_exclusive_zone(self) -> None:
         self._target_excl_zone = 0
         if HAS_LAYER_SHELL and os.environ.get("NC_UI_OFFSCREEN") != "1" and GtkLayerShell.is_layer_window(self):
             if self._last_excl_zone != 0:
                 GtkLayerShell.set_exclusive_zone(self, 0)
-                self._last_excl_zone = 0
+            self._last_excl_zone = -1
+            self._last_anchor_sig = None
 
     def _on_window_unmap(self) -> None:
         self._cancel_drag(save_if_active=False)
         self._clear_exclusive_zone()
 
-    def _on_size_allocated(self) -> None:
-        pass
+    def _on_size_allocated(self, _w=None, alloc=None) -> None:
+        if (
+            not self.get_visible()
+            or self._drag_kind
+            or not HAS_LAYER_SHELL
+            or os.environ.get("NC_UI_OFFSCREEN") == "1"
+            or not GtkLayerShell.is_layer_window(self)
+        ):
+            return
+        ui = self._cfg["ui"]
+        if str(ui.get("window_mode") or "column") != "column" or not self._tiled_push_enabled():
+            return
+        alloc_w = int(alloc.width) if alloc is not None else int(self.get_allocated_width())
+        if alloc_w <= 60:
+            return
+        real_zone = max(360, alloc_w)
+        self._target_excl_zone = real_zone
+        if real_zone != self._last_excl_zone:
+            GtkLayerShell.set_exclusive_zone(self, real_zone)
+            self._last_excl_zone = real_zone
 
     def _sync_exclusive_zone_after_map(self) -> bool:
         if self.get_visible():
             self._apply_window_geometry(for_show=True, defer_excl=False)
+            self._on_size_allocated()
         return False
 
     def _show_wing_widgets(self) -> None:
@@ -2226,19 +2339,34 @@ class AiChatWindow(Gtk.Window):
         self._split_handle.show()
 
     def present_chat(self) -> None:
+        was_visible = self.get_visible()
+        mon, _, _, out_name = _resolve_focused_output_info()
+        if out_name:
+            self._last_output_name = out_name
         _install_css()
         self._cfg = load_ai_cfg()
-        mon, _, _ = _resolve_focused_monitor()
+        push_en = self._tiled_push_enabled(fresh=True)
+        if (
+            not was_visible
+            and str(self._cfg["ui"].get("window_mode") or "column") == "column"
+            and push_en
+        ):
+            wid = probe.get_niri_active_window_id(self._last_output_name or None)
+            if wid is not None:
+                self._prev_niri_win_id = wid
+            side = str((self._cfg.get("ui") or {}).get("column_side") or "right").strip().lower()
+            probe.prepare_niri_viewport_for_push(side=side, output_name=self._last_output_name or None)
         if (
             HAS_LAYER_SHELL
             and os.environ.get("NC_UI_OFFSCREEN") != "1"
             and GtkLayerShell.is_layer_window(self)
-            and not self.get_visible()
+            and not was_visible
             and mon is not None
         ):
             GtkLayerShell.set_monitor(self, mon)
             self._last_monitor = mon
             self._last_anchor_sig = None
+            self._last_excl_zone = -1
         self._pack_horizontal_layout()
         self._apply_window_geometry(for_show=True)
         self._root_hbox.show()
@@ -2257,17 +2385,26 @@ class AiChatWindow(Gtk.Window):
         GLib.idle_add(self._sync_exclusive_zone_after_map)
 
     def hide_chat(self, hide_bar_drawer: bool = False) -> None:
+        was_pushing = self._is_niri_push_active()
+        if was_pushing:
+            wid = probe.get_niri_active_window_id(self._last_output_name or None)
+            if wid is not None:
+                self._prev_niri_win_id = wid
         self._cancel_drag(save_if_active=False)
         self._close_popover()
         self._clear_exclusive_zone()
         self.hide()
         if hide_bar_drawer:
             self._bar_drawer.hide()
+        if was_pushing:
+            self._schedule_niri_realign(opened=False, refocus_ai=False)
 
     def _apply_window_geometry(self, *, for_show: bool | None = None, defer_excl: bool = False) -> None:
         ui = self._cfg["ui"]
         td = self._cfg["tmux_drawer"]
-        mon, mon_w, mon_h = _resolve_focused_monitor()
+        mon, mon_w, mon_h, out_name = _resolve_focused_output_info()
+        if out_name and not self.get_visible():
+            self._last_output_name = out_name
         _, outer_m = get_layout_margins()
         wm = str(ui.get("window_mode") or "column")
         side = str(ui.get("column_side") or "right").strip().lower()
@@ -2283,8 +2420,8 @@ class AiChatWindow(Gtk.Window):
             self._wing_visible = False
 
         if self._wing_visible:
-            max_wing_w = max(340, max_total_w - chat_w - 12)
-            wing_w = max(340, min(int(td.get("width_px", 660)), max_wing_w))
+            max_wing_w = max(420, max_total_w - chat_w - 12)
+            wing_w = max(420, min(int(td.get("width_px", 660)), max_wing_w))
             self._wing_widget.set_size_request(wing_w, -1)
             self._show_wing_widgets()
             self._chat_handle.show()
@@ -2353,10 +2490,8 @@ class AiChatWindow(Gtk.Window):
                 GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, left_m)
             self._last_anchor_sig = anchor_sig
 
-        if not is_vis or wm != "column" or not ui.get("column_push_niri", False):
+        if not is_vis or wm != "column" or not self._tiled_push_enabled():
             zone = 0
-        elif self._wing_visible and not td.get("wing_push_niri", False):
-            zone = chat_w + 6
         else:
             zone = total_w
         self._target_excl_zone = zone
@@ -3135,21 +3270,40 @@ def launch_or_ipc(
             win._anchor_x = ax
         fm = msg.get("force_mode", "")
         if fm in ("column", "popup"):
+            was_push = win._is_niri_push_active()
             win._cfg = load_ai_cfg()
-            win._cfg["ui"]["window_mode"] = fm
-            save_ai_cfg(win._cfg)
+            push_en = win._tiled_push_enabled(fresh=True)
+            if win.get_visible() and fm == "column" and push_en and not was_push:
+                side = str((win._cfg.get("ui") or {}).get("column_side") or "right").strip().lower()
+                probe.prepare_niri_viewport_for_push(side=side, output_name=win._last_output_name or None)
+            if win._cfg["ui"].get("window_mode") != fm:
+                win._cfg["ui"]["window_mode"] = fm
+                save_ai_cfg(win._cfg)
             win._apply_window_geometry()
+            win._refresh_composer_controls()
+            is_push = win._is_niri_push_active()
+            if win.get_visible() and was_push and not is_push:
+                win._schedule_niri_realign(opened=False, refocus_ai=True)
         if act == "close":
             win.hide_chat(hide_bar_drawer=True)
         elif act == "reload_layout":
             _install_css()
+            was_push = win._is_niri_push_active()
             win._cfg = load_ai_cfg()
+            push_en = win._tiled_push_enabled(fresh=True)
             if win.get_visible():
+                wm = str(win._cfg["ui"].get("window_mode") or "column")
+                is_push = (wm == "column") and push_en
+                if is_push and not was_push:
+                    side = str((win._cfg.get("ui") or {}).get("column_side") or "right").strip().lower()
+                    probe.prepare_niri_viewport_for_push(side=side, output_name=win._last_output_name or None)
                 win._pack_horizontal_layout()
                 win._apply_window_geometry(for_show=True)
                 win._rebuild_messages()
                 win._refresh_composer_controls()
                 win._schedule_composer_height()
+                if was_push and not is_push:
+                    win._schedule_niri_realign(opened=False, refocus_ai=False)
             if win._bar_drawer.get_visible():
                 win._bar_drawer._apply_geometry()
         elif act == "tmux":
@@ -3197,8 +3351,17 @@ def launch_or_ipc(
 
     threading.Thread(target=_ipc_loop, daemon=True).start()
     GLib.idle_add(_apply_ipc, payload)
-    signal.signal(signal.SIGTERM, lambda *_: Gtk.main_quit())
-    signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
+    try:
+        from gi.repository import GLibUnix
+        _unix_sig_add = GLibUnix.signal_add
+    except (ImportError, AttributeError):
+        _unix_sig_add = getattr(GLib, "unix_signal_add", None)
+    if callable(_unix_sig_add):
+        _unix_sig_add(GLib.PRIORITY_HIGH, signal.SIGTERM, lambda *_: (Gtk.main_quit(), False)[1])
+        _unix_sig_add(GLib.PRIORITY_HIGH, signal.SIGINT, lambda *_: (Gtk.main_quit(), False)[1])
+    else:
+        signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(Gtk.main_quit))
+        signal.signal(signal.SIGINT, lambda *_: GLib.idle_add(Gtk.main_quit))
     try:
         Gtk.main()
     finally:

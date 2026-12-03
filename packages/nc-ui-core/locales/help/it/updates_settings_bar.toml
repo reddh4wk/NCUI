@@ -371,6 +371,16 @@ title = "Disattiva Popup Scorciatoie all'Avvio"
 short = "Non apre automaticamente le scorciatoie al login Niri (puoi sempre richiamarlo con Super+Shift+H o dalla barra di stato)."
 verbose = "Imposta `[general] show_hotkeys_at_startup = false`. L'apertura manuale (`nc-ctl toggle hotkeys` senza `--startup`) resta attiva su tutti gli schermi."
 
+["cc_set:tiled_push:0"]
+title = "Pannelli Laterali in Overlay Flottante"
+short = "Mostra sia il Control Center che la colonna laterale NC-AI (+ ala tmux) sopra le finestre aperte senza ridimensionare il workspace Niri."
+verbose = "Imposta `[control_center] push_niri = false` (`exclusive_zone = 0`), lasciando intatte le colonne sotto i pannelli."
+
+["cc_set:tiled_push:1"]
+title = "Pannelli Laterali in Tiled Push (Niri)"
+short = "Riserva spazio esclusivo Niri sia per il Control Center che per la colonna laterale NC-AI (+ ala tmux) affiancandoli alle finestre senza sovrapposizioni."
+verbose = "Imposta `[control_center] push_niri = true` (`exclusive_zone` sincronizzata alla larghezza reale) e riallinea automaticamente le colonne Niri."
+
 ["cc_set:super_focus:1"]
 title = "Attiva Focus Barra col Tasto Super"
 short = "Consente di premere e rilasciare il tasto Windows (`Super` -> `F13` tramite `keyd`) per mettere/togliere il focus sulla barra `nc-bar`."

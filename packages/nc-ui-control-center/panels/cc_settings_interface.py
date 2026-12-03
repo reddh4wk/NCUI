@@ -11,6 +11,7 @@ from core.config import (
     get_show_hotkeys_at_startup,
     get_super_bar_focus_enabled,
     get_super_focus_target,
+    get_tiled_push_niri,
 )
 from core.i18n import get_active_language, list_available_languages, t
 from core.state import STATE
@@ -117,6 +118,17 @@ def _build_interface_standard(cc_panel, canvas: Canvas) -> list:
         t("cc_settings.startup_hotkeys"),
         hk_pills,
         right_markup=Txt(t("cc_settings.startup_hotkeys_hint"), role="schema"),
+    )
+
+    push_on = get_tiled_push_niri()
+    push_pills = (
+        f"{SelectPill(t('cc_settings.panel_mode_overlay'), 'cc_set:tiled_push:0', selected=not push_on)} "
+        f"{SelectPill(t('cc_settings.panel_mode_push'), 'cc_set:tiled_push:1', selected=push_on)}"
+    )
+    b.add_kv(
+        t("cc_settings.panel_window_mode"),
+        push_pills,
+        right_markup=Txt(t("cc_settings.panel_window_mode_hint"), role="schema"),
     )
 
     b.add_row(" ")
