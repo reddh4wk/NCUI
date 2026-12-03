@@ -821,6 +821,7 @@ DEFAULT_CONFIG = {
     "control_center": {
         "width_px": 960,
         "side": "right",
+        "push_niri": False,
         "panel_style": "standard",
         "hide_unavailable_settings": False,
         "inner_padding": 10,

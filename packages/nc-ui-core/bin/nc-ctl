@@ -125,6 +125,7 @@ def _print_main_help() -> None:
     ui_help_row("bar <subcmd>", "Control status bar focus, backend, reload, or module signals")
     ui_help_row("wallpaper <subcmd>", "Restore saved wallpapers or run slideshow worker")
     ui_help_row("vault automount", "Auto-mount session-enabled NAS profiles on TRUSTED host")
+    ui_help_row("ai [toggle|tmux|ask]", "Control optional NC-AI Assistant window and tmux drawer")
     ui_help_row("setup [options]", "Provision Niri/NC-Bar configs, check status or restore")
     ui_section("EXAMPLES")
     ui_help_row("nc-ctl settings", "Open Control Center on last active tab")
@@ -264,6 +265,14 @@ def main():
         from core.cli_ui import msg_err
         msg_err("Invalid bar subcommand (focus-toggle|focus-enter|focus-exit|reload|backend|signal <N>|status).")
         sys.exit(2)
+    if cmd == "ai":
+        from core.paths import find_bin
+        nc_ai = find_bin("nc-ai")
+        if not nc_ai:
+            from core.cli_ui import msg_err
+            msg_err("Optional package nc-ai is not installed.")
+            sys.exit(1)
+        os.execv(sys.executable, [sys.executable, nc_ai, *args[1:]])
     if cmd == "vault":
         sub = args[1] if len(args) > 1 else ""
         if sub == "automount":

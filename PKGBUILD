@@ -20,9 +20,11 @@ pkgname=(
     'nc-matrix'
     'nc-win-w365'
     'nc-win-freerdp-teams-redir'
+    'nc-ai'
+    'nc-ai-gemini'
 )
 pkgver=1.0.0
-pkgrel=7
+pkgrel=9
 arch=('x86_64')
 url='https://github.com/reddh4wk/ncui'
 license=('MIT')
@@ -398,4 +400,39 @@ package_nc-win-freerdp-teams-redir() {
 
     install -d "$pkgdir/usr/lib/ncui/onnxruntime"
     cp -a "$_stage/onnxruntime/." "$pkgdir/usr/lib/ncui/onnxruntime/"
+}
+
+package_nc-ai() {
+    arch=('any')
+    groups=('ncui-extras')
+    pkgdesc='NC-UI provider-agnostic AI system assistant core, Control Center panel, nc-bar plugin & isolated tmux lanes'
+    depends=("${NC_DEPS_AI[@]}")
+    optdepends=("${NC_OPTDEPS_AI[@]}")
+
+    local _aisrc="$startdir/packages/nc-ui-tools/nc-ai"
+
+    install -Dm755 "$_aisrc/bin/nc-ai" "$pkgdir/usr/bin/nc-ai"
+
+    _install_py_dir "$_aisrc/core" "core"
+    _install_py_dir "$_aisrc/panels" "panels"
+    _compile_pkg_py
+
+    install -d "$pkgdir/usr/share/ncui/plugins"
+    ln -s "/usr/lib/ncui/panels/plugin_ai.py" "$pkgdir/usr/share/ncui/plugins/plugin_ai.py"
+
+    install -d "$pkgdir/usr/share/ncui/ai/skills"
+    install -m644 "$_aisrc/share/ai/skills"/*.md "$pkgdir/usr/share/ncui/ai/skills/"
+
+    install -d "$pkgdir/usr/share/ncui/ai_providers"
+}
+
+package_nc-ai-gemini() {
+    arch=('any')
+    groups=('ncui-extras')
+    pkgdesc='Google Gemini provider plugin for NC-UI AI Assistant (auto-updating model catalog, Thinking, Vision, Voice & Deep Research)'
+    depends=("${NC_DEPS_AI_GEMINI[@]}")
+
+    local _gsrc="$startdir/packages/nc-ui-tools/nc-ai-gemini"
+    install -Dm644 "$_gsrc/share/ai/providers/gemini.py" \
+        "$pkgdir/usr/share/ncui/ai_providers/gemini.py"
 }

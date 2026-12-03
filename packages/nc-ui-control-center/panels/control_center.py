@@ -42,8 +42,8 @@ _ALL_SECTION_BLUEPRINTS = {
     "datetime":        {"icon": "\uf017", "tabs": ["time", "calendar"]},
     "updates":         {"icon": "\uf0aa", "tabs": ["pacman", "aur", "flatpak", "orphans"]},
     "auth":            {"icon": "\uf023", "tabs": ["tpm", "keys", "polkit", "usbguard", "sudoers", "boot"]},
-    "telemetry":       {"icon": "\uf0ad", "tabs": ["recovery", "snapshots", "vault", "backups"]},
-    "windows":         {"icon": "\uf17a", "tabs": ["w365"]},
+    "telemetry":       {"icon": "\uf1da", "tabs": ["recovery", "snapshots", "vault", "backups"]},
+    "windows":         {"icon": "\uf0ad", "tabs": ["w365", "ai"]},
     "settings":        {"icon": "\uf013", "tabs": ["interface", "notifications", "terminal"]},
 }
 
@@ -118,6 +118,7 @@ _ENGINES = [
     ("network", "handle_cc_network_link", "handle_cc_network_prompt"),
     ("bar", "handle_cc_bar_link", "handle_cc_bar_prompt"),
     ("windows", "handle_cc_windows_link", "handle_cc_windows_prompt"),
+    ("ai", "handle_cc_ai_link", "handle_cc_ai_prompt"),
 ]
 
 _AVAILABLE_ENGINES: dict[str, bool] = {}
@@ -167,6 +168,7 @@ _CC_LIVE_REFRESH_MS: dict[tuple[str, str], int] = {
     ("auth", "usbguard"): 3000,
     ("auth", "sudoers"): 5000,
     ("windows", "w365"): 3000,
+    ("windows", "ai"): 2500,
 }
 
 
@@ -314,6 +316,8 @@ class ControlCenterPanel(BasePanel):
             self._clear_active_tui_focus()
         if sec_id == "waybar":
             sec_id = "bar"
+        elif sec_id == "tools":
+            sec_id = "windows"
         bps = discover_section_blueprints()
         if sec_id not in bps:
             raise ValueError(f"Unknown Control Center section: {sec_id!r}")

@@ -16,6 +16,7 @@ hide_unavailable_settings = false
 panel_style = "standard"
 width_px = 960
 side = "right" # "left" or "right"
+push_niri = false # false = floating overlay, true = tiled push (Niri exclusive zone)
 inner_padding = 10
 outer_margin = 4
 

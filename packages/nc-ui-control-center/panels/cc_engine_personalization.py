@@ -1891,6 +1891,14 @@ def handle_cc_personalization_link(cc_panel, uri: str) -> bool:
         if cc_panel and cc_panel.shell and hasattr(cc_panel.shell, "apply_layout_margins"):
             cc_panel.shell.apply_layout_margins()
         _set_pers_fb(True, t("cc_personalization.fb_cc_width", p0=w_px))
+    elif act.startswith("cc_push:"):
+        push_on = (act.split(":", 1)[1].strip() == "1")
+        _update_toml_key_in_section("control_center", "push_niri", "true" if push_on else "false")
+        CONFIG.setdefault("control_center", {})["push_niri"] = push_on
+        if cc_panel and cc_panel.shell and hasattr(cc_panel.shell, "apply_layout_margins"):
+            cc_panel.shell.apply_layout_margins()
+        lbl = t("cc_personalization.cc_layout_push") if push_on else t("cc_personalization.cc_layout_overlay")
+        _set_pers_fb(True, t("cc_personalization.fb_cc_push", p0=lbl))
     elif act.startswith("bar_pos:"):
         pos = act.split(":", 1)[1].strip().lower()
         if pos not in ("top", "bottom"):

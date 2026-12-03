@@ -81,7 +81,7 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
     sess_box.add_row(" ")
     if sess["upn"]:
         host_s = f" · {sess['host']}" if sess["host"] else ""
-        acc_val = Txt(canvas.truncate_plain(f"{sess['upn']}{host_s}", max(32, cols - 20)), role="focus_val")
+        acc_val = Txt(canvas.truncate_plain(f"{sess['upn']}{host_s}", max(28, cols - 34)), role="focus_val")
     else:
         acc_val = Txt(t("cc_w365.not_signed"), role="schema")
     sess_box.add_kv(t("cc_w365.kv_account"), acc_val, key_width=15)
@@ -131,6 +131,7 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
         acts.append(ActionBtn(t("cc_w365.btn_logout"), "cc_w365:logout", tone="danger_soft"))
     sess_box.add_kv(t("cc_w365.kv_actions"), " ".join(acts), key_width=15)
     sess_box.add_row(" ")
+    sess_box.set_side_emblem("\uf17a", label=t("cc_w365.emblem_w365"), role="schema", max_rows=5.8)
 
     # --- Card 2: Monitor Topology & Dedicated TTY ---
     mode_pills = (

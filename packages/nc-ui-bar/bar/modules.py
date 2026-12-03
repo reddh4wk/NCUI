@@ -184,7 +184,7 @@ def _run_bar_command(cmd_str: str, widget: Gtk.Widget, via_kbd: bool = False) ->
         nc_ctl = find_bin("nc-ctl") or os.path.join(CORE_ROOT, "bin", "nc-ctl")
         args = [sys.executable, nc_ctl] + tokens[1:]
         sub = tokens[1] if len(tokens) > 1 else ""
-        if sub in ("popup", "settings"):
+        if sub in ("popup", "settings", "ai"):
             if "--x" not in tokens:
                 cx = _widget_anchor_x(widget)
                 if cx is not None and cx > 0:

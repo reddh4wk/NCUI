@@ -116,6 +116,7 @@ DEFAULT_PANEL_TO_BAR_MODULE = {
     "kb_layout": "custom/kb_layout",
     "storage": "custom/storage",
     "w365": "custom/w365",
+    "ai": "custom/ai",
 }
 
 _LINK_TAG_RE = re.compile(r"</?a\b[^>]*>", re.IGNORECASE)
@@ -884,6 +885,12 @@ class ShellWindow(Gtk.Window):
                         cs.sendall(b'{"cmd": "focus-enter", "target": ""}\n')
             except Exception:
                 pass
+        if HAS_LAYER_SHELL and self.mode == "settings" and os.environ.get("NC_UI_OFFSCREEN") != "1":
+            try:
+                if GtkLayerShell.is_layer_window(self):
+                    GtkLayerShell.set_exclusive_zone(self, 0)
+            except Exception:
+                pass
         Gtk.main_quit()
 
     def _init_layer_shell(self) -> None:
@@ -919,6 +926,7 @@ class ShellWindow(Gtk.Window):
                 GtkLayerShell.Edge.LEFT if is_left else GtkLayerShell.Edge.RIGHT,
                 scr_margin,
             )
+            self._apply_cc_exclusive_zone()
             return
 
         if is_centered:
@@ -937,6 +945,19 @@ class ShellWindow(Gtk.Window):
         GtkLayerShell.set_anchor(self, v_edge, True)
         GtkLayerShell.set_margin(self, v_edge, gap_top)
         self._apply_dynamic_anchor()
+
+    def _apply_cc_exclusive_zone(self) -> None:
+        if not HAS_LAYER_SHELL or self.mode != "settings" or os.environ.get("NC_UI_OFFSCREEN") == "1":
+            return
+        cc_cfg = CONFIG.get("control_center", {})
+        if bool(cc_cfg.get("push_niri", False)):
+            _, outer_mar = get_layout_margins()
+            _mon, mon_w, _mon_h = self._resolve_target_monitor()
+            max_zone = max(640, mon_w - (2 * outer_mar) - 120)
+            zone_w = max(640, min(int(self._get_cc_target_width_px()), max_zone))
+            GtkLayerShell.set_exclusive_zone(self, zone_w)
+        else:
+            GtkLayerShell.set_exclusive_zone(self, 0)
 
     def _apply_dynamic_anchor(self, actual_win_w: int = None) -> None:
         if not HAS_LAYER_SHELL or self.mode == "settings" or self._is_centered_overlay() or os.environ.get("NC_UI_OFFSCREEN") == "1":
@@ -1349,19 +1370,25 @@ class ShellWindow(Gtk.Window):
             if getattr(self, "main_hbox", None) is not None:
                 self.main_hbox.set_spacing(hbox_gap)
             self.bar_look = get_bar_look()
+            cc_cols = self._compute_cc_content_cols()
+            self.content_canvas.set_cols(cc_cols)
+            target_w = self._get_cc_target_width_px()
+            uses_ls_h = self._uses_layer_shell_cc_height()
+            target_h = -1 if uses_ls_h else self._get_cc_target_height_px()
+            self.set_size_request(target_w, target_h)
+            if uses_ls_h:
+                self.resize(target_w, 1)
             if HAS_LAYER_SHELL and os.environ.get("NC_UI_OFFSCREEN") != "1":
                 _, outer_mar = get_layout_margins()
                 side = str(CONFIG.get("control_center", {}).get("side", "right")).strip().lower()
                 is_left = (side == "left")
+                GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.LEFT, is_left)
+                GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.RIGHT, not is_left)
+                GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, outer_mar if is_left else 0)
+                GtkLayerShell.set_margin(self, GtkLayerShell.Edge.RIGHT, 0 if is_left else outer_mar)
                 GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, outer_mar)
                 GtkLayerShell.set_margin(self, GtkLayerShell.Edge.BOTTOM, outer_mar)
-                GtkLayerShell.set_margin(
-                    self,
-                    GtkLayerShell.Edge.LEFT if is_left else GtkLayerShell.Edge.RIGHT,
-                    outer_mar,
-                )
-            cc_cols = self._compute_cc_content_cols()
-            self.content_canvas.set_cols(cc_cols)
+                self._apply_cc_exclusive_zone()
             self._last_nav_height_px = -1
             self._last_nav_state = None
             self._nav_sized = False
@@ -1379,6 +1406,12 @@ class ShellWindow(Gtk.Window):
         self._adjust_scroll_height()
 
     def _on_shell_destroy(self, _widget) -> None:
+        if HAS_LAYER_SHELL and self.mode == "settings" and os.environ.get("NC_UI_OFFSCREEN") != "1":
+            try:
+                if GtkLayerShell.is_layer_window(self):
+                    GtkLayerShell.set_exclusive_zone(self, 0)
+            except Exception:
+                pass
         try:
             from core.privileges import is_sudo_session_unlocked, lock_sudo_session
             if is_sudo_session_unlocked():

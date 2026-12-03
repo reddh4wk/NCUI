@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 
-_PACKAGE_MARKERS = ("core", "ui", "panels", "bin", "config", "locales", "libexec", "utils", "assets")
+_PACKAGE_MARKERS = ("core", "ui", "panels", "bin", "config", "locales", "libexec", "utils", "assets", "share")
 
 
 def _find_monorepo_root(start_file: str | None = None) -> str:

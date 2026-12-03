@@ -68,6 +68,8 @@ NC_DEPS_META=(
 NC_OPTDEPS_META=(
     'nc-win-w365: Windows 365 Cloud PC client, RDP monitor topology & dedicated TTY mode (group: nc-windows)'
     'nc-win-freerdp-teams-redir: Microsoft Teams VDI WebRTC media redirection & AI background effects (group: nc-windows)'
+    'nc-ai: Provider-agnostic AI system assistant core, side column/popup UI, nc-bar plugin & isolated tmux lanes'
+    'nc-ai-gemini: Google Gemini provider plugin for nc-ai (live auto-syncing models, Thinking, Vision, Voice & Deep Research)'
 )
 
 # ------------------------------------------------------------------------------
@@ -379,6 +381,27 @@ NC_DEPS_WIN_TEAMS_REDIR=(
 NC_OPTDEPS_WIN_TEAMS_REDIR=(
     'onnxruntime-opt-cuda: optional NVIDIA CUDA GPU acceleration for Teams VDI background effects'
     'onnxruntime-cpu: optional system ONNX Runtime override'
+)
+
+# ------------------------------------------------------------------------------
+# 17. `nc-ai` + `nc-ai-gemini` — Assistente AI Modulare + Provider Google Gemini
+# ------------------------------------------------------------------------------
+NC_DEPS_AI=(
+    'nc-ui-core'   # Runtime UI kit, GTK3/LayerShell, EmbeddedTuiWidget, i18n — OBBLIGATORIA
+    'tmux'         # Server tmux privato isolato per tutte le corsie di esecuzione osservabili — OBBLIGATORIA
+    'bubblewrap'   # Sandbox kernel `bwrap` (devpts privato, blocco socket/display, --ro-bind in RO) — OBBLIGATORIA
+    'openssh'      # Client SSH interattivo nelle corsie tmux per host remoti — OBBLIGATORIA
+    'wl-clipboard' # `wl-copy` / `wl-paste` (testo e immagini PNG in clipboard) — OBBLIGATORIA
+)
+NC_OPTDEPS_AI=(
+    'nc-ai-gemini: Google Gemini provider plugin (auto-updating model catalog, Thinking, Search, Vision, Voice STT & Deep Research)'
+    'pipewire-audio: pw-record voice dictation for AI composer microphone input'
+    'grim: Wayland screen region capture for multimodal Vision attachments'
+    'slurp: interactive Wayland region selection for screen capture'
+    'ghostty: external terminal for popping out AI tmux lanes (or kitty/foot/alacritty)'
+)
+NC_DEPS_AI_GEMINI=(
+    'nc-ai'        # Core assistente AI, worker daemon, SQLite catalog & UI — OBBLIGATORIA
 )
 
 # ==============================================================================
