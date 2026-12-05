@@ -1,5 +1,5 @@
 * {
-    font-family: 'Courier', monospace, 'Font Awesome 6 Free', 'Font Awesome 6 Brands', 'Symbols Nerd Font';
+    font-family: 'Courier', 'DejaVu Sans Mono', 'Liberation Mono', monospace, 'Symbols Nerd Font';
     font-size: 13px;
     font-weight: 600;
 }
@@ -99,28 +99,12 @@ tooltip {
 #clock,
 #cpu,
 #memory,
-#custom-telegram,
-#custom-cliphist,
-#custom-screenshot,
-#custom-settings,
-#custom-desktop,
-#custom-audio,
-#custom-netcycle,
-#custom-cpu,
-#custom-ram,
-#custom-gpu,
-#custom-ups,
-#custom-printers,
-#custom-calendar,
-#custom-notifications,
-#custom-session,
-#custom-kb_layout,
-#custom-spotify,
 .module-nc {
     padding: 0 16px;
     margin: 3px 4px;
     border-radius: 50px;
     color: #e0dce8;
+    font-weight: 600;
     background-image: none;
     background-color: rgba(23, 20, 29, 0.62);
     transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
@@ -129,44 +113,10 @@ tooltip {
 #clock:hover,
 #cpu:hover,
 #memory:hover,
-#custom-telegram:hover,
-#custom-cliphist:hover,
-#custom-screenshot:hover,
-#custom-settings:hover,
-#custom-desktop:hover,
-#custom-audio:hover,
-#custom-netcycle:hover,
-#custom-cpu:hover,
-#custom-ram:hover,
-#custom-gpu:hover,
-#custom-ups:hover,
-#custom-printers:hover,
-#custom-calendar:hover,
-#custom-notifications:hover,
-#custom-session:hover,
-#custom-kb_layout:hover,
-#custom-spotify:hover,
 .module-nc:hover,
 widget>box:hover>#clock,
 widget>box:hover>#cpu,
 widget>box:hover>#memory,
-widget>box:hover>#custom-telegram,
-widget>box:hover>#custom-cliphist,
-widget>box:hover>#custom-screenshot,
-widget>box:hover>#custom-settings,
-widget>box:hover>#custom-desktop,
-widget>box:hover>#custom-audio,
-widget>box:hover>#custom-netcycle,
-widget>box:hover>#custom-cpu,
-widget>box:hover>#custom-ram,
-widget>box:hover>#custom-gpu,
-widget>box:hover>#custom-ups,
-widget>box:hover>#custom-printers,
-widget>box:hover>#custom-calendar,
-widget>box:hover>#custom-notifications,
-widget>box:hover>#custom-session,
-widget>box:hover>#custom-kb_layout,
-widget>box:hover>#custom-spotify,
 widget>box:hover>.module-nc {
     background-image: none;
     background-color: rgba(55, 50, 50, 0.71);
@@ -176,9 +126,9 @@ widget>box:hover>.module-nc {
 
 #window {
     color: #e0dce8;
-    font-weight: bold;
+    font-weight: 600;
     padding: 0 16px;
-    margin: 2px 4px;
+    margin: 3px 4px;
     border-radius: 50px;
 }
 
@@ -199,18 +149,7 @@ widget>box:hover>.module-nc {
     opacity: 0;
 }
 
-#custom-audio,
-#custom-netcycle,
-#custom-cpu,
-#custom-ram,
-#custom-gpu,
-#custom-ups,
-#custom-printers {
-    font-weight: bold;
-}
-
 #custom-calendar {
-    font-weight: bold;
     margin: 3px 10px;
 }
 
@@ -274,14 +213,15 @@ widget>box:hover>.module-nc {
     box-shadow: inset 0 0 0 1px rgba(255, 184, 0, 0.48), inset 0 0 4px 0 rgba(255, 184, 0, 0.25);
 }
 
+.module-nc-media,
 #custom-media {
     color: #e0dce8;
     background: transparent;
     background-color: transparent;
     box-shadow: none;
-    font-weight: bold;
+    font-weight: 600;
     padding: 0 16px;
-    margin: 2px 4px;
+    margin: 3px 4px;
 }
 
 @keyframes nc-glow-crit {
@@ -355,6 +295,16 @@ widget>box:hover>.module-nc {
     color: #ffb800;
 }
 
+#custom-disk_sync.flushing {
+    background-color: rgba(255, 184, 0, 0.14);
+    box-shadow: inset 0 0 0 1px rgba(255, 184, 0, 0.34);
+}
+
+#custom-disk_sync.sync-wait {
+    background-color: rgba(255, 184, 0, 0.22);
+    box-shadow: inset 0 0 0 1px rgba(255, 184, 0, 0.56);
+}
+
 #custom-printers.warn {
     color: #ff7b1c;
     background-color: rgba(255, 123, 28, 0.18);
@@ -367,15 +317,11 @@ widget>box:hover>.module-nc {
     background-color: rgba(255, 30, 56, 0.14);
 }
 
+.module-nc-empty,
+.module-nc.module-nc-empty,
+.module-nc-media-empty,
 #custom-media.module-nc-media-empty,
-#custom-gpu.module-nc-empty,
-#custom-gpu.empty,
-#custom-ups.module-nc-empty,
-#custom-ups.empty,
-#custom-printers.module-nc-empty,
-#custom-printers.empty,
-#custom-telegram.module-nc-empty,
-#custom-telegram.empty {
+.module-nc.empty {
     padding: 0;
     margin: 0;
     min-width: 0;

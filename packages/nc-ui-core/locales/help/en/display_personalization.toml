@@ -190,6 +190,10 @@ short = "Clears the monospace font search query in the inline font picker."
 title = "Set Font Size (pt)"
 short = "Changes the base monospace font size (`9pt`–`14pt`) in `theme.toml` and rescales the entire UI grid proportionally."
 
+["cc_pers:ui_scale:*"]
+title = "Set Adaptive Display Scale"
+short = "Selects Wayland/PPI-aware `Auto` scaling or a fixed proportional cell factor (`85%`–`130%`) while preserving column layout."
+
 ["cc_pers:winrad:*"]
 title = "Set Window Border Radius"
 short = "Sets the corner rounding (`0px`–`24px`) of NC-UI Layer-Shell windows and popups."

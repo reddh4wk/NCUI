@@ -24,6 +24,30 @@ from ui.markup import (
     wrap_pango_markup,
 )
 from panels.base import BasePanel
+
+PLUGIN_META = {
+    "module_id": "custom/calendar",
+    "panel_id": "calendar",
+    "icon": "\uf073",
+    "label": {
+        "en": "Clock & Calendar",
+        "it": "Orologio e Calendario",
+    },
+    "desc": {
+        "en": "Status bar clock, week/month schedule popup and local/iCal event reminders",
+        "it": "Orologio barra, popup calendario settimanale/mensile e promemoria locali/iCal",
+    },
+    "default_zone": "modules-center",
+    "default_after": "custom/settings",
+    "bar": {
+        "class": "module-nc",
+        "panel": "calendar",
+        "interval": 1,
+        "tooltip": True,
+        "on-click": "nc-ctl popup calendar",
+        "on-click-right": "nc-ctl settings datetime calendar",
+    },
+}
 from panels.cc_engine_calendar import (
     add_local_event,
     check_and_trigger_reminders,
@@ -132,19 +156,15 @@ class Panel(BasePanel):
     def get_bar_pill(self) -> dict:
         check_and_trigger_reminders()
         now = datetime.datetime.now()
-        font = THEME["typography"]["font_family"]
-        date_s = format_date_it(now.date().isoformat())
-        text = (
-            f"{Txt('\uf017', role='focus')}  <span font_family='{font}'>{Txt(now.strftime('%H:%M:%S'), role='focus')}</span>   "
-            f"{Txt('\uf073', role='focus')}  <span font_family='{font}'>{Txt(date_s, role='focus')}</span>"
-        )
+        date_s = html.escape(format_date_it(now.date().isoformat()))
+        text = f"\uf017 {now.strftime('%H:%M:%S')}  \uf073 {date_s}"
         return {"text": text, "tooltip": "", "class": "module-nc"}
 
     def _nav_cluster(self, expanded: bool, extra_actions: list[str] = None) -> list[str]:
         nav_group = (
             f"{Txt('[', role='structure')}"
             f"{ActionBtn('<', 'cal:prev', tone='neutral', brackets=False)} "
-            f"{ActionBtn('\u2022', 'cal:today', tone='neutral', brackets=False)} "
+            f"{ActionBtn('•', 'cal:today', tone='neutral', brackets=False)} "
             f"{ActionBtn('>', 'cal:next', tone='neutral', brackets=False)}"
             f"{Txt(']', role='structure')}"
         )
@@ -171,7 +191,7 @@ class Panel(BasePanel):
             max_cols=44,
         )
         box.add_row(Txt(t("calendar.compact_weekdays_hdr"), role="schema"))
-        box.add_row(f"  {Txt('\u2500' * 35, role='structure')}   ")
+        box.add_row(f"  {Txt('─' * 35, role='structure')}   ")
         for week in cal_matrix:
             w_str = "  "
             for d in week:
@@ -263,7 +283,7 @@ class Panel(BasePanel):
                 else f"  {StateBadge(False, '', t('calendar.no_ical_feeds'))}"
             )
             sync_b = f"{ActionBtn(t('calendar.sync'), 'cal:sync', tone='neutral')}  " if has_feeds else ""
-            st_right = f"{sync_b}{ActionBtn('\uf013', 'ui:open_settings:datetime:calendar', tone='neutral')}"
+            st_right = f"{sync_b}{ActionBtn('', 'ui:open_settings:datetime:calendar', tone='neutral')}"
         box.add_row(st_left, right_markup=st_right)
 
         cards = [box]
@@ -321,16 +341,16 @@ class Panel(BasePanel):
         insp_id,
         h_start: int,
         day_w: int = _DAY_W,
-    ) -> list[str]:
+    ) -> tuple[list[str], dict]:
         days_s = get_days_short()
         now_hm = datetime.datetime.now()
-        v_sep = Txt("\u2502", role="structure")
-        cross_s = Txt("\u253c", role="structure")
-        dash_day = Txt("\u2500" * day_w, role="structure")
-        rule_row = Txt("\u2500" * _GUTTER_W, role="structure") + cross_s + cross_s.join([dash_day] * 7)
-        dot_day = Txt("\u2508" * day_w, role="structure")
+        v_sep = " "
+        dot_day = " " * day_w
+        rule_row = " " * (_GUTTER_W + 7 * (day_w + 1))
+        v_cols = [_GUTTER_W + i * (day_w + 1) for i in range(7)]
 
         out = []
+        hlines = []
 
         # Row 0: Weekday Headers
         hdr_cells = []
@@ -362,6 +382,7 @@ class Panel(BasePanel):
             hdr_cells.append(exp_canvas.pad_cell(inner_mk, day_w, align="center", truncate=False))
         g_hdr = exp_canvas.pad_cell(Txt(t("calendar.time_hdr"), role="schema"), _GUTTER_W, align="center")
         out.append(g_hdr + v_sep + v_sep.join(hdr_cells))
+        hlines.append({"row": len(out), "x0": "left", "x1": "split", "dashed": False, "alpha": 0.90})
         out.append(rule_row)
 
         can_up = (h_start > 0)
@@ -385,13 +406,14 @@ class Panel(BasePanel):
                 register_scroll_zone(uri_ev, "cal:wscroll", can_up=can_up, can_down=can_down)
                 mk = (
                     f"<a href='{uri_ev}'><span underline='none'>"
-                    f"{Txt('\u2022 ', role=b_role)}{Txt(t_p, role='focus')}"
+                    f"{Txt('• ', role=b_role)}{Txt(t_p, role='focus')}"
                     f"{Txt(' ' + extra, role='attention') if extra else ''}"
                     f"</span></a>"
                 )
                 all_cells.append(exp_canvas.pad_cell(mk, day_w, align="left", truncate=False))
         g_all = exp_canvas.pad_cell(Txt(t("calendar.all_day_short"), role="schema"), _GUTTER_W, align="center")
         out.append(g_all + v_sep + v_sep.join(all_cells))
+        hlines.append({"row": len(out), "x0": "left", "x1": "split", "dashed": False, "alpha": 0.90})
         out.append(rule_row)
 
         # Precompute timed spans per day
@@ -423,7 +445,7 @@ class Panel(BasePanel):
             g_lbl = f"\u25b8{hr:02d}:00" if is_cur_hr else f" {hr:02d}:00"
             g_top = (
                 f"<a href='{g_uri}'><span underline='none'>"
-                f"{Txt(g_lbl.ljust(_GUTTER_W)[:_GUTTER_W], role='attention' if is_cur_hr else 'schema')}"
+                f"{exp_canvas.pad_cell(Txt(g_lbl, role='attention' if is_cur_hr else 'schema'), _GUTTER_W)}"
                 f"</span></a>"
             )
             if h_idx == 0 and before_cnt > 0:
@@ -434,7 +456,9 @@ class Panel(BasePanel):
                 g_mid = " " * _GUTTER_W
 
             row1_cells, row2_cells, row3_cells = [], [], []
-            for iso_d, spans in day_timed:
+            skip_spans = []
+            for d_idx, (iso_d, spans) in enumerate(day_timed):
+                day_cont_past = False
                 starting = [(st, et, e) for (st, et, e) in spans if h0 <= st < h1]
                 continuing = [(st, et, e) for (st, et, e) in spans if st < h0 and et > h0]
 
@@ -462,7 +486,7 @@ class Panel(BasePanel):
 
                     # Row 2: close block at end hour or keep vertical rail open
                     if cont_past:
-                        r2_mk = f"<a href='{uri_ev}'><span underline='none'>{Txt('\u2502', role=r_col)}</span></a>"
+                        r2_mk = f"<a href='{uri_ev}'><span underline='none'>{Txt('│', role=r_col)}</span></a>"
                     else:
                         end_hm = ev.get("end_time", "")
                         if end_hm and not end_hm.endswith(":00") and et < h1:
@@ -474,6 +498,7 @@ class Panel(BasePanel):
 
                     # Row 3: bridge vertically if continues past h1, else dashed separator
                     if cont_past:
+                        day_cont_past = True
                         row3_cells.append(exp_canvas.pad_cell(Txt("\u2502", role=r_col), day_w, truncate=False))
                     else:
                         row3_cells.append(dot_day)
@@ -489,12 +514,12 @@ class Panel(BasePanel):
                     tm1 = e1["start_time"][:5]
                     tm2 = e2["start_time"][:5]
                     t1_s = exp_canvas.truncate_plain(e1["title"], max(2, day_w - 8))
-                    mk1 = f"<a href='{u1}'><span underline='none'>{Txt('\u2022 ', role=r1_col)}{Txt(tm1 + ' ', role='val')}{Txt(t1_s, role='focus')}</span></a>"
+                    mk1 = f"<a href='{u1}'><span underline='none'>{Txt('• ', role=r1_col)}{Txt(tm1 + ' ', role='val')}{Txt(t1_s, role='focus')}</span></a>"
                     extra = f"+{len(starting) - 2}" if len(starting) > 2 else ""
                     t2_s = exp_canvas.truncate_plain(e2["title"], max(2, day_w - 8 - (len(extra) + 1 if extra else 0)))
                     mk2 = (
                         f"<a href='{u2}'><span underline='none'>"
-                        f"{Txt('\u2022 ', role=r2_col)}{Txt(tm2 + ' ', role='val')}{Txt(t2_s, role='focus')}"
+                        f"{Txt('• ', role=r2_col)}{Txt(tm2 + ' ', role='val')}{Txt(t2_s, role='focus')}"
                         f"{Txt(' ' + extra, role='attention') if extra else ''}"
                         f"</span></a>"
                     )
@@ -502,6 +527,7 @@ class Panel(BasePanel):
                     row2_cells.append(exp_canvas.pad_cell(mk2, day_w, truncate=False))
                     cont_ev = next(((st, et, e) for (st, et, e) in (continuing + starting) if et > h1), None)
                     if cont_ev is not None:
+                        day_cont_past = True
                         rc = "intent" if (insp_id is not None and str(cont_ev[2]["id"]) == str(insp_id)) else "vitality"
                         row3_cells.append(exp_canvas.pad_cell(Txt("\u2502", role=rc), day_w, truncate=False))
                     else:
@@ -523,7 +549,7 @@ class Panel(BasePanel):
                     ov_s = f"+{len(continuing)}" if continuing else ""
                     r1_mk = (
                         f"<a href='{uri_ev}'><span underline='none'>"
-                        f"{Txt('\u256d ', role=r_col)}{Txt(tm_rng, role='val')}"
+                        f"{Txt('╭ ', role=r_col)}{Txt(tm_rng, role='val')}"
                         f"{Txt(' ' + ov_s, role='attention') if ov_s else ''}"
                         f"</span></a>"
                     )
@@ -537,6 +563,7 @@ class Panel(BasePanel):
                     row1_cells.append(exp_canvas.pad_cell(r1_mk, day_w, truncate=False))
                     row2_cells.append(exp_canvas.pad_cell(r2_mk, day_w, truncate=False))
                     if cont_past:
+                        day_cont_past = True
                         row3_cells.append(exp_canvas.pad_cell(Txt("\u2502", role=r_col), day_w, truncate=False))
                     else:
                         row3_cells.append(dot_day)
@@ -549,25 +576,43 @@ class Panel(BasePanel):
                     row2_cells.append(blank_click)
                     row3_cells.append(dot_day)
 
+                if day_cont_past:
+                    span_r = v_cols[d_idx + 1] if d_idx < 6 else "split"
+                    skip_spans.append((v_cols[d_idx], span_r))
+
             out.append(g_top + v_sep + v_sep.join(row1_cells))
             out.append(g_mid + v_sep + v_sep.join(row2_cells))
             if h_idx < _VIS_HOURS - 1:
-                g_sep = Txt("\u2508" * _GUTTER_W, role="structure")
-                out.append(g_sep + cross_s + cross_s.join(row3_cells))
+                g_sep = " " * _GUTTER_W
+                hlines.append({
+                    "row": len(out),
+                    "x0": "left",
+                    "x1": "split",
+                    "dashed": True,
+                    "alpha": 0.55,
+                    "skip_spans": skip_spans,
+                })
+                out.append(g_sep + v_sep + v_sep.join(row3_cells))
 
-        return out
+        return out, {
+            "vlines": [{"col": c, "alpha": 0.65} for c in v_cols],
+            "hlines": hlines,
+            "split_alpha": 0.90,
+        }
 
-    def _build_month_left(self, exp_canvas: Canvas, events_by_date: dict, today_iso: str, insp_id, left_w: int = _LEFT_W) -> list[str]:
+    def _build_month_left(self, exp_canvas: Canvas, events_by_date: dict, today_iso: str, insp_id, left_w: int = _LEFT_W) -> tuple[list[str], dict]:
         cal_matrix = calendar.monthcalendar(self.year, self.month)
         days_long = get_days_long()
         cw = max(10, (left_w - 6) // 7)  # 7*17 + 6 = 125 cols exact at 1x
-        v_sep = Txt("\u2502", role="structure")
-        rule = Txt("\u2500" * (cw * 7 + 6), role="structure")
+        v_sep = " "
+        rule = " " * (cw * 7 + 6)
+        v_cols = [i * (cw + 1) + cw for i in range(6)]
 
         out = [
             v_sep.join(exp_canvas.pad_cell(Txt(exp_canvas.truncate_plain(g, cw), role="schema"), cw, align="center") for g in days_long),
             rule,
         ]
+        hlines = [{"row": 1, "x0": "left", "x1": "split", "dashed": False, "alpha": 0.85}]
         n_weeks = len(cal_matrix)
         slots_per_week = 3 if n_weeks <= 5 else 2
         for w_idx, week in enumerate(cal_matrix):
@@ -584,7 +629,7 @@ class Panel(BasePanel):
                 elif iso_d == today_iso:
                     mk = f"<a href='cal:day:{iso_d}'><span underline='none'>{Txt(f' {d:02d}*', role='attention')}{Txt(cnt, role='schema') if cnt else ''}</span></a>"
                 elif evs:
-                    mk = f"<a href='cal:day:{iso_d}'><span underline='none'>{Txt(f' {d:02d}\u00b7', role='vitality')}{Txt(cnt, role='schema')}</span></a>"
+                    mk = f"<a href='cal:day:{iso_d}'><span underline='none'>{Txt(f' {d:02d}·', role='vitality')}{Txt(cnt, role='schema')}</span></a>"
                 else:
                     mk = f"<a href='cal:day:{iso_d}'><span underline='none'>{Txt(f' {d:02d}', role='focus')}</span></a>"
                 num_cells.append(exp_canvas.pad_cell(mk, cw, align="left", truncate=False))
@@ -613,8 +658,13 @@ class Panel(BasePanel):
                         ev_cells.append(" " * cw)
                 out.append(v_sep.join(ev_cells))
             if w_idx < n_weeks - 1:
+                hlines.append({"row": len(out), "x0": "left", "x1": "split", "dashed": False, "alpha": 0.55})
                 out.append(rule)
-        return out
+        return out, {
+            "vlines": [{"col": c, "alpha": 0.55} for c in v_cols],
+            "hlines": hlines,
+            "split_alpha": 0.90,
+        }
 
     def _build_day_inspector_right(
         self,
@@ -627,31 +677,34 @@ class Panel(BasePanel):
         feed_names: dict[str, str],
         target_rows: int,
         right_w: int = _RIGHT_W,
-    ) -> list[str]:
+    ) -> tuple[list[str], list[dict]]:
         inner_w = max(24, right_w - 2)  # 1 space margin left and right
         out = []
+        r_hlines = []
 
         if not initialized:
             out.append(" " + exp_canvas.pad_cell(Txt(t("calendar.setup"), role="focus"), inner_w))
-            out.append(" " + Txt("\u2500" * inner_w, role="structure"))
+            r_hlines.append({"row": len(out), "x0": "split", "x1": "right", "dashed": False, "alpha": 0.85})
+            out.append(" ")
             out.append(" ")
             for wl in wrap_pango_markup(Canvas.escape(t("calendar.calendar_not_initialized_yet")), max_chars=inner_w):
                 out.append(" " + exp_canvas.pad_cell(Txt(html.unescape(wl), role="inactive"), inner_w))
             out.append(" ")
             btn = ActionBtn(t("calendar.initialize_calendar"), "ui:open_settings:datetime:calendar", tone="apply")
             out.append(" " + exp_canvas.pad_cell(btn, inner_w, align="left", truncate=False))
-            return out
+            return out, r_hlines
 
         # Header row: Selected date + quick actions
         hdr_title = f"{format_date_it(self.selected_date)} ({len(sel_events)})"
         add_btn = ActionBtn(t("calendar.add_btn"), "cal:add_start", tone="apply")
-        sync_btn = f" {ActionBtn('\uf021', 'cal:sync', tone='neutral')}" if (mode == "ical" and has_feeds) else ""
+        sync_btn = f" {ActionBtn('', 'cal:sync', tone='neutral')}" if (mode == "ical" and has_feeds) else ""
         cfg_btn = ActionBtn("\uf013", "ui:open_settings:datetime:calendar", tone="neutral")
         r_acts = f"{add_btn}{sync_btn} {cfg_btn}"
         r_acts_w = exp_canvas.measure_cols(r_acts)
         hdr_l = exp_canvas.pad_cell(Txt(exp_canvas.truncate_plain(hdr_title, max(10, inner_w - r_acts_w - 1)), role="focus"), max(10, inner_w - r_acts_w))
         out.append(" " + hdr_l + r_acts + " ")
-        out.append(" " + Txt("\u2500" * inner_w, role="structure"))
+        r_hlines.append({"row": len(out), "x0": "split", "x1": "right", "dashed": False, "alpha": 0.85})
+        out.append(" ")
 
         # Event list for selected day (cap at 10 visible rows to keep inspector generous)
         insp_id = insp_ev["id"] if insp_ev else None
@@ -711,7 +764,8 @@ class Panel(BasePanel):
                     out.append(" " + exp_canvas.pad_cell(ll, inner_w, truncate=False))
 
             if insp_ev.get("description"):
-                out.append(" " + Txt("\u2508" * inner_w, role="structure"))
+                r_hlines.append({"row": len(out), "x0": "split", "x1": "right", "dashed": True, "alpha": 0.55})
+                out.append(" ")
                 desc_lines = _trunc_line_with_urls(insp_ev["description"], inner_w)
                 avail_desc = max(2, target_rows - len(out) - 3)
                 for dl in desc_lines[:avail_desc]:
@@ -719,7 +773,8 @@ class Panel(BasePanel):
 
         while len(out) < max(len(out), target_rows - 2):
             out.append(" ")
-        out.append(" " + Txt("\u2500" * inner_w, role="structure"))
+        r_hlines.append({"row": len(out), "x0": "split", "x1": "right", "dashed": False, "alpha": 0.70})
+        out.append(" ")
         if mode == "local":
             foot_mk = Txt(t("calendar.local_sqlite"), role="schema")
         elif has_feeds:
@@ -727,7 +782,7 @@ class Panel(BasePanel):
         else:
             foot_mk = StateBadge(False, "", t("calendar.no_ical_feeds"))
         out.append(" " + exp_canvas.pad_cell(foot_mk, inner_w, truncate=False))
-        return out
+        return out, r_hlines
 
     def build_cards(self, canvas: Canvas, force_expanded: bool = False) -> list:
         months = get_months()
@@ -794,7 +849,7 @@ class Panel(BasePanel):
         h_last = h_start + _VIS_HOURS - 1
 
         if self.view_mode == "week":
-            left_lines = self._build_week_left(exp_canvas, week_days, events_by_date, today_iso, insp_id, h_start, day_w=day_w)
+            left_lines, grid_spec = self._build_week_left(exp_canvas, week_days, events_by_date, today_iso, insp_id, h_start, day_w=day_w)
             if week_mon.month == week_sun.month:
                 title_s = f"{week_mon.day:02d} \u2013 {week_sun.day:02d} {months_s[week_sun.month].upper()} {week_sun.year} (W{week_mon.isocalendar()[1]:02d})"
             else:
@@ -802,10 +857,10 @@ class Panel(BasePanel):
             extra_acts = [
                 SelectPill(t("calendar.view_week"), "cal:view:week", selected=True),
                 SelectPill(t("calendar.view_month"), "cal:view:month", selected=False),
-                f"{Txt(f'{h_start:02d}:00\u2013{h_last:02d}:00', role='schema')} {ActionBtn('\uf077', 'cal:wscroll:up', tone='neutral')} {ActionBtn('\uf078', 'cal:wscroll:down', tone='neutral')}",
+                f"{Txt(f'{h_start:02d}:00–{h_last:02d}:00', role='schema')} {ActionBtn('', 'cal:wscroll:up', tone='neutral')} {ActionBtn('', 'cal:wscroll:down', tone='neutral')}",
             ]
         else:
-            left_lines = self._build_month_left(exp_canvas, events_by_date, today_iso, insp_id, left_w=left_w)
+            left_lines, grid_spec = self._build_month_left(exp_canvas, events_by_date, today_iso, insp_id, left_w=left_w)
             title_s = f"{months[self.month].upper()} {self.year}"
             extra_acts = [
                 SelectPill(t("calendar.view_week"), "cal:view:week", selected=False),
@@ -813,7 +868,7 @@ class Panel(BasePanel):
             ]
 
         feed_names = get_ical_feed_names()
-        right_lines = self._build_day_inspector_right(
+        right_lines, right_hlines = self._build_day_inspector_right(
             exp_canvas,
             sel_events,
             insp_ev,
@@ -824,6 +879,7 @@ class Panel(BasePanel):
             target_rows=len(left_lines),
             right_w=right_w,
         )
+        grid_spec["hlines"].extend(right_hlines)
 
         box = Box(
             title_s,
@@ -834,7 +890,8 @@ class Panel(BasePanel):
             min_cols=exp_cols,
             max_cols=exp_cols,
         )
-        box.add_split(left_lines, right_lines, ratios=[left_w, right_w], junctions=True)
+        box.cairo_grid = grid_spec
+        box.add_split(left_lines, right_lines, ratios=[left_w, right_w], junctions=False, draw_sep=False)
         return [box]
 
     def on_prompt_submit(self, action_id: str, text: str) -> None:

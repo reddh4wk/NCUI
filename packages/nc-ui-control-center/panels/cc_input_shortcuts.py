@@ -2,7 +2,7 @@
 import os
 import re
 import shlex
-from core.config import THEME
+from core.config import THEME, get_effective_font_size_pt
 from core.i18n import t
 from core.state import STATE
 from ui.canvas import Canvas
@@ -243,7 +243,7 @@ class _ShortcutChordMixin:
         rounded_rect_path(cr, bx + 1.0, 1.0, bw - 2.0, h - 2.0, 5.5)
         cr.clip()
 
-        base_pt = float((THEME.get("typography") or {}).get("font_size", 11) or 11)
+        base_pt = get_effective_font_size_pt()
         key_sz = int(round(base_pt * 1.00 * Pango.SCALE))
         act_sz = int(round(base_pt * 0.94 * Pango.SCALE))
         micro_sz = int(round(base_pt * 0.85 * Pango.SCALE))
@@ -625,7 +625,7 @@ def _build_shortcuts_standard(cc_panel, canvas: Canvas, st: dict) -> list:
                     o_rows.append([
                         Txt(t("cc_keyboard.default_2"), role="schema"),
                         Txt(canvas.truncate_plain(f"{lbl} ({item['combo']})", 42), role="val"),
-                        f"{ActionBtn('\u21ba ' + item['combo'], f'cc_kbd:bind_std_default:{d_id}', tone='apply')} {ActionBtn(t('cc_keyboard.custom'), f'cc_kbd:bind_std_pick:{d_id}', tone='neutral')}",
+                        f"{ActionBtn('↺ ' + item['combo'], f'cc_kbd:bind_std_default:{d_id}', tone='apply')} {ActionBtn(t('cc_keyboard.custom'), f'cc_kbd:bind_std_pick:{d_id}', tone='neutral')}",
                     ])
             b_box.add_table(
                 headers=[t("cc_keyboard.kind"), t("cc_keyboard.unbound_action_command"), t("cc_keyboard.rebind_actions")],

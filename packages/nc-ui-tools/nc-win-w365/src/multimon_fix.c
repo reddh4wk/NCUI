@@ -8,11 +8,9 @@
 #include <string.h>
 
 #include <SDL3/SDL.h>
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#define WITHOUT_FREERDP_3x_DEPRECATED 1
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/settings.h>
-#pragma GCC diagnostic pop
 
 #define MAX_MONITORS 16
 

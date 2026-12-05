@@ -17,7 +17,13 @@ gi.require_version("Pango", "1.0")
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 from core import probe  # noqa: E402
-from core.config import THEME, get_layout_margins  # noqa: E402
+from core.config import (  # noqa: E402
+    THEME,
+    get_effective_card_spacing,
+    get_effective_font_size_pt,
+    get_effective_ui_scale,
+    get_layout_margins,
+)
 from core.i18n import t  # noqa: E402
 from ui.canvas import Canvas  # noqa: E402
 from ui.kit import ActionBtn, Badge, Box, Divider, FoldIconBtn, StateBadge, Txt, get_semantic_palette, hex_to_rgba_f, rounded_rect_path as _rounded_rect  # noqa: E402
@@ -63,10 +69,10 @@ def _compute_tui_grid_metrics(target_w: int, char_w: float, font_size_pt: float 
     lay = PangoCairo.create_layout(cr)
     lay.set_attributes(no_liga)
     desc_reg = Pango.FontDescription.from_string(
-        f"{ff}, Font Awesome 6 Free, Symbols Nerd Font, monospace {pt:.1f}"
+        f"{ff}, DejaVu Sans Mono, Liberation Mono, monospace, Symbols Nerd Font {pt:.1f}"
     )
     desc_bold = Pango.FontDescription.from_string(
-        f"{ff}, Font Awesome 6 Free, Symbols Nerd Font, monospace bold {pt:.1f}"
+        f"{ff}, DejaVu Sans Mono, Liberation Mono, monospace, Symbols Nerd Font bold {pt:.1f}"
     )
     lay.set_font_description(desc_reg)
     lay.set_text("0" * 40, -1)
@@ -643,6 +649,7 @@ def _build_tui_ncbox(
         sess.resize(rows, cols)
     shell = getattr(cc_panel, "shell", None)
     bot_inset = shell.get_cairo_bottom_inset_px() if (shell is not None and hasattr(shell, "get_cairo_bottom_inset_px")) else 0
+    tui_pt = round(max(8.0, min(14.0, 9.0 * get_effective_ui_scale())) * 2.0) / 2.0
     w = EmbeddedTuiWidget(
         tui_id,
         sess,
@@ -651,6 +658,7 @@ def _build_tui_ncbox(
         target_height_px=target_height_px,
         mouse_reporting=True,
         show_cursor=False,
+        font_size_pt=tui_pt,
         flush=True,
         bot_inset_px=bot_inset,
     )
@@ -705,14 +713,19 @@ def _compute_single_tui_size(
         else 0
     )
     vert_chrome = (TUI_FLUSH_VERT_CHROME_PX + bot_inset) if flush else TUI_VERT_CHROME_PX
+    eff_pt = (
+        round(max(8.0, min(14.0, 9.0 * get_effective_ui_scale())) * 2.0) / 2.0
+        if abs(float(font_size_pt or 9.0) - 9.0) < 0.05
+        else float(font_size_pt)
+    )
     cols, _cw, ch, _dr, _db = _compute_tui_grid_metrics(
-        int(round(canvas.total_px)), canvas.char_w, font_size_pt=font_size_pt, flush=flush
+        int(round(canvas.total_px)), canvas.char_w, font_size_pt=eff_pt, flush=flush
     )
     if shell is not None and hasattr(shell, "_get_cc_target_height_px"):
         _ml, _mr, m_top, m_bot, _gap = shell._get_inner_box_margins()
         bw = int(shell.geom.get("window_border_width", 1))
         avail_total_h = shell._get_cc_target_height_px() - m_top - m_bot - (2 * bw)
-        spacing = int(shell.geom.get("card_spacing", 4))
+        spacing = get_effective_card_spacing()
         hdr_box = getattr(cc_panel, "_current_hdr_box", None)
         live_hdrs = shell.header_listbox.get_children() if getattr(shell, "header_listbox", None) is not None else []
         live_body = shell.listbox.get_children() if getattr(shell, "listbox", None) is not None else []
@@ -1343,7 +1356,7 @@ def build_panel_terminal_card(cc_panel, canvas: Canvas, body_cards: list) -> tup
             ActionBtn(t("common.term_popout"), f"cc_term:popout:{sess_name}", tone="neutral"),
             *close_acts,
         ]
-        term_pt = float((THEME.get("typography") or {}).get("font_size", 11) or 11)
+        term_pt = get_effective_font_size_pt()
         cols, rows, target_h = _compute_panel_terminal_size(
             cc_panel,
             canvas,
@@ -1396,7 +1409,7 @@ def build_panel_terminal_card(cc_panel, canvas: Canvas, body_cards: list) -> tup
             ),
             ActionBtn(t("common.term_close"), "cc_term:close", tone="danger_soft"),
         ]
-        term_pt = float((THEME.get("typography") or {}).get("font_size", 11) or 11)
+        term_pt = get_effective_font_size_pt()
         cols, rows, target_h = _compute_panel_terminal_size(
             cc_panel,
             canvas,

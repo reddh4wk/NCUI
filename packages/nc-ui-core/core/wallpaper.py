@@ -54,7 +54,7 @@ _VALID_TRANS = set(_TRANS_POOL) | {"top", "bottom", "center", "any", "random", "
 
 
 def ensure_wayland_env() -> None:
-    """Populate XDG_RUNTIME_DIR, WAYLAND_DISPLAY, and NIRI_SOCKET if unset."""
+    """Populate XDG_RUNTIME_DIR, WAYLAND_DISPLAY, and active compositor sockets if unset."""
     rt = os.environ.get("XDG_RUNTIME_DIR", "").strip() or f"/run/user/{os.getuid()}"
     os.environ["XDG_RUNTIME_DIR"] = rt
     if not os.environ.get("WAYLAND_DISPLAY"):
@@ -65,25 +65,34 @@ def ensure_wayland_env() -> None:
         nsocks = sorted(glob.glob(os.path.join(rt, "niri*.sock")))
         if nsocks:
             os.environ["NIRI_SOCKET"] = nsocks[0]
+    if not os.environ.get("SWAYSOCK"):
+        ssocks = sorted(glob.glob(os.path.join(rt, "sway-ipc.*.sock")))
+        if ssocks:
+            os.environ["SWAYSOCK"] = ssocks[0]
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        hdir = os.path.join(rt, "hypr")
+        if os.path.isdir(hdir):
+            hs = sorted(os.listdir(hdir))
+            if hs:
+                os.environ["HYPRLAND_INSTANCE_SIGNATURE"] = hs[0]
 
 
 def get_active_outputs(wait_sec: float = 0.0) -> dict:
-    """Return active Niri outputs keyed by name, optionally polling briefly at boot."""
+    """Return active Wayland outputs keyed by name via the active compositor backend."""
+    from core.compositors import get_backend
     deadline = time.monotonic() + max(0.0, float(wait_sec or 0.0))
     while True:
-        ok, out = probe.run_cmd(["niri", "msg", "-j", "outputs"], timeout=1.5)
-        if ok and out:
-            try:
-                data = json.loads(out)
-                if isinstance(data, dict):
-                    active = {k: v for k, v in data.items() if isinstance(v, dict) and v.get("logical")}
-                    if active:
-                        return active
-            except Exception:
-                pass
+        try:
+            data = get_backend().get_outputs_rich()
+            if isinstance(data, dict):
+                active = {k: v for k, v in data.items() if isinstance(v, dict) and v.get("logical")}
+                if active:
+                    return active
+        except Exception:
+            pass
         if time.monotonic() >= deadline:
             return {}
-        time.sleep(0.1)
+        time.sleep(0.15)
 
 
 def get_output_resolution(mon: str, outputs_data: dict | None = None) -> tuple[int, int]:
@@ -1047,11 +1056,11 @@ def _restore_ascii_meta(mon: str, st: dict) -> None:
 
 
 def restore_all(target_mon: str = "") -> tuple[bool, str]:
-    """Restore saved wallpaper state for `target_mon` or all active Niri outputs."""
+    """Restore saved wallpaper state for `target_mon` or all active Wayland outputs."""
     ensure_wayland_env()
     outputs = get_active_outputs(wait_sec=3.0)
     if not outputs:
-        return False, "No active Niri outputs detected"
+        return False, "No active Wayland outputs detected"
 
     mons = [target_mon] if (target_mon and target_mon != "all") else sorted(outputs.keys())
     restored: list[str] = []

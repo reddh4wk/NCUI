@@ -102,3 +102,10 @@ Ogni pannello deve rispettare i **4 Canali Visivi Ortogonali** tramite i costrut
 ## 5. Eccezione Esclusiva Plugin Esterni (`~/.local/share/ncui/plugins/plugin_*.py` / `/usr/share/ncui/plugins/plugin_*.py`)
 - Slug `custom/<slug>` e `panel_id` (`plugin_<id>.py`) devono rispettare `^[a-z0-9_]{1,15}$`; drop-in automatico senza link/unlink; validazione AST al discovery.
 - **Unica eccezione i18n:** Possono includere fallback bilingue inline (`PLUGIN_META["label"]`/`"desc"` dict `{"en": ..., "it": ...}` e helper su `_I18N_FALLBACK` passato a `core.i18n.t(chiave, default=...)`) per restare file autonomi *zero-setup* compatibili con override TOML utente.
+
+---
+
+## 6. Standard Canonico Status Bar (`nc-bar` & `get_bar_pill()`)
+- **Contratto `.module-nc`:** Ogni pillola `custom/*` in `config/bar/config.jsonc` e `PLUGIN_META["bar"]` dichiara `"class": "module-nc"` (o `"module-nc-media"` per `custom/media`), ed è inoltre iniettata/protetta automaticamente da `BarModuleWidget`. Vietate liste hardcoded di `#custom-<id>` in `style.css` / `bar/config.py` per forma (`pill_style`), sfondo, padding o hover.
+- **Zero Colori/Font Inline in `get_bar_pill()`:** Vietati `Txt(...)` e `<span color|foreground|font_family|rise|baseline_shift=...>` dentro `get_bar_pill()` (verificato da `dev/nc-audit`). Usa classi CSS semantiche (`.nc-dim`, `.muted`, `.online`, `.warn`, `.offline`, `.crit`, `.nc-glow*`, `.module-nc-empty`) o `<span alpha='42%'>` per sotto-icone attenuate.
+- **Icone & Spaziatura:** `BarPillLabel` obbligatoria; pulsanti solo-icona = singolo glifo Nerd Font puro senza spazi; pillole icona+valore = 1 singolo spazio (`"{icon} {val}"`, percentuali stabili `{pct:2.0f}%`).

@@ -70,6 +70,7 @@ DEFAULT_CFG: dict[str, Any] = {
         "deep_research_agent": "",
         "auto_failover_429": True,
     },
+    "providers": {},
     "ui": {
         "window_mode": "column",
         "column_side": "right",
@@ -121,6 +122,19 @@ DEFAULT_CFG: dict[str, Any] = {
     },
 }
 
+DEFAULT_PROVIDER_ENTRY: dict[str, Any] = {
+    "default_model": "",
+    "pinned_models": [],
+    "pinned_mode": "auto",
+    "thinking_level": "medium",
+    "auto_failover_429": True,
+    "image_model": "",
+    "voice_model": "",
+    "deep_research_agent": "",
+    "tool_defaults": {},
+    "options": {},
+}
+
 
 def ensure_runtime_dir() -> Path:
     RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
@@ -158,30 +172,39 @@ def _toml_val(val: Any) -> str:
     return json.dumps(str(val), ensure_ascii=False)
 
 
+def _toml_key(k: str) -> str:
+    s = str(k)
+    return s if re.fullmatch(r"[A-Za-z0-9_-]+", s) else json.dumps(s, ensure_ascii=False)
+
+
+def _emit_toml_table(path_parts: list[str], body: dict[str, Any], lines: list[str]) -> None:
+    scalars: list[tuple[str, Any]] = []
+    subtables: list[tuple[str, dict[str, Any]]] = []
+    for k, v in body.items():
+        if isinstance(v, dict):
+            subtables.append((str(k), v))
+        else:
+            scalars.append((str(k), v))
+
+    if len(path_parts) == 1 or scalars or not subtables:
+        header = ".".join(_toml_key(p) for p in path_parts)
+        lines.append(f"\n[{header}]")
+        for k, v in scalars:
+            kk = _toml_key(k)
+            if isinstance(v, list) and v and all(isinstance(x, dict) for x in v):
+                lines.append(f"{kk} = {json.dumps(v, ensure_ascii=False)}")
+            else:
+                lines.append(f"{kk} = {_toml_val(v)}")
+
+    for sk, sv in subtables:
+        _emit_toml_table([*path_parts, sk], sv, lines)
+
+
 def _dump_toml(data: dict[str, Any]) -> str:
     lines: list[str] = ["# NC-UI AI Assistant Configuration (auto-managed)"]
     for sec, body in data.items():
-        if not isinstance(body, dict):
-            continue
-        lines.append(f"\n[{sec}]")
-        subtables: list[tuple[str, dict[str, Any]]] = []
-        for k, v in body.items():
-            if isinstance(v, dict):
-                subtables.append((k, v))
-            elif isinstance(v, list) and v and all(isinstance(x, dict) for x in v):
-                lines.append(f"{k} = {json.dumps(v, ensure_ascii=False)}")
-            else:
-                lines.append(f"{k} = {_toml_val(v)}")
-        for sk, sv in subtables:
-            for item_k, item_v in sv.items():
-                if isinstance(item_v, dict):
-                    q_key = item_k if re.fullmatch(r"[A-Za-z0-9_-]+", item_k) else json.dumps(item_k)
-                    lines.append(f"\n[{sec}.{sk}.{q_key}]")
-                    for ik, iv in item_v.items():
-                        lines.append(f"{ik} = {_toml_val(iv)}")
-                else:
-                    lines.append(f"\n[{sec}.{sk}]")
-                    lines.append(f"{item_k} = {_toml_val(item_v)}")
+        if isinstance(body, dict):
+            _emit_toml_table([str(sec)], body, lines)
     return "\n".join(lines).strip() + "\n"
 
 
@@ -230,6 +253,7 @@ def load_ai_cfg() -> dict[str, Any]:
     if ui.get("column_side") not in COLUMN_SIDES:
         ui["column_side"] = "right"
     ui["column_width_px"] = max(380, min(1100, int(ui.get("column_width_px", 540))))
+    ui["composer_max_height_px"] = max(80, min(480, int(ui.get("composer_max_height_px", 220))))
     ui["popup_width_px"] = max(420, min(900, int(ui.get("popup_width_px", 560))))
     ui["popup_height_px"] = max(420, min(1100, int(ui.get("popup_height_px", 680))))
     if ui.get("thinking_visibility") not in THINKING_VIS_MODES:
@@ -244,8 +268,8 @@ def load_ai_cfg() -> dict[str, Any]:
         td["mode"] = "lateral"
     if td.get("anchor") not in TMUX_ANCHORS:
         td["anchor"] = "under_icon"
-    td["width_px"] = max(420, min(1400, int(td.get("width_px", 660))))
-    td["height_pct"] = max(30, min(95, int(td.get("height_pct", 55))))
+    td["width_px"] = max(320, min(1400, int(td.get("width_px", 660))))
+    td["height_pct"] = max(25, min(95, int(td.get("height_pct", 55))))
     if td.get("layout") not in TMUX_LAYOUTS:
         td["layout"] = "split"
     td["font_size_pt"] = max(7.5, min(14.0, float(td.get("font_size_pt", 9.0))))
@@ -258,21 +282,114 @@ def load_ai_cfg() -> dict[str, Any]:
     pr["auto_sync_models"] = bool(pr.get("auto_sync_models", True))
     pr["sync_interval_h"] = max(1, min(168, int(pr.get("sync_interval_h", 24))))
 
+    # Transparent migration from legacy flat [provider] / [tools] into per-provider [providers.<pid>]
+    provs_map = cfg.setdefault("providers", {})
+    if not isinstance(provs_map, dict):
+        provs_map = {}
+        cfg["providers"] = provs_map
+    active_pid = str(pr.get("active") or "gemini").strip() or "gemini"
+    raw_provs = raw.get("providers") if isinstance(raw.get("providers"), dict) else {}
+    if active_pid not in raw_provs:
+        legacy_tools = cfg.get("tools", {})
+        provs_map[active_pid] = {
+            "default_model": str(pr.get("default_model") or ""),
+            "pinned_models": list(pr.get("pinned_models") or []),
+            "pinned_mode": str(pr.get("pinned_mode") or "auto"),
+            "thinking_level": str(pr.get("thinking_level") or "medium"),
+            "auto_failover_429": bool(pr.get("auto_failover_429", True)),
+            "image_model": str(pr.get("image_model") or ""),
+            "voice_model": str(pr.get("voice_model") or ""),
+            "deep_research_agent": str(pr.get("deep_research_agent") or ""),
+            "tool_defaults": {
+                "google_search": bool(legacy_tools.get("default_google_search", False)),
+                "url_context": bool(legacy_tools.get("default_url_context", True)),
+                "code_execution": bool(legacy_tools.get("default_code_exec", False)),
+            },
+            "options": {},
+        }
+    for pid in list(provs_map.keys()):
+        get_provider_cfg(cfg, pid)
+
     pm = cfg["permissions"]
     if pm.get("local") not in PERM_LEVELS:
         pm["local"] = "off"
     pm["max_parallel_lanes"] = max(1, min(6, int(pm.get("max_parallel_lanes", 4))))
     pm["command_timeout_s"] = max(15, min(900, int(pm.get("command_timeout_s", 120))))
-    pm["idle_timeout_s"] = max(5, min(300, int(pm.get("idle_timeout_s", 45))))
+    raw_idle = int(pm.get("idle_timeout_s", 45))
+    pm["idle_timeout_s"] = 0 if raw_idle <= 0 else max(5, min(300, raw_idle))
     return cfg
+
+
+def get_provider_cfg(cfg: dict[str, Any], provider_id: str = "") -> dict[str, Any]:
+    """Return normalized mutable `[providers.<id>]` dict inside `cfg`, preserving dict identity."""
+    pid = str(provider_id or cfg.get("provider", {}).get("active") or "gemini").strip() or "gemini"
+    provs_map = cfg.setdefault("providers", {})
+    raw_entry = provs_map.get(pid)
+    if isinstance(raw_entry, dict):
+        entry = raw_entry
+        for k, dv in DEFAULT_PROVIDER_ENTRY.items():
+            if k not in entry or entry[k] is None:
+                entry[k] = copy.deepcopy(dv)
+    else:
+        entry = copy.deepcopy(DEFAULT_PROVIDER_ENTRY)
+        provs_map[pid] = entry
+    if entry.get("thinking_level") not in THINKING_LEVELS:
+        entry["thinking_level"] = "medium"
+    if entry.get("pinned_mode") not in PINNED_MODES:
+        entry["pinned_mode"] = "auto"
+    entry["pinned_models"] = [str(x) for x in (entry.get("pinned_models") or []) if str(x).strip()]
+    entry["auto_failover_429"] = bool(entry.get("auto_failover_429", True))
+    if not isinstance(entry.get("tool_defaults"), dict):
+        entry["tool_defaults"] = {}
+    if not isinstance(entry.get("options"), dict):
+        entry["options"] = {}
+    return entry
+
+
+def get_provider_tool_default(cfg: dict[str, Any], prov: Any, tool_id: str) -> bool:
+    """Resolve default toggle state for a provider's native tool (`tool_defaults[id]` -> spec default)."""
+    pid = str(getattr(prov, "id", "") or cfg.get("provider", {}).get("active") or "gemini")
+    p_cfg = get_provider_cfg(cfg, pid)
+    td = p_cfg.get("tool_defaults") or {}
+    if tool_id in td:
+        return bool(td[tool_id])
+    if prov is not None:
+        for item in getattr(prov, "native_tools", ()) or ():
+            if item.get("id") == tool_id:
+                return bool(item.get("default", False))
+    return False
+
+
+def set_provider_tool_default(cfg: dict[str, Any], provider_id: str, tool_id: str, enabled: bool) -> None:
+    p_cfg = get_provider_cfg(cfg, provider_id)
+    p_cfg.setdefault("tool_defaults", {})[str(tool_id)] = bool(enabled)
+
+
+def is_provider_ready(cfg: dict[str, Any], prov: Any) -> bool:
+    """Return True if the provider plugin has valid auth/endpoint configuration."""
+    if prov is None:
+        return False
+    am = str(getattr(prov, "auth_mode", "api_key") or "api_key")
+    if am == "none":
+        return True
+    if am == "endpoint":
+        opts = get_provider_cfg(cfg, prov.id).get("options") or {}
+        return bool(str(opts.get("base_url") or getattr(prov, "default_base_url", "") or "").strip())
+    return bool(resolve_api_keys_for_request(prov.id))
 
 
 def save_ai_cfg(cfg: dict[str, Any]) -> None:
     to_save = copy.deepcopy(cfg)
+    active_pid = str(to_save.get("provider", {}).get("active") or "gemini").strip() or "gemini"
+    p_cfg = get_provider_cfg(to_save, active_pid)
+    # Mirror active provider entry into [provider] for legacy readers while [providers.<id>] stays authoritative
+    pr = to_save.setdefault("provider", {})
+    for k in ("default_model", "pinned_models", "pinned_mode", "thinking_level", "auto_failover_429", "image_model", "voice_model", "deep_research_agent"):
+        pr[k] = copy.deepcopy(p_cfg.get(k))
     # Encode cached_models cleanly as JSON string inside TOML to keep TOML simple & flat
-    cm = to_save.get("provider", {}).get("cached_models", [])
+    cm = pr.get("cached_models", [])
     if isinstance(cm, list):
-        to_save["provider"]["cached_models"] = json.dumps(cm, ensure_ascii=False)
+        pr["cached_models"] = json.dumps(cm, ensure_ascii=False)
     _atomic_write_text(AI_CONFIG_PATH, _dump_toml(to_save), mode=0o644)
 
 
@@ -488,6 +605,7 @@ def get_effective_model_prefs(
     c = cfg if cfg is not None else load_ai_cfg()
     pr = c.get("provider", {})
     pid = str(provider_id or pr.get("active") or "").strip()
+    p_cfg = get_provider_cfg(c, pid)
     avail = get_available_models(c, provider_id=pid, db_path=db_path)
     rec: dict[str, Any] = {
         "default_model": "",
@@ -505,26 +623,26 @@ def get_effective_model_prefs(
         pass
 
     avail_ids = {m["id"] for m in avail}
-    pinned_mode = str(pr.get("pinned_mode") or "auto")
-    raw_pinned = [str(x) for x in (pr.get("pinned_models") or []) if str(x).strip()]
+    pinned_mode = str(p_cfg.get("pinned_mode") or "auto")
+    raw_pinned = [str(x) for x in (p_cfg.get("pinned_models") or []) if str(x).strip()]
     if pinned_mode == "auto" or not raw_pinned:
         pinned = list(rec.get("pinned_models") or raw_pinned)
     else:
         pinned = [m for m in raw_pinned if (not avail_ids or m in avail_ids)] or list(rec.get("pinned_models") or raw_pinned)
 
-    def_m = str(pr.get("default_model") or "").strip()
+    def_m = str(p_cfg.get("default_model") or "").strip()
     if not def_m or (avail_ids and def_m not in avail_ids):
         def_m = str(rec.get("default_model") or (pinned[0] if pinned else ""))
     if def_m and def_m not in pinned:
         pinned.insert(0, def_m)
 
-    img_m = str(pr.get("image_model") or "").strip()
+    img_m = str(p_cfg.get("image_model") or "").strip()
     if not img_m or (avail_ids and img_m not in avail_ids):
         img_m = str(rec.get("image_model") or "")
-    voice_m = str(pr.get("voice_model") or "").strip()
+    voice_m = str(p_cfg.get("voice_model") or "").strip()
     if not voice_m or (avail_ids and voice_m not in avail_ids):
         voice_m = str(rec.get("voice_model") or def_m)
-    dr_agent = str(pr.get("deep_research_agent") or "").strip() or str(rec.get("deep_research_agent") or "")
+    dr_agent = str(p_cfg.get("deep_research_agent") or "").strip() or str(rec.get("deep_research_agent") or "")
     return {
         "default_model": def_m,
         "pinned_models": pinned,
@@ -553,6 +671,7 @@ def sync_provider_models(
     if prov is None:
         return {"ok": False, "synced": False, "error": "No AI provider plugin installed."}
     pid = prov.id
+    p_cfg = get_provider_cfg(c, pid)
 
     from core.ai_store import load_provider_models_db, save_provider_models_db
     cached, last_ts = load_provider_models_db(pid, db_path=db_path)
@@ -561,7 +680,8 @@ def sync_provider_models(
         return {"ok": True, "synced": False, "stale": False, "count": len(cached), "provider": pid, "models": cached}
 
     key_to_use = str(api_key or "").strip()
-    if not key_to_use:
+    auth_mode = str(getattr(prov, "auth_mode", "api_key") or "api_key")
+    if not key_to_use and auth_mode == "api_key":
         keys = resolve_api_keys_for_request(pid, allow_failover=True)
         if not keys:
             return {"ok": False, "synced": False, "error": "No API key configured for provider."}
@@ -573,35 +693,35 @@ def sync_provider_models(
     live_ids = {m["id"] for m in models}
 
     changed = False
-    if pr.get("active") != pid:
+    if not pr.get("active"):
         pr["active"] = pid
         changed = True
 
-    is_auto = str(pr.get("pinned_mode") or "auto") == "auto"
-    if is_auto or not pr.get("pinned_models"):
-        if rec.get("pinned_models") and pr.get("pinned_models") != rec["pinned_models"]:
-            pr["pinned_models"] = list(rec["pinned_models"])
+    is_auto = str(p_cfg.get("pinned_mode") or "auto") == "auto"
+    if is_auto or not p_cfg.get("pinned_models"):
+        if rec.get("pinned_models") and p_cfg.get("pinned_models") != rec["pinned_models"]:
+            p_cfg["pinned_models"] = list(rec["pinned_models"])
             changed = True
     else:
         # Manual mode: prune retired IDs that vanished from the live API
-        kept = [m for m in pr.get("pinned_models", []) if m in live_ids]
+        kept = [m for m in p_cfg.get("pinned_models", []) if m in live_ids]
         if not kept and rec.get("pinned_models"):
             kept = list(rec["pinned_models"])
-        if kept != pr.get("pinned_models"):
-            pr["pinned_models"] = kept
+        if kept != p_cfg.get("pinned_models"):
+            p_cfg["pinned_models"] = kept
             changed = True
 
     # In Auto mode, also advance default/specialized models when they fall behind the current generation lineup
-    cur_def = str(pr.get("default_model") or "").strip()
+    cur_def = str(p_cfg.get("default_model") or "").strip()
     rec_def = str(rec.get("default_model") or "").strip()
-    if rec_def and (not cur_def or (live_ids and cur_def not in live_ids) or (is_auto and cur_def not in pr.get("pinned_models", []))):
-        pr["default_model"] = rec_def
+    if rec_def and (not cur_def or (live_ids and cur_def not in live_ids) or (is_auto and cur_def not in p_cfg.get("pinned_models", []))):
+        p_cfg["default_model"] = rec_def
         changed = True
     for field in ("image_model", "voice_model", "deep_research_agent"):
-        cur_v = str(pr.get(field) or "").strip()
+        cur_v = str(p_cfg.get(field) or "").strip()
         rec_v = str(rec.get(field) or "").strip()
         if rec_v and (not cur_v or (live_ids and cur_v not in live_ids) or (is_auto and cur_v != rec_v)):
-            pr[field] = rec_v
+            p_cfg[field] = rec_v
             changed = True
 
     if changed and save_cfg_changes and cfg is None:
@@ -619,11 +739,11 @@ def sync_provider_models(
     }
 
 
-def short_model_name(model_id: str, cfg: dict[str, Any] | None = None) -> str:
+def short_model_name(model_id: str, cfg: dict[str, Any] | None = None, provider_id: str = "") -> str:
     mid = str(model_id or "").strip()
     if not mid:
         return "—"
-    for m in get_available_models(cfg):
+    for m in get_available_models(cfg, provider_id=provider_id):
         if m["id"] == mid and m.get("short"):
             return str(m["short"])
     s = re.sub(r"^models/", "", mid)
@@ -753,27 +873,52 @@ def _parse_skill_file(fpath: Path, source: str) -> dict[str, Any] | None:
     }
 
 
+_SKILLS_CACHE: dict[str, Any] = {"sig": None, "items": []}
+
+
 def list_skills(cfg: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     c = cfg if cfg is not None else load_ai_cfg()
     enabled = set(c.get("context", {}).get("enabled_skills") or [])
-    by_id: dict[str, dict[str, Any]] = {}
-    for sdir, src in _iter_skill_dirs(c):
-        if not sdir.is_dir():
-            continue
-        for f in sorted(sdir.glob("*.md")):
-            sk = _parse_skill_file(f, src)
-            if sk:
-                sk["enabled"] = sk["id"] in enabled
-                by_id[sk["id"]] = sk
-        # Also support nested <name>/SKILL.md convention
-        for sub_md in sorted(sdir.glob("*/SKILL.md")):
-            sk = _parse_skill_file(sub_md, src)
-            if sk:
-                if sk["id"] == "SKILL":
-                    sk["id"] = sub_md.parent.name
-                sk["enabled"] = sk["id"] in enabled
-                by_id[sk["id"]] = sk
-    return list(by_id.values())
+    dirs = _iter_skill_dirs(c)
+    sig_parts: list[tuple[str, str, float]] = []
+    for sdir, src in dirs:
+        mt = 0.0
+        if sdir.is_dir():
+            try:
+                mt = sdir.stat().st_mtime
+            except OSError:
+                mt = 0.0
+        sig_parts.append((str(sdir), src, mt))
+    sig = tuple(sig_parts)
+
+    if _SKILLS_CACHE["sig"] == sig:
+        base_items = _SKILLS_CACHE["items"]
+    else:
+        by_id: dict[str, dict[str, Any]] = {}
+        for sdir, src in dirs:
+            if not sdir.is_dir():
+                continue
+            for f in sorted(sdir.glob("*.md")):
+                sk = _parse_skill_file(f, src)
+                if sk:
+                    by_id[sk["id"]] = sk
+            # Also support nested <name>/SKILL.md convention
+            for sub_md in sorted(sdir.glob("*/SKILL.md")):
+                sk = _parse_skill_file(sub_md, src)
+                if sk:
+                    if sk["id"] == "SKILL":
+                        sk["id"] = sub_md.parent.name
+                    by_id[sk["id"]] = sk
+        base_items = list(by_id.values())
+        _SKILLS_CACHE["sig"] = sig
+        _SKILLS_CACHE["items"] = base_items
+
+    out: list[dict[str, Any]] = []
+    for item in base_items:
+        rec = dict(item)
+        rec["enabled"] = rec["id"] in enabled
+        out.append(rec)
+    return out
 
 
 _LIVE_CONTEXT_CACHE: dict[str, Any] = {"mtime": 0.0, "text": ""}

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 from core.completion import catalog_cursor_themes, rank_candidates
+from core.compositors import compositor_pack_name, detect_compositor, get_backend
 from core.i18n import t
 from core.state import STATE
 from ui.canvas import Canvas
@@ -29,28 +30,38 @@ from panels.cc_engine_personalization import (
 from panels.cc_personalization_wallpaper import EmbeddedYaziWidget
 
 
+def _mouse_missing_badge(backend) -> str | None:
+    if backend.has_cap("mouse"):
+        return None
+    pack = compositor_pack_name(detect_compositor()) or "nc-wm"
+    return Badge(t("ui.missing", p0=pack), style="warn")
+
+
 def _build_mouse_general_standard(cc_panel, canvas: Canvas, st: dict) -> list:
-    b = Box(t("cc_mouse.general_mouse_config_niri_config_k"), icon="\uf245", highlighted=False)
+    backend = get_backend()
+    miss_b = _mouse_missing_badge(backend)
+    b = Box(
+        t("cc_mouse.general_mouse_config_wm", p0=backend.display_name),
+        icon="\uf245",
+        actions=[miss_b] if miss_b else [],
+        highlighted=False,
+    )
     b.add_row(" ")
     b.add_kv(
         t("cc_mouse.left_handed_mode"),
         _mouse_toggle_pair("cc_mouse:flag:left-handed:1", "cc_mouse:flag:left-handed:0", st["left_handed"]),
-        requires=["niri"],
     )
     b.add_kv(
         t("cc_mouse.natural_scroll"),
         _mouse_toggle_pair("cc_mouse:flag:natural-scroll:1", "cc_mouse:flag:natural-scroll:0", st["natural_scroll"]),
-        requires=["niri"],
     )
     b.add_kv(
         t("cc_mouse.middle_click_emulation"),
         _mouse_toggle_pair("cc_mouse:flag:middle-emulation:1", "cc_mouse:flag:middle-emulation:0", st["middle_emulation"]),
-        requires=["niri"],
     )
     b.add_kv(
         t("cc_mouse.focus_follows_mouse"),
         _mouse_toggle_pair("cc_mouse:inflag:focus-follows-mouse:1", "cc_mouse:inflag:focus-follows-mouse:0", st["focus_follows_mouse"]),
-        requires=["niri"],
     )
     sf_presets = (0.5, 1.0, 1.5, 2.0)
     sf_custom = all(abs(st["scroll_factor"] - v) >= 0.05 for v in sf_presets)
@@ -59,13 +70,14 @@ def _build_mouse_general_standard(cc_panel, canvas: Canvas, st: dict) -> list:
         t("cc_mouse.scroll_factor"),
         sf_pills,
         right_markup=Txt(f"{st['scroll_factor']:.2f}x", role="val") if sf_custom else None,
-        requires=["niri"],
     )
     b.add_row(" ")
     return [b]
 
 
 def _build_mouse_wheel_nav_standard(cc_panel, canvas: Canvas, st: dict) -> list:
+    if not get_backend().has_cap("wheel_nav"):
+        return []
     wn = st["wheel_nav"]
     active = wn["mode"] != "off"
     b = Box(
@@ -87,7 +99,6 @@ def _build_mouse_wheel_nav_standard(cc_panel, canvas: Canvas, st: dict) -> list:
     b.add_kv(
         t("cc_mouse.wnav_action"),
         " ".join(SelectPill(lbl, f"cc_mouse:wnav:mode:{k}", selected=(wn["mode"] == k)) for k, lbl in modes),
-        requires=["niri"],
     )
     if active:
         mods = (
@@ -99,7 +110,6 @@ def _build_mouse_wheel_nav_standard(cc_panel, canvas: Canvas, st: dict) -> list:
         b.add_kv(
             t("cc_mouse.wnav_modifier"),
             " ".join(SelectPill(lbl, f"cc_mouse:wnav:mod:{k}", selected=(wn["mod"] == k)) for k, lbl in mods),
-            requires=["niri"],
         )
         b.add_kv(
             t("cc_mouse.wnav_direction"),
@@ -107,7 +117,6 @@ def _build_mouse_wheel_nav_standard(cc_panel, canvas: Canvas, st: dict) -> list:
                 SelectPill(t("cc_mouse.wnav_dir_normal"), "cc_mouse:wnav:dir:0", selected=not wn["reversed"]),
                 SelectPill(t("cc_mouse.wnav_dir_reversed"), "cc_mouse:wnav:dir:1", selected=wn["reversed"]),
             ]),
-            requires=["niri"],
         )
         cd = int(wn.get("cooldown_ms", 0) or 0)
         cds = ((0, t("cc_mouse.wnav_cd_off")), (100, "100ms"), (150, "150ms"), (250, "250ms"))
@@ -116,7 +125,6 @@ def _build_mouse_wheel_nav_standard(cc_panel, canvas: Canvas, st: dict) -> list:
             t("cc_mouse.wnav_cooldown"),
             " ".join(SelectPill(lbl, f"cc_mouse:wnav:cd:{v}", selected=(cd == v)) for v, lbl in cds),
             right_markup=Txt(f"{cd}ms", role="val") if cd_custom else None,
-            requires=["niri"],
         )
     b.add_row(" ")
     return [b]
@@ -132,12 +140,11 @@ def _build_mouse_pointer_standard(cc_panel, canvas: Canvas, st: dict) -> list:
         t("cc_mouse.accel_speed_1_1"),
         Slider(st["accel_speed"], "cc_mouse:accel", min_val=-1.0, max_val=1.0, width=20, show_pct=False, step_buttons=True, step=0.1),
         right_markup=Txt(as_str, role="val"),
-        requires=["niri"],
     )
     presets = " ".join(SelectPill(f"{v:+.1f}", f"cc_mouse:accel:{v:.2f}", selected=(abs(st["accel_speed"] - v) < 0.06)) for v in (-0.6, -0.3, 0.0, 0.3, 0.6))
-    b.add_kv(t("cc_mouse.speed_presets"), presets, requires=["niri"])
+    b.add_kv(t("cc_mouse.speed_presets"), presets)
     prof_pills = f"{SelectPill(t('cc_mouse.adaptive'), 'cc_mouse:prof:adaptive', selected=(st['accel_profile'] == 'adaptive'))} {SelectPill(t('cc_mouse.flat_raw_1_1'), 'cc_mouse:prof:flat', selected=(st['accel_profile'] == 'flat'))}"
-    b.add_kv(t("cc_mouse.accel_profile"), prof_pills, requires=["niri"])
+    b.add_kv(t("cc_mouse.accel_profile"), prof_pills)
 
     if has_tp:
         tp_names = ", ".join(tp["name"] for tp in st.get("touchpads", []) if tp.get("name"))
@@ -145,10 +152,10 @@ def _build_mouse_pointer_standard(cc_panel, canvas: Canvas, st: dict) -> list:
         def _fill_tp(bx: Box):
             if tp_names:
                 bx.add_kv(t("cc_mouse.touchpad_device_lbl"), Txt(canvas.truncate_plain(tp_names, 48), role="val"))
-            bx.add_kv(t("cc_mouse.tap_to_click"), _mouse_toggle_pair("cc_mouse:tp:tap:1", "cc_mouse:tp:tap:0", st["tp_tap"]), requires=["niri"])
-            bx.add_kv(t("cc_mouse.disable_while_typing"), _mouse_toggle_pair("cc_mouse:tp:dwt:1", "cc_mouse:tp:dwt:0", st["tp_dwt"]), requires=["niri"])
-            bx.add_kv(t("cc_mouse.touchpad_natural_scroll"), _mouse_toggle_pair("cc_mouse:tp:natural-scroll:1", "cc_mouse:tp:natural-scroll:0", st["tp_natural_scroll"]), requires=["niri"])
-            bx.add_kv(t("cc_mouse.middle_click_emulation"), _mouse_toggle_pair("cc_mouse:tp:middle-emulation:1", "cc_mouse:tp:middle-emulation:0", st.get("tp_middle_emulation", False)), requires=["niri"])
+            bx.add_kv(t("cc_mouse.tap_to_click"), _mouse_toggle_pair("cc_mouse:tp:tap:1", "cc_mouse:tp:tap:0", st["tp_tap"]))
+            bx.add_kv(t("cc_mouse.disable_while_typing"), _mouse_toggle_pair("cc_mouse:tp:dwt:1", "cc_mouse:tp:dwt:0", st["tp_dwt"]))
+            bx.add_kv(t("cc_mouse.touchpad_natural_scroll"), _mouse_toggle_pair("cc_mouse:tp:natural-scroll:1", "cc_mouse:tp:natural-scroll:0", st["tp_natural_scroll"]))
+            bx.add_kv(t("cc_mouse.middle_click_emulation"), _mouse_toggle_pair("cc_mouse:tp:middle-emulation:1", "cc_mouse:tp:middle-emulation:0", st.get("tp_middle_emulation", False)))
 
         b.add_collapsible(cc_panel, "mouse_touchpad", t("cc_mouse.touchpad_settings_tap_dwt_natural"), _fill_tp)
     b.add_row(" ")

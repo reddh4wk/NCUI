@@ -15,6 +15,7 @@ pkg_manager = "auto" # "auto", "paru", "yay", "pacman", "apt", "dnf", "zypper"
 hide_unavailable_settings = false
 panel_style = "standard"
 width_px = 960
+ui_scale = "auto" # "auto" | "85" | "90" | "100" | "115" | "130" | "145"
 side = "right" # "left" or "right"
 push_niri = false # false = floating overlay, true = tiled push (Niri exclusive zone)
 inner_padding = 10
@@ -84,6 +85,8 @@ window_bg_opacity = 0 # 0..100 window title pill background opacity (0 = fully t
 media_bg_opacity = 0 # 0..100 now playing music pill background opacity (0 = fully transparent)
 font_sync_ui = true # sync bar font family with NC-UI typography
 font_size_px = 13 # 10..18 px bar font size
+icon_size_pct = 100 # 70..160 % Nerd Font icon scale on status bar
+popup_icon_size_pct = 100 # 70..160 % Nerd Font icon scale inside bar plugin popups
 focus_ring_style = "glow" # "glow" | "border" | "solid"
 animations = true # enable smooth transitions and glow pulse animations
 workspace_icon_style = "dots" # "dots" | "numbers" | "bars"

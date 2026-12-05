@@ -92,11 +92,11 @@ class Panel(_CCBackendPanel):
         wan_badge_txt = str(wan.get("badge", "")).strip()
         wan_b_style = wan.get("badge_style", "info")
         if wan_badge_txt and wan_b_style == "accent":
-            wan_dot = f"{Txt('\u25cf', role='vitality')} "
+            wan_dot = f"{Txt('●', role='vitality')} "
         elif wan_badge_txt and wan_b_style == "warn":
-            wan_dot = f"{Txt('\u25cf', role='attention')} "
+            wan_dot = f"{Txt('●', role='attention')} "
         elif wan_badge_txt and wan_b_style == "crit":
-            wan_dot = f"{Txt('\u25cf', role='fault')} "
+            wan_dot = f"{Txt('●', role='fault')} "
         else:
             wan_dot = ""
 
@@ -165,7 +165,7 @@ class Panel(_CCBackendPanel):
         if_box.add_row(" ")
 
         if not up_ifaces:
-            if_box.add_row(f"  {Txt(t("network.no_active_interfaces"), role='inactive')}")
+            if_box.add_row(f"  {Txt(t('network.no_active_interfaces'), role='inactive')}")
             if_box.add_row(" ")
         else:
             for idx, iface in enumerate(up_ifaces):
@@ -186,7 +186,7 @@ class Panel(_CCBackendPanel):
                     mon_dot = f"<a href='{mon_uri}'><span underline='none'>{Txt(dot_ch, role='intent' if is_mon else 'inactive')}</span></a>  "
                     bar_right = Txt(t("network.bar_on"), role="intent") if is_mon else Txt(t("network.bar_off"), role="inactive")
                 else:
-                    mon_dot = f"{Txt('\u25cf', role='vitality')}  "
+                    mon_dot = f"{Txt('●', role='vitality')}  "
                     bar_right = ""
 
                 hdr_left = f"{mon_dot}{Txt(ic, role='vitality')}  {Txt(iface['name'], role='focus')}{spd_tag}"
@@ -207,8 +207,8 @@ class Panel(_CCBackendPanel):
                         ip_right,
                     ],
                     [
-                        f"   {Txt('\u2193', role=rx_role)} {Txt(rx_s, role='val' if rx_val > 64.0 else 'inactive')}"
-                        f"    {Txt('\u2191', role=tx_role)} {Txt(tx_s, role='val' if tx_val > 64.0 else 'inactive')}",
+                        f"   {Txt('↓', role=rx_role)} {Txt(rx_s, role='val' if rx_val > 64.0 else 'inactive')}"
+                        f"    {Txt('↑', role=tx_role)} {Txt(tx_s, role='val' if tx_val > 64.0 else 'inactive')}",
                         bar_right,
                     ],
                 ]
@@ -232,7 +232,7 @@ class Panel(_CCBackendPanel):
                 ic = "\uf1eb" if iface["kind"] == "wifi" else ("\uf132" if iface["kind"] == "vpn" else "\uf6ff")
                 up_uri = f"net:ifup:{iface['name']}"
                 down_rows.append([
-                    f"{Txt(f'\u25cb  {ic}', role='inactive')}  {Txt(iface['name'], role='inactive')}",
+                    f"{Txt(f'○  {ic}', role='inactive')}  {Txt(iface['name'], role='inactive')}",
                     ActionBtn(t("network.up"), up_uri, tone="apply"),
                 ])
             if_box.add_table(
@@ -277,12 +277,12 @@ class Panel(_CCBackendPanel):
                     ssid_s = canvas.truncate_plain(active_net["ssid"], 19)
                     sig_s = f"{active_net.get('signal', 0)}%"
                     w_rows = [[
-                        f"{Txt('\u25cf', role='vitality')}  {Txt(ssid_s, role='focus')} {Txt('(' + sig_s + ')', role='schema')}",
+                        f"{Txt('●', role='vitality')}  {Txt(ssid_s, role='focus')} {Txt('(' + sig_s + ')', role='schema')}",
                         ActionBtn(t("network.disc_btn"), f"wifi:disc:{active_net['ssid']}", tone="danger_soft"),
                     ]]
                 else:
                     w_rows = [[
-                        f"{Txt('\u25cb', role='inactive')}  {Txt(t('network.not_connected'), role='inactive')}",
+                        f"{Txt('○', role='inactive')}  {Txt(t('network.not_connected'), role='inactive')}",
                         ActionBtn(t("network.scan"), "net:open_cc_wifi", tone="neutral"),
                     ]]
                 wifi_box.add_table(

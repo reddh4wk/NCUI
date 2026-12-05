@@ -901,7 +901,7 @@ class AsciiCard(Gtk.ListBoxRow):
             if lbl_layout is not None and (lbl_layout.get_text() or "").strip():
                 lbl_w, lbl_h = lbl_layout.get_pixel_size()
             else:
-                s = Canvas.sanitize_markup(raw_m)
+                s = self.canvas.sanitize_markup(raw_m)
                 pango_only = re.sub(r"</?a\b[^>]*>", "", s, flags=re.IGNORECASE)
                 self.canvas.layout.set_width(-1)
                 try:
@@ -1419,6 +1419,22 @@ class AsciiCard(Gtk.ListBoxRow):
                         cr.stroke()
                     cr.restore()
 
+        if isinstance(getattr(self.box_model, "cairo_grid", None), dict):
+            self._draw_cairo_grid(
+                cr,
+                layout,
+                layout_text,
+                x_left,
+                x_right,
+                vx0,
+                vx1,
+                top_off_y,
+                top_off_y if open_top else (math.floor(y_top) + 0.5),
+                total_h if is_open_bot else (math.floor(y_bot) + 0.5),
+                dev_sx,
+                line0_str,
+            )
+
         # Vertically centered Cairo highlight pills
         self._draw_bg_spans_on_layout(cr, layout, top_off_y, self._bg_byte_spans)
         if f_layout is not None and self._footer_bg_byte_spans:
@@ -1426,6 +1442,138 @@ class AsciiCard(Gtk.ListBoxRow):
 
         if getattr(self.box_model, "side_emblem", None):
             self._draw_side_emblem(cr, layout, x_left, x_right, y_top, y_bot, top_off_y, line_0_h, char_w, char_h, rad)
+
+        cr.restore()
+
+    def _draw_cairo_grid(
+        self,
+        cr,
+        layout,
+        layout_text: str,
+        x_left: float,
+        x_right: float,
+        vx0: float,
+        vx1: float,
+        top_off_y: float,
+        vy_top: float,
+        vy_bot: float,
+        dev_sx: float,
+        line0_str: str,
+    ) -> None:
+        """Draw crisp pixel-snapped perpendicular interior grid lines from `box_model.cairo_grid`."""
+        cgrid = getattr(self.box_model, "cairo_grid", None)
+        if not isinstance(cgrid, dict):
+            return
+
+        col_step = (x_right - x_left) / float(max(1, len(line0_str) - 1)) if len(line0_str) >= 2 else float(self.canvas.char_w)
+
+        def _snap_x(rx: float) -> float:
+            return (math.ceil(rx) - 0.5) if dev_sx <= 1.01 else ((math.ceil(rx * dev_sx) - 0.5) / dev_sx)
+
+        def _snap_y(ry: float) -> float:
+            return (math.floor(ry) + 0.5) if dev_sx <= 1.01 else ((math.floor(ry * dev_sx) + 0.5) / dev_sx)
+
+        def _x_for_col(c: int) -> float:
+            return _snap_x(x_left + (c + 2.0) * col_step)
+
+        line_y: dict[int, float] = {}
+        it = layout.get_iter()
+        li = 0
+        while True:
+            jy0, jy1 = it.get_line_yrange()
+            line_y[li] = _snap_y(top_off_y + (jy0 + jy1) * 0.5 / Pango.SCALE)
+            li += 1
+            if not it.next_line():
+                break
+
+        row_off = int(cgrid.get("row_offset", 1))
+        split_col = cgrid.get("split_col")
+        vx_split = _x_for_col(int(split_col)) if split_col is not None else vx1
+
+        def _resolve_x_end(val) -> float:
+            if val == "left":
+                return vx0
+            if val == "split":
+                return vx_split
+            if val == "right":
+                return vx1
+            return _x_for_col(int(val))
+
+        c_str = str(cgrid.get("color") or THEME["colors"].get("structure") or self.box_model._resolve_palette()[0])
+        gr, gg, gb, _ = _parse_rgba_components(c_str)
+        base_alpha = float(cgrid.get("alpha", 1.0))
+
+        cr.save()
+        cr.set_line_width(1.0)
+        cr.set_line_cap(cairo.LineCap.SQUARE)
+
+        # Vertical grid lines + central split divider
+        v_specs = list(cgrid.get("vlines") or [])
+        if split_col is not None:
+            v_specs.append({"col": int(split_col), "alpha": float(cgrid.get("split_alpha", 0.90))})
+        cr.set_dash([])
+        for vs in v_specs:
+            if isinstance(vs, dict):
+                col = int(vs["col"])
+                y0_r = vs.get("y0_row")
+                y1_r = vs.get("y1_row")
+                al = float(vs.get("alpha", base_alpha))
+            else:
+                col = int(vs)
+                y0_r = None
+                y1_r = None
+                al = base_alpha
+            vx = _x_for_col(col)
+            y0 = line_y.get(row_off + int(y0_r), vy_top) if y0_r is not None else vy_top
+            y1 = line_y.get(row_off + int(y1_r), vy_bot) if y1_r is not None else vy_bot
+            cr.set_source_rgba(gr / 255.0, gg / 255.0, gb / 255.0, max(0.05, min(1.0, al)))
+            cr.move_to(vx, y0)
+            cr.line_to(vx, y1)
+            cr.stroke()
+
+        # Horizontal grid lines (solid or dashed, with optional event-span cutouts)
+        for hs in cgrid.get("hlines") or []:
+            r_idx = row_off + int(hs["row"])
+            if r_idx not in line_y:
+                continue
+            hy = line_y[r_idx]
+            xs = _resolve_x_end(hs.get("x0", "left"))
+            xe = _resolve_x_end(hs.get("x1", "split"))
+            if xe <= xs + 1.0:
+                continue
+            al = float(hs.get("alpha", base_alpha))
+            cr.set_source_rgba(gr / 255.0, gg / 255.0, gb / 255.0, max(0.05, min(1.0, al)))
+            if hs.get("dashed"):
+                cr.set_dash([2.0, 2.5], 0.0)
+            else:
+                cr.set_dash([])
+
+            skips = []
+            for sa, sb in hs.get("skip_spans") or []:
+                px0 = _resolve_x_end(sa) + 1.0
+                px1 = _resolve_x_end(sb) - 1.0
+                if px1 > px0:
+                    skips.append((px0, px1))
+            skips.sort()
+
+            segs = [(xs, xe)]
+            for sx0, sx1 in skips:
+                next_segs = []
+                for a, b in segs:
+                    if sx1 <= a or sx0 >= b:
+                        next_segs.append((a, b))
+                    else:
+                        if sx0 > a:
+                            next_segs.append((a, sx0))
+                        if sx1 < b:
+                            next_segs.append((sx1, b))
+                segs = next_segs
+
+            for sa, sb in segs:
+                if sb > sa + 1.0:
+                    cr.move_to(sa, hy)
+                    cr.line_to(sb, hy)
+                    cr.stroke()
 
         cr.restore()
         return False

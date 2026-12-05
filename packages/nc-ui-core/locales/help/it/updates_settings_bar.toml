@@ -337,6 +337,34 @@ short = "Mostra `custom/printers` sulla barra solo quando ci sono code attive, l
 title = "Mostra Sempre Modulo Stampanti"
 short = "Mantiene `custom/printers` visibile permanentemente dentro `modules-right` in `config.jsonc`."
 
+["cc_bar:ds_vis:auto"]
+title = "Nascondi Indicatore Sync se Inattivo"
+short = "Mostra la barra grafica writeback (`custom/disk_sync`) solo quando la cache in scrittura supera la soglia o un processo è in attesa di `sync`."
+
+["cc_bar:ds_vis:always"]
+title = "Mostra Sempre Indicatore Sync"
+short = "Mantiene `custom/disk_sync` sempre visibile sulla barra per monitorare o regolare in anteprima larghezza pulsante e lunghezza barra grafica."
+
+["cc_bar:ds_btn_w*"]
+title = "Configura Larghezza Pulsante"
+short = "Imposta la larghezza totale (`76–280 px`) del pulsante `custom/disk_sync` su `nc-bar`."
+
+["cc_bar:ds_bar_w*"]
+title = "Configura Lunghezza Elemento Grafico"
+short = "Regola la lunghezza (`24–220 px`) della barra grafica vettoriale Cairo dentro `custom/disk_sync`; l'altezza si adatta automaticamente al pulsante."
+
+["cc_bar:ds_text:*"]
+title = "Mostra/Nascondi Testo Telemetria"
+short = "Abilita o nasconde percentuale e GiB/MiB residui accanto all'elemento grafico nel pulsante barra."
+
+["cc_bar:ds_thresh:*"]
+title = "Soglia Comparsa Automatica"
+short = "Dimensione minima della coda `Dirty + Writeback` (`16–128 MiB`) oltre la quale `custom/disk_sync` compare automaticamente."
+
+["cc_bar:ds_add_bar"]
+title = "Aggiungi Plug-in alla Barra"
+short = "Inserisce `custom/disk_sync` in `modules-right` dentro `config.jsonc` e ricarica la barra."
+
 ["cc_bar:backend:nc-bar"]
 title = "Usa nc-bar Nativa (Default)"
 short = "Imposta la barra desktop attiva su `nc-bar` nativa Python/GTK3 con pillole in-process e focus tastiera Super nativo."

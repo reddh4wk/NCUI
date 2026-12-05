@@ -2,6 +2,7 @@
 """NC-UI Control Center — Personalization -> Niri Compositor & Ghostty Terminal."""
 
 from core import probe
+from core.compositors import compositor_pack_name, detect_compositor, get_backend
 from core.i18n import t
 from ui.canvas import Canvas
 from ui.kit import ActionBtn, Badge, Box, SelectPill, StateBadge, feedback_cards
@@ -25,9 +26,10 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
     n_cfg = cfg["niri"]
     g_cfg = cfg["ghostty"]
 
+    backend = get_backend()
     n_dirty = is_niri_dirty()
     n_applied = is_niri_applied()
-    has_niri = probe.has_bin("niri")
+    has_wm_theme = backend.has_cap("theme")
 
     g_dirty = is_ghostty_dirty()
     g_applied = is_ghostty_applied()
@@ -36,7 +38,7 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
     cards = feedback_cards("ecosystem", "cc_ecosystem.status_title")
 
     # =====================================================================
-    # BOX 1 — Niri Compositor Theme Sync & Geometry
+    # BOX 1 — Compositor Theme Sync & Geometry
     # =====================================================================
     n_acts = [
         Badge(t("cc_personalization.wp_badge_preview"), style="warn")
@@ -45,10 +47,11 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
         ActionBtn(t("cc_personalization.reset"), "cc_eco:niri:reset", tone="warn" if n_dirty else "muted"),
         ActionBtn(t("cc_personalization.apply"), "cc_eco:niri:apply", tone="apply" if (n_dirty or not n_applied) else "muted"),
     ]
-    if not has_niri:
-        n_acts.insert(0, Badge(t("ui.missing", p0="niri"), style="warn"))
+    if not has_wm_theme:
+        miss_pack = compositor_pack_name(detect_compositor()) or "nc-wm"
+        n_acts.insert(0, Badge(t("ui.missing", p0=miss_pack), style="warn"))
 
-    n_box = Box(t("cc_ecosystem.box_niri"), icon="\uf2d2", actions=n_acts, highlighted=False)
+    n_box = Box(t("cc_ecosystem.box_wm_theme", p0=backend.display_name), icon="\uf2d2", actions=n_acts, highlighted=False)
     n_box.add_row(" ")
 
     n_box.add_kv(

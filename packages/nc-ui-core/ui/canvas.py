@@ -2,7 +2,15 @@
 import html
 import math
 import re
-from core.config import BOX_STYLES, THEME, get_row_gap, is_inner_rounded_box_style, is_rounded_box_style
+from core.config import (
+    BOX_STYLES,
+    THEME,
+    get_bar_popup_icon_size_pct,
+    get_effective_font_size_pt,
+    get_effective_row_gap,
+    is_inner_rounded_box_style,
+    is_rounded_box_style,
+)
 
 _PANGO_SCALE = 1024
 cairo = None
@@ -61,7 +69,7 @@ def _is_pua_icon(ch: str) -> bool:
     return ("\ue000" <= ch <= "\uf8ff") or (ch >= "\U000f0000")
 
 
-def _glyph_metrics(ch: str, pt: int, use_dejavu: bool = False) -> tuple[int, int, int]:
+def _glyph_metrics(ch: str, pt: int, use_dejavu: bool = False, allow_wide: bool = False) -> tuple[int, int, int]:
     """Return `(eff_pt, letter_spacing, rise)` so fallback glyphs fit exact monospace cells and center vertically."""
     global _GLYPH_LAYOUT, _GLYPH_SURF, _GLYPH_LAYOUT_HAS_SCREEN, _GLYPH_NO_LIGA_ATTRS
     _ensure_pango()
@@ -83,15 +91,15 @@ def _glyph_metrics(ch: str, pt: int, use_dejavu: bool = False) -> tuple[int, int
 
     typo = THEME.get("typography", {})
     fam = str(typo.get("font_family", "Courier") or "Courier")
-    sz = float(typo.get("font_weight_size", typo.get("font_size", 11)) if "font_weight_size" in typo else typo.get("font_size", 11))
+    sz = float(typo.get("font_weight_size") if "font_weight_size" in typo else get_effective_font_size_pt())
     wt = str(typo.get("font_weight", "bold") or "bold")
-    key = (fam, sz, wt, pt, use_dejavu, ch, _GLYPH_LAYOUT_HAS_SCREEN)
+    key = (fam, sz, wt, pt, use_dejavu, ch, _GLYPH_LAYOUT_HAS_SCREEN, bool(allow_wide))
     cached = _GLYPH_METRICS_CACHE.get(key)
     if cached is not None:
         return cached
 
     fd = Pango.FontDescription.from_string(
-        f"{fam}, Font Awesome 6 Free, Font Awesome 6 Brands, Symbols Nerd Font, monospace {wt} {sz}"
+        f"{fam}, DejaVu Sans Mono, Liberation Mono, monospace, Symbols Nerd Font {wt} {sz}"
     )
     _GLYPH_LAYOUT.set_font_description(fd)
     _GLYPH_LAYOUT.set_width(-1)
@@ -105,15 +113,20 @@ def _glyph_metrics(ch: str, pt: int, use_dejavu: bool = False) -> tuple[int, int
     base_mid_rel = (ink_base.y + ink_base.height * 0.5) - base_bl
 
     is_block = "\u2580" <= ch <= "\u259f"
-    fam_attr = " font_family='DejaVu Sans Mono'" if use_dejavu else ""
-    wt_attr = " weight='normal'" if _is_pua_icon(ch) else ""
+    is_pua = _is_pua_icon(ch)
+    fam_attr = (
+        " font_family='DejaVu Sans Mono'"
+        if use_dejavu
+        else (" font_family='Symbols Nerd Font, Font Awesome 7 Free, Font Awesome 7 Brands, Font Awesome 6 Free, Font Awesome 6 Brands'" if is_pua else "")
+    )
+    wt_attr = " weight='normal'" if is_pua else ""
     eff_pt = int(pt)
     _GLYPH_LAYOUT.set_markup(f"<span{fam_attr}{wt_attr} size='{eff_pt}'>{html.escape(ch)}</span>", -1)
     gw = _GLYPH_LAYOUT.get_size()[0] / Pango.SCALE
 
-    if not use_dejavu and not is_block and space_w < gw <= space_w * 1.25:
+    if not allow_wide and not use_dejavu and not is_block and space_w < gw <= space_w * 1.25:
         eff_pt = max(1024, int(eff_pt * (space_w - 0.15) / gw))
-        _GLYPH_LAYOUT.set_markup(f"<span{wt_attr} size='{eff_pt}'>{html.escape(ch)}</span>", -1)
+        _GLYPH_LAYOUT.set_markup(f"<span{fam_attr}{wt_attr} size='{eff_pt}'>{html.escape(ch)}</span>", -1)
         gw = _GLYPH_LAYOUT.get_size()[0] / Pango.SCALE
 
     target_cells = max(1, int(math.ceil((gw - 0.5) / space_w)))
@@ -124,8 +137,14 @@ def _glyph_metrics(ch: str, pt: int, use_dejavu: bool = False) -> tuple[int, int
         ink_g, log_g = _GLYPH_LAYOUT.get_extents()
         g_bl = _GLYPH_LAYOUT.get_baseline()
         g_mid_rel = (ink_g.y + ink_g.height * 0.5) - g_bl
-        max_safe_rise = max(0, (base_bl - log_base.y) - (g_bl - log_g.y))
-        rise = max(0, min(int(round(g_mid_rel - base_mid_rel)), max_safe_rise))
+        raw_rise = int(round(g_mid_rel - base_mid_rel))
+        if allow_wide:
+            max_asc = max(0, (base_bl - log_base.y) - (g_bl - log_g.y))
+            max_desc = max(0, (log_base.y + log_base.height - base_bl) - (log_g.y + log_g.height - g_bl))
+            rise = max(-max_desc, min(raw_rise, max_asc))
+        else:
+            max_safe_rise = max(0, (base_bl - log_base.y) - (g_bl - log_g.y))
+            rise = max(0, min(raw_rise, max_safe_rise))
 
     res = (eff_pt, ls, rise)
     if len(_GLYPH_METRICS_CACHE) > 512:
@@ -178,11 +197,106 @@ def stroke_styled_frame(cr, x: float, y: float, w: float, h: float, r: float = 5
     cr.restore()
 
 
+class _SanitizeMarkupDescriptor:
+    """Allow `Canvas.sanitize_markup(s)` (scale 1.0) and `canvas.sanitize_markup(s)` (uses `canvas.icon_scale`)."""
+
+    def __get__(self, instance, owner):
+        if instance is None:
+            return lambda s: _sanitize_markup_impl(s, icon_scale=1.0)
+        sc = float(getattr(instance, "icon_scale", 1.0) or 1.0)
+        return lambda s, _sc=sc: _sanitize_markup_impl(s, icon_scale=_sc)
+
+
+def _sanitize_markup_impl(markup_str: str, icon_scale: float = 1.0) -> str:
+    if not markup_str:
+        return ""
+    s = _CTRL_XML_RE.sub("", str(markup_str))
+    typo = THEME.get("typography", {})
+    font_fam = str(typo.get("font_family", "monospace"))
+    font_sz = get_effective_font_size_pt()
+    font_wt = str(typo.get("font_weight", "normal"))
+    sc_key = round(float(icon_scale or 1.0), 3)
+    cache_key = (font_fam, font_sz, font_wt, bool(Gdk is not None and Gdk.Screen.get_default() is not None), sc_key, s)
+    cached = _SANITIZE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    def _repl(m):
+        tag = m.group(0)
+        if _ALLOWED_TAG_RE.match(tag):
+            return tag
+        return tag.replace("<", "&lt;").replace(">", "&gt;")
+
+    s_safe = _ANY_ANGLE_TAG_RE.sub(_repl, s) if "<" in s else s
+    if "&" in s_safe:
+        s_safe = _BARE_AMP_RE.sub("&amp;", s_safe)
+    if _FALLBACK_GLYPH_RE.search(s_safe):
+        pt = int(round(font_sz * _PANGO_SCALE * 0.62))
+        pua_base = int(round(pt * 1.05)) if font_wt.strip().lower() not in ("normal", "regular", "400") else pt
+        pua_pt = max(1024, int(round(pua_base * sc_key)))
+        wide_pua = sc_key > 1.01
+        parts = _SPLIT_TAG_RE.split(s_safe)
+        for idx in range(0, len(parts), 2):
+            seg = parts[idx]
+            if not seg or not _FALLBACK_GLYPH_RE.search(seg):
+                continue
+            prev_tag = parts[idx - 1] if idx > 0 else ""
+            has_size = bool(prev_tag and _SPAN_SIZE_RE.search(prev_tag))
+            has_wt = bool(prev_tag and _SPAN_WEIGHT_RE.search(prev_tag))
+            has_fam = bool(prev_tag and "font_family=" in prev_tag.lower())
+            has_ls = bool(prev_tag and "letter_spacing=" in prev_tag.lower())
+            has_rise = bool(prev_tag and "rise=" in prev_tag.lower())
+            m_sz = _SPAN_SIZE_VAL_RE.search(prev_tag) if has_size else None
+            parsed_pt = int(m_sz.group(1)) if m_sz else pt
+
+            def _g_repl(m, _has_size=has_size, _has_wt=has_wt, _has_fam=has_fam, _has_ls=has_ls, _has_rise=has_rise, _ppt=parsed_pt, _pua_pt=pua_pt, _wide_pua=wide_pua):
+                g = m.group(1)
+                use_dv = (g in _GEO_TRIANGLE_CHARS)
+                is_pua = _is_pua_icon(g)
+                pua_fam = " font_family='Symbols Nerd Font, Font Awesome 7 Free, Font Awesome 7 Brands, Font Awesome 6 Free, Font Awesome 6 Brands'"
+                wt_attr = " weight='normal'" if (is_pua and not _has_wt) else ""
+                if _has_size:
+                    if (_has_ls and not wt_attr and not (is_pua and not _has_fam)) or ("\u2580" <= g <= "\u259f"):
+                        return g
+                    if _has_ls:
+                        a = (pua_fam if (is_pua and not _has_fam) else "") + wt_attr
+                        return f"<span{a}>{g}</span>" if a else g
+                    _eff_pt, ls, rise = _glyph_metrics(g, _ppt, use_dejavu=use_dv, allow_wide=(is_pua and _wide_pua))
+                    attrs = wt_attr
+                    if use_dv and not _has_fam:
+                        attrs += " font_family='DejaVu Sans Mono'"
+                    elif is_pua and not _has_fam:
+                        attrs += pua_fam
+                    if ls > 0:
+                        attrs += f" letter_spacing='{ls}'"
+                    if rise != 0 and not _has_rise:
+                        attrs += f" rise='{rise}'"
+                    return f"<span{attrs}>{g}</span>" if attrs else g
+                g_pt = _pua_pt if is_pua else pt
+                eff_pt, ls, rise = _glyph_metrics(g, g_pt, use_dejavu=use_dv, allow_wide=(is_pua and _wide_pua))
+                fam_attr = " font_family='DejaVu Sans Mono'" if use_dv else (pua_fam if is_pua else "")
+                ls_attr = f" letter_spacing='{ls}'" if ls > 0 else ""
+                rise_attr = f" rise='{rise}'" if rise != 0 else ""
+                return f"<span{fam_attr}{wt_attr} size='{eff_pt}'{ls_attr}{rise_attr}>{g}</span>"
+
+            parts[idx] = _FALLBACK_GLYPH_RE.sub(_g_repl, seg)
+        s_safe = "".join(parts)
+
+    if len(_SANITIZE_CACHE) > 8192:
+        _SANITIZE_CACHE.clear()
+    _SANITIZE_CACHE[cache_key] = s_safe
+    return s_safe
+
+
 class Canvas:
-    def __init__(self, total_cols: int = None):
+    sanitize_markup = _SanitizeMarkupDescriptor()
+
+    def __init__(self, total_cols: int = None, is_popup: bool = False):
         _ensure_pango()
         geom = THEME["geometry"]
         cols = total_cols if total_cols is not None else geom["compact_cols"]
+        self.is_popup = bool(is_popup)
+        self.icon_scale = 1.0
 
         screen = Gdk.Screen.get_default()
         if screen is not None:
@@ -212,9 +326,10 @@ class Canvas:
         chars = _safe_box_chars(THEME["ascii"].get("chars", {}))
         ff = str(typo.get("font_family", "Courier") or "Courier")
         fw = str(typo.get("font_weight", "bold") or "bold")
-        fs = float(typo.get("font_size", 11))
+        fs = get_effective_font_size_pt()
+        self.icon_scale = (get_bar_popup_icon_size_pct() / 100.0) if self.is_popup else 1.0
         h_char = chars.get("h", "\u2500")
-        sig = (ff, fw, fs, h_char)
+        sig = (ff, fw, fs, h_char, round(self.icon_scale, 3))
 
         self.chars = chars
         self.title_brackets = _safe_pair(THEME["ascii"].get("title_brackets"), "[ ", " ]")
@@ -226,7 +341,7 @@ class Canvas:
         self.font_weight = fw
         self.font_size = fs
         desc = Pango.FontDescription.from_string(
-            f"{self.font_family}, Font Awesome 6 Free, Font Awesome 6 Brands, Symbols Nerd Font, monospace {self.font_weight} {self.font_size}"
+            f"{self.font_family}, DejaVu Sans Mono, Liberation Mono, monospace, Symbols Nerd Font {self.font_weight} {self.font_size}"
         )
         self.layout.set_font_description(desc)
         self._mt_cache.clear()
@@ -273,80 +388,6 @@ class Canvas:
         if "<" not in s and ">" not in s:
             return s.replace("&", "&amp;")
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-    @staticmethod
-    def sanitize_markup(markup_str: str) -> str:
-        if not markup_str:
-            return ""
-        s = _CTRL_XML_RE.sub("", str(markup_str))
-        typo = THEME.get("typography", {})
-        font_fam = str(typo.get("font_family", "monospace"))
-        font_sz = float(typo.get("font_size", 11))
-        font_wt = str(typo.get("font_weight", "normal"))
-        cache_key = (font_fam, font_sz, font_wt, bool(Gdk is not None and Gdk.Screen.get_default() is not None), s)
-        cached = _SANITIZE_CACHE.get(cache_key)
-        if cached is not None:
-            return cached
-
-        def _repl(m):
-            tag = m.group(0)
-            if _ALLOWED_TAG_RE.match(tag):
-                return tag
-            return tag.replace("<", "&lt;").replace(">", "&gt;")
-
-        s_safe = _ANY_ANGLE_TAG_RE.sub(_repl, s) if "<" in s else s
-        if "&" in s_safe:
-            s_safe = _BARE_AMP_RE.sub("&amp;", s_safe)
-        if _FALLBACK_GLYPH_RE.search(s_safe):
-            pt = int(round(font_sz * _PANGO_SCALE * 0.62))
-            pua_pt = int(round(pt * 1.05)) if font_wt.strip().lower() not in ("normal", "regular", "400") else pt
-            parts = _SPLIT_TAG_RE.split(s_safe)
-            for idx in range(0, len(parts), 2):
-                seg = parts[idx]
-                if not seg or not _FALLBACK_GLYPH_RE.search(seg):
-                    continue
-                prev_tag = parts[idx - 1] if idx > 0 else ""
-                has_size = bool(prev_tag and _SPAN_SIZE_RE.search(prev_tag))
-                has_wt = bool(prev_tag and _SPAN_WEIGHT_RE.search(prev_tag))
-                has_fam = bool(prev_tag and "font_family=" in prev_tag.lower())
-                has_ls = bool(prev_tag and "letter_spacing=" in prev_tag.lower())
-                has_rise = bool(prev_tag and "rise=" in prev_tag.lower())
-                m_sz = _SPAN_SIZE_VAL_RE.search(prev_tag) if has_size else None
-                parsed_pt = int(m_sz.group(1)) if m_sz else pt
-
-                def _g_repl(m, _has_size=has_size, _has_wt=has_wt, _has_fam=has_fam, _has_ls=has_ls, _has_rise=has_rise, _ppt=parsed_pt, _pua_pt=pua_pt):
-                    g = m.group(1)
-                    use_dv = (g in _GEO_TRIANGLE_CHARS)
-                    is_pua = _is_pua_icon(g)
-                    wt_attr = " weight='normal'" if (is_pua and not _has_wt) else ""
-                    if _has_size:
-                        if (_has_ls and not wt_attr) or ("\u2580" <= g <= "\u259f"):
-                            return g
-                        if _has_ls:
-                            return f"<span{wt_attr}>{g}</span>"
-                        _eff_pt, ls, rise = _glyph_metrics(g, _ppt, use_dejavu=use_dv)
-                        attrs = wt_attr
-                        if use_dv and not _has_fam:
-                            attrs += " font_family='DejaVu Sans Mono'"
-                        if ls > 0:
-                            attrs += f" letter_spacing='{ls}'"
-                        if rise > 0 and not _has_rise:
-                            attrs += f" rise='{rise}'"
-                        return f"<span{attrs}>{g}</span>" if attrs else g
-                    g_pt = _pua_pt if is_pua else pt
-                    eff_pt, ls, rise = _glyph_metrics(g, g_pt, use_dejavu=use_dv)
-                    fam_attr = " font_family='DejaVu Sans Mono'" if use_dv else ""
-                    ls_attr = f" letter_spacing='{ls}'" if ls > 0 else ""
-                    rise_attr = f" rise='{rise}'" if rise > 0 else ""
-                    return f"<span{fam_attr}{wt_attr} size='{eff_pt}'{ls_attr}{rise_attr}>{g}</span>"
-
-                parts[idx] = _FALLBACK_GLYPH_RE.sub(_g_repl, seg)
-            s_safe = "".join(parts)
-
-        if len(_SANITIZE_CACHE) > 8192:
-            _SANITIZE_CACHE.clear()
-        _SANITIZE_CACHE[cache_key] = s_safe
-        return s_safe
 
     @staticmethod
     def strip_tags(markup_str: str) -> str:
@@ -735,10 +776,10 @@ class Canvas:
         r_ch = ch["mr"]
         return f"<span color='{c_box}'>{l_ch}{body}{r_ch}</span>"
 
-    def split_row(self, cells: list[str], col_widths: list[int], c_box: str = None) -> str:
+    def split_row(self, cells: list[str], col_widths: list[int], c_box: str = None, draw_sep: bool = True) -> str:
         c_box = c_box or THEME["colors"]["structure"]
         ch = self.chars
-        sep = f" <span color='{c_box}'>{ch['v']}</span> "
+        sep = f" <span color='{c_box}'>{ch['v']}</span> " if draw_sep else "   "
         padded = [self.pad_cell(str(c), w, align="left", truncate=True) for c, w in zip(cells, col_widths)]
         return self.row(sep.join(padded), c_box=c_box)
 
@@ -845,7 +886,7 @@ class Canvas:
                 content_markup = self.truncate_markup(content_markup, max_content_px)
             line_out = self._fit_line(f"{left_border}<span color='{c_txt}'>{content_markup}</span>", right_border, fill_char=" ", min_chars=0)
 
-        target_h_pango = max(min_height_pango, int(round((self.base_row_h_px + get_row_gap()) * Pango.SCALE)))
+        target_h_pango = max(min_height_pango, int(round((self.base_row_h_px + get_effective_row_gap()) * Pango.SCALE)))
         return self.ensure_min_line_height(line_out, target_h_pango)
 
     def ensure_min_line_height(self, line_out: str, target_h_pango: int) -> str:

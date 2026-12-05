@@ -25,7 +25,7 @@ except ImportError:
     COLOR_MODES = {}
     get_ascii_cache_stats = lambda: {"count": 0, "bytes": 0}
     is_pillow_available = lambda: False
-from core.config import THEME, is_ncmatrix_available
+from core.config import THEME, get_effective_font_size_pt, is_ncmatrix_available
 from core.wallpaper import has_katakana_font
 from core.i18n import t
 from core.state import STATE
@@ -899,7 +899,7 @@ class NiriDesktopPreviewMap(Gtk.EventBox):
         b_rgb = (1.0, 0.92, 0.10) if is_staged else (0.0, 1.0, 0.45)
         b_bg = (0.18, 0.15, 0.02, 0.90) if is_staged else (0.02, 0.14, 0.08, 0.88)
 
-        base_pt = float((THEME.get("typography") or {}).get("font_size", 11) or 11)
+        base_pt = get_effective_font_size_pt()
         cr.select_font_face("monospace", 0, 1)
         cr.set_font_size(base_pt * 1.00)
         b_ext = cr.text_extents(badge_txt)
@@ -2007,12 +2007,12 @@ def _build_wallpaper_standard(cc_panel, canvas: Canvas) -> list:
                 else t("cc_personalization.wp_ncmatrix_cpu_live_detail_multi", p0=str(cpu_info["count"]), p1=f"{cpu_info['sys_pct']:.2f}%")
             )
             cfg_box.add_row(
-                f"  {Txt('\uf2db', role='schema')} {Txt(t('cc_personalization.wp_ncmatrix_cpu_live_lbl', p0=mons_str), role='schema')} "
+                f"  {Txt('', role='schema')} {Txt(t('cc_personalization.wp_ncmatrix_cpu_live_lbl', p0=mons_str), role='schema')} "
                 f"{Txt(f'{core_pct:.1f}%', role=cpu_role)} {Txt(detail_txt, role='inactive')}"
             )
         else:
             cfg_box.add_row(
-                f"  {Txt('\uf2db', role='schema')} {Txt(t('cc_personalization.wp_ncmatrix_cpu_idle_lbl'), role='schema')} "
+                f"  {Txt('', role='schema')} {Txt(t('cc_personalization.wp_ncmatrix_cpu_idle_lbl'), role='schema')} "
                 f"{Txt(t('cc_personalization.wp_ncmatrix_cpu_idle_val'), role='inactive')}"
             )
         cfg_box.add_row(" ")

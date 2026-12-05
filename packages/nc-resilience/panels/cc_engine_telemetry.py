@@ -8,7 +8,7 @@ import re
 import threading
 import time
 from core import probe
-from core.config import THEME
+from core.config import THEME, get_effective_font_size_pt
 from core.i18n import t
 from core.privileges import get_privileged_action, request_privilege_modal
 from core.resilience import (
@@ -612,7 +612,7 @@ class _ResilienceBlueprintMixin:
         self._draw_zone_hdr(cr, x3, 10.0, uw3, t(f"cc_system.{p}_bp_z3"), pal["interrupt"], f_hdr, pal)
         self._arrow(cr, vx + vw, 82.0, x3 - 2.0, 82.0, pal["vitality"], dashed=True)
 
-        base_pt = float((THEME.get("typography") or {}).get("font_size", 11) or 11)
+        base_pt = get_effective_font_size_pt()
         font_family = str((THEME.get("typography") or {}).get("font_family", "monospace") or "monospace")
 
         def _mk_font(scale: float, bold: bool = False) -> Pango.FontDescription:
@@ -830,7 +830,7 @@ class _ResilienceBlueprintMixin:
         cr.restore()
 
         # Fonts
-        base_pt = float((THEME.get("typography") or {}).get("font_size", 11) or 11)
+        base_pt = get_effective_font_size_pt()
         f_hdr = Pango.FontDescription()
         f_hdr.set_family(font_family)
         f_hdr.set_weight(Pango.Weight.BOLD)
@@ -1820,16 +1820,17 @@ def handle_cc_system_link(cc_panel, uri: str) -> bool:
         rb = resolve_sbin_helper("nc-rescue")
         _start_recovery_embedded_shell(cc_panel, "cc_system.rescue_sync_ncui_btn", ["sudo", rb, "--sync-ncui"])
         return True
-    elif act == "rescue_reg_limine":
+    elif act in ("rescue_reg_boot", "rescue_reg_limine"):
         def _on_reg(opened: bool, rc: int, out: str):
             if opened:
                 return
             if rc == 0:
-                set_feedback("system", True, t("cc_system.rescue_fb_reg_limine"))
+                msg_key = "cc_system.rescue_fb_reg_boot" if act == "rescue_reg_boot" else "cc_system.rescue_fb_reg_limine"
+                set_feedback("system", True, t(msg_key))
             else:
                 set_feedback("system", False, t("cc_system.rescue_fb_err", p0=(out.splitlines()[-1] if out else "error")[:140]))
 
-        _run_helper_async(cc_panel, "rescue_busy", "LIMINE", "nc-rescue", "rescue_manage", ["register-limine"], timeout=20.0, on_done=_on_reg)
+        _run_helper_async(cc_panel, "rescue_busy", "BOOTLOADER", "nc-rescue", "rescue_manage", ["register-boot"], timeout=35.0, on_done=_on_reg)
     elif act in ("snap_select:auto", "snap_select:stable"):
         STATE.set("system", "snap_selected_slot", act.split(":", 1)[1])
     elif act.startswith("hanoi_view:"):

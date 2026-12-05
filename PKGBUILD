@@ -22,9 +22,20 @@ pkgname=(
     'nc-win-freerdp-teams-redir'
     'nc-ai'
     'nc-ai-gemini'
+    'nc-wm-niri'
+    'nc-wm-sway'
+    'nc-wm-hyprland'
+    'nc-wm-river'
+    'nc-wm-qtile'
+    'nc-wm-wayfire'
+    'nc-wm-labwc'
+    'nc-boot-limine'
+    'nc-boot-grub'
+    'nc-boot-systemd'
+    'nc-boot-refind'
 )
 pkgver=1.0.0
-pkgrel=9
+pkgrel=10
 arch=('x86_64')
 url='https://github.com/reddh4wk/ncui'
 license=('MIT')
@@ -105,6 +116,11 @@ package_nc-ui-core() {
     install -d "$pkgdir/usr/share/ncui/assets/cursors/ncui-cursor"
     install -m644 "$_src/nc-ui-core/assets/cursors/ncui-cursor"/* \
         "$pkgdir/usr/share/ncui/assets/cursors/ncui-cursor/"
+    if [[ -d "$_src/nc-ui-core/assets/fonts" ]]; then
+        install -d "$pkgdir/usr/share/ncui/assets/fonts"
+        install -m644 "$_src/nc-ui-core/assets/fonts"/* \
+            "$pkgdir/usr/share/ncui/assets/fonts/"
+    fi
 
     install -d "$pkgdir/usr/share/ncui/plugins"
 
@@ -193,6 +209,9 @@ package_nc-ui-notification() {
 
     _install_py_dir "$_src/nc-ui-notification/panels" "panels"
     _compile_pkg_py
+
+    install -d "$pkgdir/usr/share/ncui/plugins"
+    ln -s "/usr/lib/ncui/panels/plugin_notifications.py" "$pkgdir/usr/share/ncui/plugins/plugin_notifications.py"
 }
 
 package_nc-ui-input-daemons() {
@@ -251,12 +270,15 @@ package_nc-resilience() {
 package_nc-bootloader() {
     arch=('any')
     groups=('ncui')
-    pkgdesc='NC-UI bootloader, kernel cmdline and UKI management panels'
+    pkgdesc='NC-UI bootloader, kernel cmdline, UKI and UEFI NVRAM management panels'
     depends=("${NC_DEPS_BOOTLOADER[@]}")
     optdepends=("${NC_OPTDEPS_BOOTLOADER[@]}")
 
     local _src="$startdir/packages"
     _install_py_dir "$_src/nc-ui-tools/nc-bootloader/panels" "panels"
+    _install_py_dir "$_src/nc-ui-tools/nc-bootloader/core/bootloaders" "core/bootloaders"
+    install -Dm755 "$_src/nc-ui-tools/nc-bootloader/libexec/ncui/nc-boot-ctl" \
+        "$pkgdir/usr/lib/ncui/sbin/nc-boot-ctl"
     _compile_pkg_py
 }
 
@@ -269,6 +291,9 @@ package_nc-calendar() {
     local _src="$startdir/packages"
     _install_py_dir "$_src/nc-ui-tools/nc-calendar/panels" "panels"
     _compile_pkg_py
+
+    install -d "$pkgdir/usr/share/ncui/plugins"
+    ln -s "/usr/lib/ncui/panels/plugin_calendar.py" "$pkgdir/usr/share/ncui/plugins/plugin_calendar.py"
 }
 
 package_nc-nftables() {
@@ -291,6 +316,9 @@ package_nc-nut() {
     local _src="$startdir/packages"
     _install_py_dir "$_src/nc-ui-tools/nc-nut/panels" "panels"
     _compile_pkg_py
+
+    install -d "$pkgdir/usr/share/ncui/plugins"
+    ln -s "/usr/lib/ncui/panels/plugin_ups.py" "$pkgdir/usr/share/ncui/plugins/plugin_ups.py"
 }
 
 package_nc-print() {
@@ -303,6 +331,9 @@ package_nc-print() {
     local _src="$startdir/packages"
     _install_py_dir "$_src/nc-ui-tools/nc-print/panels" "panels"
     _compile_pkg_py
+
+    install -d "$pkgdir/usr/share/ncui/plugins"
+    ln -s "/usr/lib/ncui/panels/plugin_printers.py" "$pkgdir/usr/share/ncui/plugins/plugin_printers.py"
 }
 
 package_nc-asciifier() {
@@ -435,4 +466,117 @@ package_nc-ai-gemini() {
     local _gsrc="$startdir/packages/nc-ui-tools/nc-ai-gemini"
     install -Dm644 "$_gsrc/share/ai/providers/gemini.py" \
         "$pkgdir/usr/share/ncui/ai_providers/gemini.py"
+}
+
+_package_wm_compat() {
+    local _wm="$1"
+    local _src="$startdir/packages/nc-ui-compositors/nc-wm-$_wm/core/compositors/$_wm.py"
+    install -Dm644 "$_src" "$pkgdir/usr/lib/ncui/core/compositors/$_wm.py"
+    _compile_pkg_py
+    install -d "$pkgdir/usr/share/ncui/compositors"
+    ln -s "/usr/lib/ncui/core/compositors/$_wm.py" "$pkgdir/usr/share/ncui/compositors/$_wm.py"
+}
+
+package_nc-wm-niri() {
+    arch=('any')
+    groups=('ncui-compositors')
+    pkgdesc='NC-UI compatibility pack for Niri Wayland compositor (IPC, KDL input/monitors/shortcuts/theme)'
+    depends=("${NC_DEPS_WM_NIRI[@]}")
+    _package_wm_compat "niri"
+}
+
+package_nc-wm-sway() {
+    arch=('any')
+    groups=('ncui-compositors')
+    pkgdesc='NC-UI compatibility pack for Sway Wayland compositor (i3-ipc, outputs, input, shortcuts, theme)'
+    depends=("${NC_DEPS_WM_SWAY[@]}")
+    _package_wm_compat "sway"
+}
+
+package_nc-wm-hyprland() {
+    arch=('any')
+    groups=('ncui-compositors')
+    pkgdesc='NC-UI compatibility pack for Hyprland Wayland compositor (socket IPC, monitors, input, theme)'
+    depends=("${NC_DEPS_WM_HYPRLAND[@]}")
+    _package_wm_compat "hyprland"
+}
+
+package_nc-wm-river() {
+    arch=('any')
+    groups=('ncui-compositors')
+    pkgdesc='NC-UI compatibility pack for River Wayland compositor (riverctl tags, input, rules, theme)'
+    depends=("${NC_DEPS_WM_RIVER[@]}")
+    optdepends=("${NC_OPTDEPS_WM_RIVER[@]}")
+    _package_wm_compat "river"
+}
+
+package_nc-wm-qtile() {
+    arch=('any')
+    groups=('ncui-compositors')
+    pkgdesc='NC-UI compatibility pack for Qtile Wayland compositor (cmd-obj groups/windows & input config)'
+    depends=("${NC_DEPS_WM_QTILE[@]}")
+    optdepends=("${NC_OPTDEPS_WM_QTILE[@]}")
+    _package_wm_compat "qtile"
+}
+
+package_nc-wm-wayfire() {
+    arch=('any')
+    groups=('ncui-compositors')
+    pkgdesc='NC-UI compatibility pack for Wayfire Wayland compositor (live wayfire.ini input/outputs/autostart)'
+    depends=("${NC_DEPS_WM_WAYFIRE[@]}")
+    optdepends=("${NC_OPTDEPS_WM_WAYFIRE[@]}")
+    _package_wm_compat "wayfire"
+}
+
+package_nc-wm-labwc() {
+    arch=('any')
+    groups=('ncui-compositors')
+    pkgdesc='NC-UI compatibility pack for Labwc Wayland compositor (rc.xml/environment/autostart & reconfigure)'
+    depends=("${NC_DEPS_WM_LABWC[@]}")
+    optdepends=("${NC_OPTDEPS_WM_LABWC[@]}")
+    _package_wm_compat "labwc"
+}
+
+_package_boot_compat() {
+    local _bl="$1"
+    local _src="$startdir/packages/nc-ui-bootloaders/nc-boot-$_bl/core/bootloaders/$_bl.py"
+    install -Dm644 "$_src" "$pkgdir/usr/lib/ncui/core/bootloaders/$_bl.py"
+    _compile_pkg_py
+    install -d "$pkgdir/usr/share/ncui/bootloaders"
+    ln -s "/usr/lib/ncui/core/bootloaders/$_bl.py" "$pkgdir/usr/share/ncui/bootloaders/$_bl.py"
+}
+
+package_nc-boot-limine() {
+    arch=('any')
+    groups=('ncui-bootloaders')
+    pkgdesc='NC-UI bootloader studio compatibility pack for Limine'
+    depends=("${NC_DEPS_BOOT_LIMINE[@]}")
+    optdepends=("${NC_OPTDEPS_BOOT_LIMINE[@]}")
+    _package_boot_compat "limine"
+}
+
+package_nc-boot-grub() {
+    arch=('any')
+    groups=('ncui-bootloaders')
+    pkgdesc='NC-UI bootloader studio compatibility pack for GNU GRUB2 (grub.cfg, BLS, themes, 42_ncui_custom)'
+    depends=("${NC_DEPS_BOOT_GRUB[@]}")
+    optdepends=("${NC_OPTDEPS_BOOT_GRUB[@]}")
+    _package_boot_compat "grub"
+}
+
+package_nc-boot-systemd() {
+    arch=('any')
+    groups=('ncui-bootloaders')
+    pkgdesc='NC-UI bootloader studio compatibility pack for systemd-boot (loader.conf, bootctl, BLS entries, UKIs)'
+    depends=("${NC_DEPS_BOOT_SYSTEMD[@]}")
+    _package_boot_compat "systemd"
+}
+
+package_nc-boot-refind() {
+    arch=('any')
+    groups=('ncui-bootloaders')
+    pkgdesc='NC-UI bootloader studio compatibility pack for rEFInd EFI Boot Manager (refind.conf, themes, stanzas)'
+    depends=("${NC_DEPS_BOOT_REFIND[@]}")
+    optdepends=("${NC_OPTDEPS_BOOT_REFIND[@]}")
+    _package_boot_compat "refind"
 }

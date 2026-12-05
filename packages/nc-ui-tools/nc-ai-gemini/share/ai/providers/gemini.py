@@ -237,8 +237,11 @@ class GeminiProvider(ProviderSpec):
     name = "Google Gemini"
     short_name = "Gemini"
     env_vars = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+    auth_mode = "api_key"
+    thinking_levels = ("off", "low", "medium", "high")
     capabilities = {
         "thinking": True,
+        "web_search": True,
         "google_search": True,
         "url_context": True,
         "code_execution": True,
@@ -248,6 +251,73 @@ class GeminiProvider(ProviderSpec):
         "files": True,
         "tool_calling": True,
     }
+    native_tools = (
+        {
+            "id": "google_search",
+            "label_key": "cc_ai.tool_search",
+            "menu_label_key": "cc_ai.chat_menu_search",
+            "icon": "\uf002",
+            "cap": "google_search",
+            "kind": "toggle",
+            "default": False,
+        },
+        {
+            "id": "url_context",
+            "label_key": "cc_ai.tool_url",
+            "menu_label_key": "cc_ai.chat_menu_url",
+            "icon": "\uf0c1",
+            "cap": "url_context",
+            "kind": "toggle",
+            "default": True,
+        },
+        {
+            "id": "code_execution",
+            "label_key": "cc_ai.tool_code",
+            "menu_label_key": "cc_ai.chat_menu_code",
+            "icon": "\uf121",
+            "cap": "code_execution",
+            "kind": "toggle",
+            "default": False,
+        },
+        {
+            "id": "image",
+            "label_key": "cc_ai.chat_menu_image",
+            "menu_label_key": "cc_ai.chat_menu_image",
+            "icon": "\uf03e",
+            "cap": "image_generation",
+            "kind": "mode",
+            "default": False,
+        },
+        {
+            "id": "deep_research",
+            "label_key": "cc_ai.chat_menu_research",
+            "menu_label_key": "cc_ai.chat_menu_research",
+            "icon": "\uf5d2",
+            "cap": "deep_research",
+            "kind": "mode",
+            "default": False,
+        },
+    )
+    specialized_slots = (
+        {
+            "key": "image_model",
+            "label_key": "cc_ai.kv_image_model",
+            "cap": "image_generation",
+            "placeholder": "gemini-2.5-flash-image",
+        },
+        {
+            "key": "voice_model",
+            "label_key": "cc_ai.kv_voice_model",
+            "cap": "voice_stt",
+            "placeholder": "gemini-2.5-flash",
+        },
+        {
+            "key": "deep_research_agent",
+            "label_key": "cc_ai.kv_dr_agent",
+            "cap": "deep_research",
+            "placeholder": "deep-research-pro-preview-12-2025",
+        },
+    )
 
     def fallback_models(self) -> list[dict[str, Any]]:
         return [dict(m) for m in _GEMINI_FALLBACK_MODELS]

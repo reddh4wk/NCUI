@@ -14,7 +14,11 @@ from ui.kit import (
     Txt,
     feedback_cards,
 )
-from panels.cc_engine_boot import detect_bootloader
+try:
+    from panels.cc_engine_boot import detect_bootloader
+except ImportError:
+    def detect_bootloader() -> dict:
+        return {"kind": "limine" if os.path.exists("/boot/limine.conf") else "none"}
 from panels.cc_engine_telemetry import _build_guide_box, _collect_backup_data
 
 
@@ -144,13 +148,20 @@ def _build_host_view(cc_panel, data: dict, rec_env: dict, rec_cfg: dict) -> list
         right_markup=uki_acts,
     )
 
-    if detect_bootloader().get("kind") == "limine":
-        lim_ok = rec_env.get("LIMINE_HAS_RECOVERY") == "1"
-        lim_path = rec_env.get("LIMINE_CONF_PATH") or "/boot/limine.conf"
+    bl_info = detect_bootloader()
+    bl_kind = str(bl_info.get("kind") or rec_env.get("BOOTLOADER_KIND") or "none")
+    if bl_kind != "none":
+        if bl_kind == "limine":
+            bl_ok = (rec_env.get("BOOTLOADER_HAS_RECOVERY") == "1") or (rec_env.get("LIMINE_HAS_RECOVERY") == "1")
+            bl_path = rec_env.get("LIMINE_CONF_PATH") or bl_info.get("conf_path") or "/boot/limine.conf"
+        else:
+            bl_ok = rec_env.get("BOOTLOADER_HAS_RECOVERY") == "1"
+            bl_path = rec_env.get("BOOTLOADER_CONF_PATH") or bl_info.get("conf_path") or "-"
+        bl_name = str(bl_info.get("display_name") or bl_kind)
         box2.add_kv(
-            t("cc_system.rescue_limine_lbl"),
-            f"{StateBadge(lim_ok, t('cc_system.rescue_limine_reg'), t('cc_system.rescue_limine_miss'))} {Txt(lim_path, role='schema')}",
-            right_markup=ActionBtn(t("cc_system.rescue_reg_limine_btn"), "cc_sys:rescue_reg_limine", tone="apply" if not lim_ok else "neutral"),
+            t("cc_system.rescue_boot_lbl", p0=bl_name),
+            f"{StateBadge(bl_ok, t('cc_system.rescue_limine_reg'), t('cc_system.rescue_limine_miss'))} {Txt(bl_path, role='schema')}",
+            right_markup=ActionBtn(t("cc_system.rescue_reg_boot_btn"), "cc_sys:rescue_reg_boot", tone="apply" if not bl_ok else "neutral"),
         )
 
     _add_rollback_kv(box2, data, rec_env)

@@ -9,9 +9,13 @@ from core.config import (
     get_bar_focus_ring_style,
     get_bar_font_size_px,
     get_bar_font_sync_ui,
+    get_bar_hover_brightness_pct,
+    get_bar_hover_tint_pct,
+    get_bar_icon_size_pct,
     get_bar_layout_style,
     get_bar_pill_opacity_pct,
     get_bar_pill_style,
+    get_bar_popup_icon_size_pct,
     get_bar_sync_color,
     get_bar_sync_opacity,
     get_bar_workspace_icon_style,
@@ -82,8 +86,12 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
     sync_op = get_bar_sync_opacity()
     bar_bg_op = get_bar_bg_opacity_pct()
     bar_pill_op = get_bar_pill_opacity_pct()
+    hover_bright = get_bar_hover_brightness_pct()
+    hover_tint = get_bar_hover_tint_pct()
     font_sync = get_bar_font_sync_ui()
     font_px = get_bar_font_size_px()
+    bar_icon_pct = get_bar_icon_size_pct()
+    popup_icon_pct = get_bar_popup_icon_size_pct()
     ring_st = get_bar_focus_ring_style()
     anim_on = get_bar_animations_enabled()
     ws_icon = get_bar_workspace_icon_style()
@@ -115,9 +123,25 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
             Slider(bar_pill_op, "cc_pers:bar_pill_op", min_val=0, max_val=100, width=22, show_pct=True, step=5, scroll_prefix="cc_pers:bar_pill_op_scroll", enabled=(pill_st != "flat")),
         )
         st_box.add_kv(
+            t("cc_personalization.bar_hover_bright_lbl"),
+            Slider(hover_bright, "cc_pers:bar_hover_bright", min_val=0, max_val=100, width=22, show_pct=True, step=5, scroll_prefix="cc_pers:bar_hover_bright_scroll"),
+        )
+        st_box.add_kv(
+            t("cc_personalization.bar_hover_tint_lbl"),
+            Slider(hover_tint, "cc_pers:bar_hover_tint", min_val=0, max_val=100, width=22, show_pct=True, step=5, scroll_prefix="cc_pers:bar_hover_tint_scroll", enabled=(hover_bright > 0)),
+        )
+        st_box.add_kv(
             t("cc_personalization.bar_font_lbl"),
             f"{SelectPill(t('cc_personalization.bar_font_sync_pill'), 'cc_pers:bar_font_sync:1' if not font_sync else 'cc_pers:bar_font_sync:0', selected=font_sync)}  "
             + " ".join(SelectPill(f"{sz}px", f"cc_pers:bar_font_px:{sz}", selected=(font_px == sz)) for sz in (11, 12, 13, 14, 15)),
+        )
+        st_box.add_kv(
+            t("cc_personalization.bar_icon_size_lbl"),
+            Slider(bar_icon_pct, "cc_pers:bar_icon_size", min_val=70, max_val=160, width=22, show_pct=True, step_buttons=True, step=5, scroll_prefix="cc_pers:bar_icon_size_scroll"),
+        )
+        st_box.add_kv(
+            t("cc_personalization.bar_popup_icon_size_lbl"),
+            Slider(popup_icon_pct, "cc_pers:bar_popup_icon_size", min_val=70, max_val=160, width=22, show_pct=True, step_buttons=True, step=5, scroll_prefix="cc_pers:bar_popup_icon_size_scroll"),
         )
         st_box.add_kv(
             t("cc_personalization.bar_ring_lbl"),

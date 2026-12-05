@@ -74,6 +74,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("-f", "--focus", type=int, default=-1, help="Focus tastiera su bottone X.")
     parser.add_argument("-w", "--wait-ms", type=int, default=260, help="Wait asincrono in ms.")
     parser.add_argument("--mon-size", type=str, default="", help="Simula risoluzione logica monitor WxH (es. 2560x720).")
+    parser.add_argument("--diag-in", type=float, default=0.0, help="Simula diagonale fisica in pollici (es. 12, 27, 50).")
     parser.add_argument("--scale", type=float, default=1.0, help="Simula scaling factor (es. 1.25, 1.5, 2.0).")
     parser.add_argument("--viewport", action="store_true", help="Mantiene il viewport reale invece di sbloccare l'altezza infinita.")
     parser.add_argument("-q", "--quiet", action="store_true", help="Quiet mode.")
@@ -153,6 +154,14 @@ def main() -> int:
         if len(m_wh) == 2 and m_wh[0].strip().isdigit() and m_wh[1].strip().isdigit():
             os.environ["NC_SHOT_MON_W"] = m_wh[0].strip()
             os.environ["NC_SHOT_MON_H"] = m_wh[1].strip()
+            diag_v = float(getattr(args, "diag_in", 0.0) or 0.0)
+            if diag_v > 5.0:
+                import math
+                mw_i, mh_i = int(m_wh[0].strip()), int(m_wh[1].strip())
+                hyp_px = math.hypot(mw_i, mh_i)
+                w_mm = int(round((diag_v * 25.4) * (mw_i / hyp_px)))
+                h_mm = int(round((diag_v * 25.4) * (mh_i / hyp_px)))
+                os.environ["NC_SHOT_MON_MM"] = f"{w_mm}x{h_mm}"
     elif abs(scale_f - 1.0) > 0.01:
         phys_w, phys_h = 2560, 1440
         try:
@@ -232,6 +241,9 @@ def main() -> int:
 
     try:
         win = ShellWindow(panel_id=section, mode=args.mode)
+        if args.mode == "popup" and args.expanded and not win.panel.is_expanded:
+            win.panel.is_expanded = True
+            win.refresh_view()
         if subtab and args.mode == "settings" and hasattr(win.panel, "set_subtab"):
             win.panel.set_subtab(subtab)
             win.refresh_view()

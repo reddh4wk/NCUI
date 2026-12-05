@@ -127,14 +127,12 @@ def _split_bullet_title(title: str, artist: str) -> tuple[str, str, bool]:
 
 
 def _read_niri_windows() -> list[dict]:
-    if not probe.has_bin("niri"):
-        return []
-    ok, out = probe.run_cmd(["niri", "msg", "-j", "windows"], timeout=0.8)
-    if not ok or not out:
-        return []
+    from core.compositors import get_backend
     try:
-        data = json.loads(out)
-        return data if isinstance(data, list) else []
+        return [
+            {"id": w.id, "app_id": w.app_id, "title": w.title}
+            for w in get_backend().list_windows()
+        ]
     except Exception:
         return []
 
@@ -383,7 +381,7 @@ def get_playing_music_metadata(max_chars: int = None) -> str:
     if len(full_str) > max_chars:
         full_str = full_str[: max(1, max_chars - 1)] + "\u2026"
 
-    return f"{Txt(ic, role='focus')}  {Txt(full_str, role='focus')}"
+    return f"{Canvas.escape(ic)} {Canvas.escape(full_str)}"
 
 
 class Panel(BasePanel):

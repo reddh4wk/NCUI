@@ -197,7 +197,7 @@ def _build_selected_output_box(cc_panel, canvas: Canvas, out_name: str, info: di
         t("cc_display.logical_pos"),
         Txt(t("cc_display.pos_coords", p0=logical.get("x", 0), p1=logical.get("y", 0)), role="val"),
         right_markup=(
-            f"{InlineField(f'cc_disp_pos_{out_name}', f'cc_desk:pos_inline:{out_name}', value='', empty_label=t('cc_display.set_pos'), placeholder=pos_placeholder, width=10, icon='\u270e', tone='neutral')} "
+            f"{InlineField(f'cc_disp_pos_{out_name}', f'cc_desk:pos_inline:{out_name}', value='', empty_label=t('cc_display.set_pos'), placeholder=pos_placeholder, width=10, icon='✎', tone='neutral')} "
             f"{ActionBtn(t('cc_display.auto'), f'cc_desk:pos_auto:{out_name}', tone='neutral')}"
         ),
     )
@@ -334,7 +334,13 @@ def _build_layout_standard(cc_panel, canvas: Canvas, outputs_data: dict) -> list
     if any(v.get("logical") for v in outputs_data.values()):
         hdr.add_row(" ")
         hdr.open_bottom = True
-        map_h = max(264, int(round(canvas.char_h * 15.5)))
+        avail_body_h = (
+            cc_panel.shell.get_cc_avail_body_height_px()
+            if (cc_panel and getattr(cc_panel, "shell", None) and hasattr(cc_panel.shell, "get_cc_avail_body_height_px"))
+            else 900
+        )
+        raw_map_h = max(264, int(round(canvas.char_h * 15.5)))
+        map_h = max(168, min(raw_map_h, int(avail_body_h * 0.42))) if avail_body_h < 760 else raw_map_h
         topo_widget = NiriOutputMap(
             outputs_data,
             refresh_cb=(lambda: cc_panel.shell.refresh_view() if cc_panel.shell else None),

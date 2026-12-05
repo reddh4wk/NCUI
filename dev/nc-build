@@ -108,13 +108,52 @@ if (( DO_MAIN )); then
             sudo pacman -Rdd --noconfirm "$_legacy_pkg"
         fi
     done
+    HOST_PKGS=()
+    for _p in "${PKGS[@]}"; do
+        _bn="$(basename "$_p")"
+        if [[ "$_bn" =~ ^nc-wm-([a-z0-9]+)-[0-9] ]]; then
+            _wm="${BASH_REMATCH[1]}"
+            _wm_bin="$_wm"
+            [[ "$_wm" == "hyprland" ]] && _wm_bin="Hyprland"
+            if ! command -v "$_wm_bin" >/dev/null 2>&1 && ! pacman -Qq "nc-wm-${_wm}" >/dev/null 2>&1; then
+                continue
+            fi
+        elif [[ "$_bn" =~ ^nc-boot-([a-z0-9]+)-[0-9] ]]; then
+            _bl="${BASH_REMATCH[1]}"
+            _bl_hit=0
+            if pacman -Qq "nc-boot-${_bl}" >/dev/null 2>&1; then
+                _bl_hit=1
+            else
+                case "$_bl" in
+                    limine)
+                        [[ -f /boot/limine.conf || -f /boot/limine/limine.conf || -f /efi/limine.conf || -f /efi/limine/limine.conf || -f /var/lib/ncui/limine.conf.cache ]] && _bl_hit=1
+                        ;;
+                    grub)
+                        [[ -f /etc/default/grub || -f /boot/grub/grub.cfg || -f /boot/grub2/grub.cfg ]] && _bl_hit=1
+                        ;;
+                    systemd)
+                        [[ -f /efi/loader/loader.conf || -f /boot/efi/loader/loader.conf || -f /boot/loader/loader.conf ]] && _bl_hit=1
+                        ;;
+                    refind)
+                        [[ -f /efi/EFI/refind/refind.conf || -f /boot/efi/EFI/refind/refind.conf || -f /boot/EFI/refind/refind.conf ]] && _bl_hit=1
+                        ;;
+                esac
+            fi
+            (( _bl_hit )) || continue
+        fi
+        HOST_PKGS+=("$_p")
+    done
     sudo pacman -U --noconfirm \
         --overwrite '/usr/lib/freerdp3/libteams-redir-client.so' \
         --overwrite '/usr/lib/freerdp3/teams-redir-video' \
-        "${PKGS[@]}"
+        "${HOST_PKGS[@]}"
     if pgrep -u "$(id -u)" -f '(^|/)nc-bar([[:space:]]|$)' >/dev/null 2>&1; then
         msg_step "Riavvio nc-bar con i nuovi pacchetti..."
-        nc-ctl bar restart >/dev/null 2>&1 || true
+        (cd "$HOME" && nc-ctl bar restart >/dev/null 2>&1 || true)
+    fi
+    if pgrep -u "$(id -u)" -f '(^|/)nc-ai[[:space:]]+(toggle|open|worker)' >/dev/null 2>&1; then
+        msg_step "Riavvio istanze nc-ai in background con i nuovi pacchetti..."
+        pkill -u "$(id -u)" -f '(^|/)nc-ai[[:space:]]+(toggle|open|worker)' >/dev/null 2>&1 || true
     fi
 fi
 

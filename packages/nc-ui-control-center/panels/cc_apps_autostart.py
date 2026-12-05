@@ -4,6 +4,7 @@ import os
 import re
 import time
 from core import probe
+from core.compositors import get_backend
 from core.config import CONFIG, _update_toml_key_in_section
 from core.i18n import t
 from core.state import STATE
@@ -23,7 +24,7 @@ def _build_autostart_standard(cc_panel, canvas: Canvas) -> list:
     cards = _feedback_cards()
 
     sp_box = Box(
-        t("cc_apps.niri_spawn_at_startup", p0=len(spawns)),
+        t("cc_apps.wm_autostart_title", p0=get_backend().display_name, p1=len(spawns)),
         icon="\uf135",
         actions=[ActionBtn(t("cc_apps.add_startup"), "cc_apps:prompt_spawn", tone="apply")],
         highlighted=False,

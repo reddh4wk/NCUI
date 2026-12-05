@@ -43,8 +43,40 @@ def _is_package_root(path: str) -> bool:
     return any(os.path.isdir(os.path.join(path, d)) for d in _PACKAGE_MARKERS)
 
 
+_REMOTE_CWD_PREFIXES = ("/nas", "/mnt", "/run/media")
+
+
+def safe_home_cwd() -> str:
+    """Return a local directory safe from network/removable mount stalls (never `/nas`, `/mnt`, `/run/media`)."""
+    try:
+        home = os.path.expanduser("~")
+        if home and home.startswith("/") and not home.startswith(_REMOTE_CWD_PREFIXES) and os.path.isdir(home):
+            return home
+    except Exception:
+        pass
+    return "/"
+
+
+def ensure_safe_cwd() -> str:
+    """Chdir long-lived daemons and UI launchers to a local directory so disconnected remote mounts cannot block them."""
+    target = safe_home_cwd()
+    try:
+        os.chdir(target)
+        os.environ["PWD"] = target
+    except OSError:
+        pass
+    return target
+
+
+_PKG_ROOTS_CACHE: tuple[tuple[str, str], list[str]] | None = None
+
+
 def iter_package_roots() -> list[str]:
     """Return all active NC-UI package roots (monorepo packages/ or installed system dirs)."""
+    global _PKG_ROOTS_CACHE
+    cache_key = (str(CORE_ROOT or ""), str(REPO_ROOT or ""))
+    if _PKG_ROOTS_CACHE is not None and _PKG_ROOTS_CACHE[0] == cache_key:
+        return list(_PKG_ROOTS_CACHE[1])
     roots: list[str] = []
     seen: set[str] = set()
 
@@ -76,7 +108,32 @@ def iter_package_roots() -> list[str]:
     if not REPO_ROOT:
         for sys_dir in ("/usr/lib/ncui", "/usr/share/ncui"):
             _add(sys_dir)
+    _PKG_ROOTS_CACHE = (cache_key, list(roots))
     return roots
+
+
+_FONTS_REGISTERED = False
+
+
+def register_bundled_fonts() -> None:
+    """Register bundled Nerd Font symbols with Fontconfig (process-local, zero system install needed)."""
+    global _FONTS_REGISTERED
+    if _FONTS_REGISTERED:
+        return
+    _FONTS_REGISTERED = True
+    fdir = find_package_file("assets", "fonts")
+    if not fdir or not os.path.isdir(fdir):
+        return
+    try:
+        import ctypes
+        fc = ctypes.CDLL("libfontconfig.so.1")
+        fc.FcInit.restype = ctypes.c_int
+        fc.FcInit()
+        fc.FcConfigAppFontAddDir.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        fc.FcConfigAppFontAddDir.restype = ctypes.c_int
+        fc.FcConfigAppFontAddDir(None, os.fsencode(fdir))
+    except Exception:
+        pass
 
 
 def bootstrap_sys_path(start_file: str | None = None) -> str:
@@ -90,7 +147,11 @@ def bootstrap_sys_path(start_file: str | None = None) -> str:
 
     roots = [p for p in iter_package_roots() if os.path.isdir(p)]
     root_set = set(roots)
-    sys.path[:] = roots + [p for p in sys.path if p not in root_set]
+    sys.path[:] = roots + [
+        p for p in sys.path
+        if p not in root_set and (REPO_ROOT or p not in ("", "."))
+    ]
+    register_bundled_fonts()
     return CORE_ROOT
 
 
@@ -139,8 +200,13 @@ def get_system_plugin_dir() -> str:
 
 
 def iter_plugin_dirs() -> list[str]:
-    """Return custom plugin directories in discovery priority order (user overrides system)."""
-    return [get_user_plugin_dir(), get_system_plugin_dir()]
+    """Return custom/optional plugin directories in discovery priority order (user overrides system)."""
+    dirs = [get_user_plugin_dir(), get_system_plugin_dir()]
+    if REPO_ROOT:
+        for pdir in find_all_package_files("panels"):
+            if os.path.isdir(pdir) and pdir not in dirs:
+                dirs.append(pdir)
+    return dirs
 
 
 def iter_user_plugin_dirs() -> list[str]:

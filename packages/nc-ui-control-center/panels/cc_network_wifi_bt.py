@@ -153,7 +153,7 @@ def build_wifi_tab_cards(panel, canvas: Canvas) -> list:
             if in_use:
                 ssid_col = StateBadge(True, ssid_trunc, on_tone="ok")
             else:
-                ssid_col = f"{Txt('\u00a0\u25cb\u00a0', role='inactive')}{Txt(ssid_trunc, role='focus')}"
+                ssid_col = f"{Txt(' ○ ', role='inactive')}{Txt(ssid_trunc, role='focus')}"
 
             rate_short = n.get("rate", "N/D").replace(" Mbit/s", "M").replace("MBit/s", "M")[:8]
             ch_rate = f"CH {n['chan']} \u00b7 {rate_short}"

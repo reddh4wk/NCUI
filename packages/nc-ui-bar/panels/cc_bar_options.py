@@ -14,12 +14,24 @@ from core.config import (
     is_live_bar_backend,
     is_waybar_compat_available,
 )
+from core.disk_sync import (
+    get_disk_sync_bar_mode,
+    get_disk_sync_bar_width,
+    get_disk_sync_btn_width,
+    get_disk_sync_show_text,
+    get_disk_sync_threshold_mb,
+)
 from core.i18n import t
 from core.state import STATE
 from ui.canvas import Canvas
 from ui.kit import ActionBtn, Badge, Box, FoldToggle, ProgressBar, SelectPill, Slider, StateBadge, Txt
 from panels.cc_engine_network import get_interfaces_fast
-from panels.cc_engine_bar import get_bar_feedback_cards, is_waybar_installed, iter_user_plugin_option_cards
+from panels.cc_engine_bar import (
+    get_bar_feedback_cards,
+    is_bar_module_active,
+    is_waybar_installed,
+    iter_user_plugin_option_cards,
+)
 
 
 def _build_bar_options_tab(cc_panel, canvas: Canvas) -> list:
@@ -309,6 +321,82 @@ def _build_bar_options_tab(cc_panel, canvas: Canvas) -> list:
         prn_box.add_kv(t("cc_bar.prn_vis_lbl"), vis_pills)
         prn_box.add_row(" ")
         cards.append(prn_box)
+
+    # ── CARD 6: WRITEBACK & DISK SYNC QUEUE PLUGIN (custom/disk_sync) ──
+    ds_mode = get_disk_sync_bar_mode()
+    ds_btn_w = get_disk_sync_btn_width()
+    ds_bar_w = get_disk_sync_bar_width()
+    ds_show_txt = get_disk_sync_show_text()
+    ds_thresh = get_disk_sync_threshold_mb()
+    ds_on_bar = is_bar_module_active("custom/disk_sync")
+
+    ds_badge = StateBadge(
+        True,
+        t("cc_bar.ds_auto_badge") if ds_mode == "auto" else t("cc_bar.ds_always_badge"),
+        on_tone="ok",
+    )
+    ds_acts = [ds_badge]
+    if not ds_on_bar:
+        ds_acts.append(ActionBtn(t("cc_bar.ds_add_bar_btn"), "cc_bar:ds_add_bar", tone="apply"))
+    ds_acts.append(ActionBtn(t("cc_bar.open_disks_sec"), "cc:section:disks", tone="neutral"))
+
+    ds_box = Box(
+        t("cc_bar.ds_plugin_custom"),
+        icon="\uf0a0",
+        actions=ds_acts,
+        highlighted=False,
+    )
+    ds_box.add_row(" ")
+    ds_vis_pills = (
+        f"{SelectPill(t('cc_bar.ds_vis_auto'), 'cc_bar:ds_vis:auto', selected=(ds_mode == 'auto'))} "
+        f"{SelectPill(t('cc_bar.ds_vis_always'), 'cc_bar:ds_vis:always', selected=(ds_mode == 'always'))}"
+    )
+    ds_box.add_kv(t("cc_bar.ds_vis_lbl"), ds_vis_pills)
+
+    ds_btn_slider = Slider(
+        ds_btn_w,
+        "cc_bar:ds_btn_w",
+        min_val=76,
+        max_val=280,
+        width=22,
+        show_pct=False,
+        step_buttons=True,
+        step=8,
+        scroll_prefix="cc_bar:ds_btn_w_scroll",
+    )
+    ds_box.add_kv(
+        t("cc_bar.ds_btn_w_lbl"),
+        f"{ds_btn_slider}  {Txt(f'{ds_btn_w} px', role='val')}",
+    )
+
+    ds_bar_slider = Slider(
+        ds_bar_w,
+        "cc_bar:ds_bar_w",
+        min_val=24,
+        max_val=220,
+        width=22,
+        show_pct=False,
+        step_buttons=True,
+        step=4,
+        scroll_prefix="cc_bar:ds_bar_w_scroll",
+    )
+    ds_box.add_kv(
+        t("cc_bar.ds_bar_w_lbl"),
+        f"{ds_bar_slider}  {Txt(f'{ds_bar_w} px', role='val')}",
+    )
+
+    ds_box.add_kv(
+        t("cc_bar.ds_text_lbl"),
+        f"{SelectPill(t('common.on'), 'cc_bar:ds_text:1', selected=ds_show_txt)} "
+        f"{SelectPill(t('common.off'), 'cc_bar:ds_text:0', selected=not ds_show_txt)}",
+    )
+    ds_thresh_pills = " ".join(
+        SelectPill(f"{m} MiB", f"cc_bar:ds_thresh:{m}", selected=(ds_thresh == m))
+        for m in (16, 32, 64, 128)
+    )
+    ds_box.add_kv(t("cc_bar.ds_thresh_lbl"), ds_thresh_pills)
+    ds_box.add_row(" ")
+    cards.append(ds_box)
 
     cards.extend(iter_user_plugin_option_cards(cc_panel, canvas))
 

@@ -734,7 +734,7 @@ def _build_macros_standard(cc_panel, canvas: Canvas, st: dict) -> list:
                 Txt(canvas.truncate_plain(info_s, 17), role="schema"),
                 Txt(f"{mode_lbl} {m['speed_mult']}x {rep_s}", role="val"),
                 trig_s,
-                f"{ActionBtn('\u25b6', f'cc_kbd:run_macro:{real_idx}', tone='apply')} {ActionBtn(t('cc_keyboard.bind'), f'cc_kbd:bind_macro:{real_idx}', tone='neutral')} {ActionBtn(t('cc_keyboard.clear_x'), f'cc_kbd:del_macro:{real_idx}', tone='danger_soft')}",
+                f"{ActionBtn('▶', f'cc_kbd:run_macro:{real_idx}', tone='apply')} {ActionBtn(t('cc_keyboard.bind'), f'cc_kbd:bind_macro:{real_idx}', tone='neutral')} {ActionBtn(t('cc_keyboard.clear_x'), f'cc_kbd:del_macro:{real_idx}', tone='danger_soft')}",
             ])
         lib_box.add_table(
             headers=[
@@ -818,7 +818,7 @@ def _build_macros_standard(cc_panel, canvas: Canvas, st: dict) -> list:
     )
     trig_acts = (
         f"{cap_trig_btn} "
-        f"{InlineField('cc_mac_combo', 'cc_kbd:macro_inline_combo', value='', empty_label=t('cc_keyboard.manual'), placeholder='Mod+Shift+G', width=16, icon='\u270e', tone='neutral')}"
+        f"{InlineField('cc_mac_combo', 'cc_kbd:macro_inline_combo', value='', empty_label=t('cc_keyboard.manual'), placeholder='Mod+Shift+G', width=16, icon='✎', tone='neutral')}"
     )
     if draft["combo"]:
         if is_bound_niri:
@@ -923,7 +923,7 @@ def _build_macros_standard(cc_panel, canvas: Canvas, st: dict) -> list:
         sel_meta = (
             f"{Txt(f'#{sel_idx + 1:02d}', role='schema')}  "
             f"{Txt(str(sel_s.get('key', '?')), role='focus')}  "
-            f"{Txt(f'\u00b7  evdev {sel_evdev}', role='schema')}"
+            f"{Txt(f'·  evdev {sel_evdev}', role='schema')}"
         )
         sel_acts = (
             f"{mv_l} {mv_r} "

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import json
 import py_compile
 import re
 import sys
@@ -12,8 +13,16 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCALES_DIR = ROOT / "packages/nc-ui-core/locales"
+BAR_CFG_FILE = ROOT / "packages/nc-ui-bar/config/bar/config.jsonc"
+BAR_CSS_FILE = ROOT / "packages/nc-ui-bar/config/bar/style.css"
 
 RAW_SPAN_RE = re.compile(r"""<span\b[^>]*\bcolor\s*=\s*['"]#[0-9a-fA-F]{3,8}['"]""")
+BAR_PILL_FORBIDDEN_SPAN_RE = re.compile(
+    r"""<span\b[^>]*\b(?:color|foreground|font_family|rise|baseline_shift)\s*=""",
+    re.IGNORECASE,
+)
+PLUGIN_MOD_ID_RE = re.compile(r"^custom/[a-z0-9_]{1,15}$")
+JSONC_COMMENT_RE = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.DOTALL)
 STATIC_BRACKETS_RE = re.compile(r"^\[.*\]$")
 
 FORBIDDEN_BTN_TONES = frozenset({"intent", "select", "accent", "info"})
@@ -110,9 +119,41 @@ class _PanelAuditor(ast.NodeVisitor):
             self._err(node.lineno, "i18n", "forbidden inline language ternary; use t('section.key')")
         self.generic_visit(node)
 
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if any(isinstance(t, ast.Name) and t.id == "PLUGIN_META" for t in node.targets):
+            try:
+                meta = ast.literal_eval(node.value)
+            except Exception:
+                meta = None
+            if not isinstance(meta, dict):
+                self._err(node.lineno, "BAR_STANDARD", "PLUGIN_META must be a static dict literal")
+            else:
+                mod_id = str(meta.get("module_id") or "")
+                if not PLUGIN_MOD_ID_RE.fullmatch(mod_id):
+                    self._err(node.lineno, "BAR_STANDARD", f"PLUGIN_META['module_id'] '{mod_id}' must match custom/[a-z0-9_]{{1,15}}")
+                if not str(meta.get("icon") or "").strip():
+                    self._err(node.lineno, "BAR_STANDARD", "PLUGIN_META['icon'] must be a non-empty Nerd Font glyph")
+                bar_d = meta.get("bar")
+                if bar_d is not None:
+                    if not isinstance(bar_d, dict):
+                        self._err(node.lineno, "BAR_STANDARD", "PLUGIN_META['bar'] must be a dict")
+                    else:
+                        cls_val = bar_d.get("class")
+                        cls_tokens = cls_val.split() if isinstance(cls_val, str) else (list(cls_val) if isinstance(cls_val, list) else [])
+                        if "module-nc" not in cls_tokens and "module-nc-media" not in cls_tokens:
+                            self._err(node.lineno, "BAR_STANDARD", "PLUGIN_META['bar']['class'] must include 'module-nc'")
+        self.generic_visit(node)
+
     def visit_Constant(self, node: ast.Constant) -> None:
-        if self.is_panel and not self._in_bar_pill() and isinstance(node.value, str):
-            if RAW_SPAN_RE.search(node.value):
+        if isinstance(node.value, str):
+            if self._in_bar_pill():
+                if BAR_PILL_FORBIDDEN_SPAN_RE.search(node.value):
+                    self._err(
+                        node.lineno,
+                        "BAR_STANDARD",
+                        "forbidden inline color/font_family/rise span in get_bar_pill(); use .module-nc CSS classes or <span alpha='...%'>",
+                    )
+            elif self.is_panel and RAW_SPAN_RE.search(node.value):
                 self._err(node.lineno, "GOLDEN_STANDARD", "hardcoded <span color='#...'>; use ui/kit.py helpers")
 
     def visit_Call(self, node: ast.Call) -> None:
@@ -146,6 +187,13 @@ class _PanelAuditor(ast.NodeVisitor):
                     "BAR_CENTERING",
                     "construct Gtk.Button() and add a BarPillLabel child instead of Gtk.Button(label=...)",
                 )
+
+        if self._in_bar_pill() and name == "Txt":
+            self._err(
+                node.lineno,
+                "BAR_STANDARD",
+                "do not call Txt() inside get_bar_pill(); emit plain text so CSS bar_fg, :hover, and solid kbd-focus control color",
+            )
 
         if self.is_panel:
             if name == "ActionBtn":
@@ -212,7 +260,55 @@ def audit_file(path: Path, en_keys: set[str], it_keys: set[str]) -> list[str]:
 
     auditor = _PanelAuditor(rel, en_keys, it_keys, is_panel=_is_panel_file(path))
     auditor.visit(tree)
+
+    # Python 3.11 compatibility check (Debian 12 Bookworm / LTS distros)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            for val in node.values:
+                if isinstance(val, ast.FormattedValue):
+                    seg = ast.get_source_segment(src, val)
+                    if seg and "\\" in seg:
+                        auditor.errors.append(
+                            f"{rel}:{val.lineno} [PY311] backslash inside f-string expression breaks Python 3.11"
+                        )
+        elif hasattr(ast, "TypeAlias") and isinstance(node, ast.TypeAlias):
+            auditor.errors.append(f"{rel}:{node.lineno} [PY311] PEP 695 `type` statement breaks Python 3.11")
+
     return auditor.errors
+
+
+def audit_bar_assets() -> list[str]:
+    errs: list[str] = []
+    if BAR_CFG_FILE.is_file():
+        rel_cfg = str(BAR_CFG_FILE.relative_to(ROOT))
+        try:
+            raw = JSONC_COMMENT_RE.sub(lambda m: m.group(1) or "", BAR_CFG_FILE.read_text(encoding="utf-8"))
+            cfg = json.loads(raw)
+            for k, v in cfg.items():
+                if k.startswith("custom/") and k not in ("custom/nc-spacer-l", "custom/nc-spacer-r") and isinstance(v, dict):
+                    cls_val = v.get("class")
+                    tokens = cls_val.split() if isinstance(cls_val, str) else (list(cls_val) if isinstance(cls_val, list) else [])
+                    want = "module-nc-media" if k == "custom/media" else "module-nc"
+                    if want not in tokens:
+                        errs.append(f"{rel_cfg}:1 [BAR_STANDARD] '{k}' must declare \"class\": \"{want}\"")
+        except Exception as exc:
+            errs.append(f"{rel_cfg}:1 [BAR_STANDARD] invalid JSONC: {exc}")
+
+    if BAR_CSS_FILE.is_file():
+        rel_css = str(BAR_CSS_FILE.relative_to(ROOT))
+        css_lines = BAR_CSS_FILE.read_text(encoding="utf-8").splitlines()
+        allowed_custom_bare = {"#custom-calendar", "#custom-media", "#custom-nc-spacer-l", "#custom-nc-spacer-r"}
+        for lineno, ln in enumerate(css_lines, start=1):
+            for m in re.finditer(r"#custom-[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+|:hover)?", ln):
+                tok = m.group(0)
+                if "." in tok:
+                    continue
+                base_tok = tok.split(":", 1)[0]
+                if base_tok not in allowed_custom_bare:
+                    errs.append(
+                        f"{rel_css}:{lineno} [BAR_STANDARD] forbidden per-module selector '{tok}'; style bar pills uniformly via .module-nc"
+                    )
+    return errs
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -244,6 +340,9 @@ def main(argv: list[str] | None = None) -> int:
             continue
         audited += 1
         errors.extend(audit_file(target, en_keys, it_keys))
+
+    if not args.files:
+        errors.extend(audit_bar_assets())
 
     if errors:
         print("\n".join(errors))

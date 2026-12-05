@@ -79,13 +79,13 @@ def _distro_ascii_art(os_info: dict) -> list[str]:
         ]
     if fam == "arch" or os_id == "arch":
         return [
-            f"{Txt('      /\\       ', role='focus')}",
-            f"{Txt('     /  \\      ', role='focus')}",
-            f"{Txt('    /\\   \\     ', role='focus')}",
-            f"{Txt('   /  ', role='focus')}{Txt('..', role='vitality')}{Txt('  \\    ', role='focus')}",
-            f"{Txt('  /   ', role='focus')}{Txt('||', role='schema')}{Txt('   \\   ', role='focus')}",
-            f"{Txt(' /   ', role='schema')}{Txt('_||_', role='schema')}{Txt('  -\\  ', role='schema')}",
-            f"{Txt('/_-\'\'    \'\'-_\\ ', role='schema')}",
+            Txt("      /\\       ", role="focus"),
+            Txt("     /  \\      ", role="focus"),
+            Txt("    /\\   \\     ", role="focus"),
+            Txt("   /  ", role="focus") + Txt("..", role="vitality") + Txt("  \\    ", role="focus"),
+            Txt("  /   ", role="focus") + Txt("||", role="schema") + Txt("   \\   ", role="focus"),
+            Txt(" /   ", role="schema") + Txt("_||_", role="schema") + Txt("  -\\  ", role="schema"),
+            Txt("/_-''    ''-_\\ ", role="schema"),
         ]
     return [
         Txt("     .---.     ", role="focus"),
@@ -114,7 +114,7 @@ class Panel(BasePanel):
 
     def get_bar_pill(self) -> dict:
         return {
-            "text": Txt("\uf011", role="focus"),
+            "text": "\uf011",
             "tooltip": "",
             "class": "module-nc",
         }
@@ -151,10 +151,10 @@ class Panel(BasePanel):
         distro_art = _distro_ascii_art(os_info)
         hud_right = [
             f"{Txt('╭── ', role='structure')}{Txt(t('session.hud_header', host=host.upper()[:12]), role='focus')}{Txt(' ──╮', role='structure')}",
-            f"  {Txt('\uf007', role='vitality')}  {Txt(f'{user}@{host}', role='focus')}",
-            f"  {Txt('\uf017', role='schema')}  {Txt(t('session.uptime'), role='schema')} {Txt(uptime_str, role='val')}",
-            f"  {Txt('\uf120', role='schema')}  {Txt(t('session.tty_wayland'), role='val')}",
-            f"  {Txt('\uf023', role='schema')}  {lock_state_txt}",
+            f"  {Txt('', role='vitality')}  {Txt(f'{user}@{host}', role='focus')}",
+            f"  {Txt('', role='schema')}  {Txt(t('session.uptime'), role='schema')} {Txt(uptime_str, role='val')}",
+            f"  {Txt('', role='schema')}  {Txt(t('session.tty_wayland'), role='val')}",
+            f"  {Txt('', role='schema')}  {lock_state_txt}",
             f"{Txt('╰── ', role='structure')}{Txt(t('session.hud_footer', distro=distro_tag), role='schema')}{Txt(' ──╯', role='structure')}",
             f" {Txt(':: ', role='structure')}{Txt('SYS.ONLINE', role='vitality')}{Txt(' // ', role='structure')}{Txt('01', role='schema')}{Txt(' ::', role='structure')}",
         ]
@@ -206,9 +206,9 @@ class Panel(BasePanel):
         pwr_lbl = t("session.power_off_system")
 
         session_rows = [
-            [f"{Txt('\uf023', role='vitality')}  {Txt(lock_lbl, role='focus')}", lock_btn],
+            [f"{Txt('', role='vitality')}  {Txt(lock_lbl, role='focus')}", lock_btn],
             [" ", " "],
-            [f"{Txt('\uf186', role='attention')}  {Txt(susp_lbl, role='focus')}", susp_btn],
+            [f"{Txt('', role='attention')}  {Txt(susp_lbl, role='focus')}", susp_btn],
         ]
         act_box.add_table(
             headers=[],
@@ -222,11 +222,11 @@ class Panel(BasePanel):
         act_box.add_section(t("session.power_sequence"))
         act_box.add_row(" ")
         power_rows = [
-            [f"{Txt('\uf2f5', role='interrupt_rest')}  {Txt(lo_lbl, role='focus')}", _danger_confirm_btn("logout", t("session.logout_btn"))],
+            [f"{Txt('', role='interrupt_rest')}  {Txt(lo_lbl, role='focus')}", _danger_confirm_btn("logout", t("session.logout_btn"))],
             [" ", " "],
-            [f"{Txt('\uf021', role='interrupt_rest')}  {Txt(reb_lbl, role='focus')}", _danger_confirm_btn("reboot", t("session.reboot_btn"))],
+            [f"{Txt('', role='interrupt_rest')}  {Txt(reb_lbl, role='focus')}", _danger_confirm_btn("reboot", t("session.reboot_btn"))],
             [" ", " "],
-            [f"{Txt('\uf011', role='interrupt_rest')}  {Txt(pwr_lbl, role='focus')}", _danger_confirm_btn("poweroff", t("session.poweroff_btn"))],
+            [f"{Txt('', role='interrupt_rest')}  {Txt(pwr_lbl, role='focus')}", _danger_confirm_btn("poweroff", t("session.poweroff_btn"))],
         ]
         act_box.add_table(
             headers=[],
@@ -286,10 +286,8 @@ class Panel(BasePanel):
             elif kind == "reboot":
                 probe.spawn_bg(["systemctl", "reboot"])
             elif kind == "logout":
-                if probe.has_bin("niri") and os.environ.get("NIRI_SOCKET"):
-                    probe.spawn_bg(["niri", "msg", "action", "quit", "--skip-confirmation"])
-                else:
-                    probe.spawn_bg(["loginctl", "terminate-user", getpass.getuser()])
+                from core.compositors import get_backend
+                get_backend().logout()
             if self.shell:
                 self.shell.dispatch_uri("ui:close")
 

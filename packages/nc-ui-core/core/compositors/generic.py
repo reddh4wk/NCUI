@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Fallback compositor backend when no supported Wayland/X11 IPC is active."""
+"""Fallback compositor backend when no dedicated `nc-wm-<name>` compatibility pack is active."""
 
 from core.compositors.base import CompositorBackend, WindowInfo, WorkspaceInfo
 
 
 class GenericBackend(CompositorBackend):
-    """Safe no-op backend allowing NC-UI & nc-bar to run on unsupported/headless hosts."""
+    """Safe fallback backend allowing NC-UI & nc-bar to run on any Wayland compositor."""
 
     name = "generic"
+    display_name = "Wayland"
+    capabilities = frozenset({"outputs"})
 
     def get_workspaces(self, output: str | None = None) -> list[WorkspaceInfo]:
         return []
@@ -16,7 +18,8 @@ class GenericBackend(CompositorBackend):
         return None
 
     def get_focused_output(self) -> str:
-        return ""
+        outs = self.get_outputs()
+        return str(outs[0]["name"]) if outs else ""
 
     def focus_workspace(self, ws_ref: WorkspaceInfo | str | int) -> bool:
         return False

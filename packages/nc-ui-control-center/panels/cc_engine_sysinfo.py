@@ -202,13 +202,8 @@ def _collect_about_data() -> dict:
     elif boot_ver == "-" and (probe.has_bin("grub-install") or probe.has_bin("grub2-install")):
         boot_ver = "GRUB"
 
-    wm_ver = "-"
-    if probe.has_bin("niri"):
-        ok_n, out_n = probe.run_cmd(["niri", "--version"], timeout=0.8)
-        if ok_n and out_n:
-            wm_ver = out_n.strip()
-    if wm_ver == "-":
-        wm_ver = os.environ.get("XDG_CURRENT_DESKTOP") or os.environ.get("WAYLAND_DISPLAY") or "-"
+    from core.compositors import detect_compositor_version
+    wm_ver = detect_compositor_version()
 
     return {
         "host": host,

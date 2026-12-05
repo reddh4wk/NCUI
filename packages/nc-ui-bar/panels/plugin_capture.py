@@ -142,12 +142,15 @@ def _invalidate_last_selection(ram: dict) -> None:
 
 
 def _get_niri_json(subcmd: str):
-    ok, out = probe.run_cmd(["niri", "msg", "-j", subcmd], timeout=0.6)
-    if ok and out:
-        try:
-            return json.loads(out)
-        except Exception:
-            pass
+    from core.compositors import get_backend
+    backend = get_backend()
+    if subcmd == "outputs":
+        return backend.get_outputs_rich() or None
+    if subcmd == "windows":
+        return [{"id": w.id, "app_id": w.app_id, "title": w.title} for w in backend.list_windows()]
+    if subcmd == "focused-output":
+        fo = backend.get_focused_output()
+        return {"name": fo} if fo else None
     return None
 
 
@@ -249,10 +252,12 @@ def set_active_capture_mode(mode: str) -> str:
 
 
 def _get_focused_output_name() -> str:
-    data = _get_niri_json("focused-output")
-    if isinstance(data, dict) and data.get("name"):
-        return str(data["name"]).strip()
-    outs = _get_niri_json("outputs")
+    from core.compositors import get_backend
+    backend = get_backend()
+    fo = backend.get_focused_output()
+    if fo:
+        return str(fo).strip()
+    outs = backend.get_outputs_rich()
     if isinstance(outs, dict):
         for k, v in outs.items():
             if isinstance(v, dict) and v.get("logical"):
@@ -301,8 +306,7 @@ class Panel(BasePanel):
         super().__init__(shell)
 
     def get_bar_pill(self) -> dict:
-        text = Txt(f"\uf030  {t('capture.pill_label')}", role="focus")
-        return {"text": text, "tooltip": "", "class": "module-nc"}
+        return {"text": "\uf030", "tooltip": "", "class": "module-nc"}
 
     def on_bar_action(self, action: str, args: list = None) -> None:
         """
@@ -409,7 +413,7 @@ class Panel(BasePanel):
 
         box_params.add_row(" ")
         box_params.add_row(
-            f"  {Txt('\uf017', role='schema')}  {Txt(t('capture.delay_label'), role='schema')}",
+            f"  {Txt('', role='schema')}  {Txt(t('capture.delay_label'), role='schema')}",
             right_markup=f"{b_minus} {b_val} {b_plus}",
         )
         box_params.add_row(" ")

@@ -103,8 +103,8 @@ def build_wired_tab_cards(
         rx_role = "ok_soft" if rx_val > 64.0 else "inactive"
         tx_role = "val" if tx_val > 64.0 else "inactive"
         traffic_col = (
-            f"{Txt(f'\u2193\u00a0{rx_s:<8}', role=rx_role)} "
-            f"{Txt(f'\u2191\u00a0{tx_s:<8}', role=tx_role)}"
+            f"{Txt(f'↓ {rx_s:<8}', role=rx_role)} "
+            f"{Txt(f'↑ {tx_s:<8}', role=tx_role)}"
         )
 
         updn_b = (
@@ -388,18 +388,18 @@ def build_wired_tab_cards(
         [
             Txt(t("cc_net_wired.ipv4_cidr"), role="schema"),
             _fmt_val(ip_disp, _is_dirty("ip_cidr"), is_auto_fallback=(not ip_cidr)),
-            f"{InlineField(f'net_ip_{sel_iface}', f'net:inline_field:net_ip:{sel_iface}', value='', empty_label=t('cc_net_wired.edit'), placeholder='10.0.0.10/24', width=15, icon='\u270e', tone='neutral')} {ip_copy_btn}".strip(),
+            f"{InlineField(f'net_ip_{sel_iface}', f'net:inline_field:net_ip:{sel_iface}', value='', empty_label=t('cc_net_wired.edit'), placeholder='10.0.0.10/24', width=15, icon='✎', tone='neutral')} {ip_copy_btn}".strip(),
         ],
         [
             Txt(t("cc_net_wired.gateway_ipv4"), role="schema"),
             _fmt_val(gw_disp, _is_dirty("gateway"), is_auto_fallback=(not gw)),
-            f"{InlineField(f'net_gw_{sel_iface}', f'net:inline_field:net_gw:{sel_iface}', value='', empty_label=t('cc_net_wired.edit'), placeholder='10.0.0.1', width=14, icon='\u270e', tone='neutral')} "
+            f"{InlineField(f'net_gw_{sel_iface}', f'net:inline_field:net_gw:{sel_iface}', value='', empty_label=t('cc_net_wired.edit'), placeholder='10.0.0.1', width=14, icon='✎', tone='neutral')} "
             f"{ActionBtn(t('cc_net_wired.clear'), f'net:buf:{sel_iface}:gateway:', tone='danger_soft') if gw else ''}".strip(),
         ],
         [
             Txt(t("cc_net_wired.dns_servers"), role="schema"),
             _fmt_val(dns_disp, _is_dirty("dns"), is_auto_fallback=(not dns)),
-            f"{auto_dns_pill} {InlineField(f'net_dns_{sel_iface}', f'net:inline_field:net_dns:{sel_iface}', value='', empty_label=t('cc_net_wired.edit'), placeholder='1.1.1.1', width=14, icon='\u270e', tone='neutral')}",
+            f"{auto_dns_pill} {InlineField(f'net_dns_{sel_iface}', f'net:inline_field:net_dns:{sel_iface}', value='', empty_label=t('cc_net_wired.edit'), placeholder='1.1.1.1', width=14, icon='✎', tone='neutral')}",
         ],
     ]
     v4_box.add_table(
@@ -473,7 +473,7 @@ def build_wired_tab_cards(
             [
                 Txt(t("cc_net_wired.route_metric"), role="schema"),
                 _fmt_val(metric_disp, _is_dirty("route_metric"), is_auto_fallback=(int(route_metric) < 0)),
-                f"{InlineField(f'net_metric_{sel_iface}', f'net:inline_field:net_metric:{sel_iface}', value='', empty_label=t('cc_net_wired.edit'), placeholder='100', width=9, icon='\u270e', tone='neutral')} "
+                f"{InlineField(f'net_metric_{sel_iface}', f'net:inline_field:net_metric:{sel_iface}', value='', empty_label=t('cc_net_wired.edit'), placeholder='100', width=9, icon='✎', tone='neutral')} "
                 f"{ActionBtn(t('cc_net_wired.auto_2'), f'net:buf:{sel_iface}:route_metric:-1', tone='neutral')}",
             ],
             [
@@ -685,7 +685,7 @@ def build_wired_tab_cards(
             [
                 Txt(t("cc_net_wired.hardware_mac"), role="schema"),
                 Txt(mac_disp, role="focus" if sel_obj["mac"] != "N/D" else "inactive"),
-                f"{InlineField(f'net_cmac_{sel_iface}', f'net:inline_field:net_cmac:{sel_iface}', value=cloned_mac if is_custom_mac else '', empty_label=t('cc_net_wired.spoof_mac'), placeholder='random / MAC', width=14, icon='\u270e', tone='neutral', selected=is_custom_mac, dirty=(is_custom_mac and _is_dirty('cloned_mac')))} {mac_copy_btn}".strip(),
+                f"{InlineField(f'net_cmac_{sel_iface}', f'net:inline_field:net_cmac:{sel_iface}', value=cloned_mac if is_custom_mac else '', empty_label=t('cc_net_wired.spoof_mac'), placeholder='random / MAC', width=14, icon='✎', tone='neutral', selected=is_custom_mac, dirty=(is_custom_mac and _is_dirty('cloned_mac')))} {mac_copy_btn}".strip(),
             ],
             [
                 Txt(t("cc_net_wired.kernel_totals"), role="schema"),

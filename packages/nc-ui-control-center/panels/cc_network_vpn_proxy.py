@@ -151,7 +151,7 @@ def build_vpn_tab_cards(panel, canvas: Canvas) -> list:
             tun_box.add_row(f"  {Txt(t('cc_net_vpn.no_active_tunnel_interfaces_wg_tun'), role='inactive')}")
         else:
             for wl in wg_lines:
-                tun_box.add_row(f"  {Txt('\u2022', role='vitality')}  {Txt(wl, role='val')}")
+                tun_box.add_row(f"  {Txt('•', role='vitality')}  {Txt(wl, role='val')}")
     cards.append(tun_box)
 
     # =========================================================================

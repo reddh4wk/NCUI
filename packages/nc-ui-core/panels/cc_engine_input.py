@@ -408,6 +408,27 @@ def _extract_niri_binds(text: str) -> list[dict]:
 
 
 def _collect_keyboard_state() -> dict:
+    from core.compositors import get_backend
+    backend = get_backend()
+    if backend.name != "niri":
+        kb = backend.get_keyboard_state() if backend.has_cap("keyboard") else {}
+        state = {
+            "repeat_delay": int(kb.get("repeat_delay", 600) or 600),
+            "repeat_rate": int(kb.get("repeat_rate", 25) or 25),
+            "numlock": bool(kb.get("numlock", False)),
+            "track_layout": str(kb.get("track_layout") or "global"),
+            "layout": str(kb.get("layout") or "") or _detect_system_xkb_layout(),
+            "variant": str(kb.get("variant") or ""),
+            "options": str(kb.get("options") or ""),
+            "binds": list(backend.get_shortcuts()) if backend.has_cap("shortcuts") else [],
+        }
+        now = time.monotonic()
+        for sk in ("repeat_rate", "repeat_delay"):
+            ov = _OPT_KBD.get(sk)
+            if ov and (now - ov[0]) < 2.5:
+                state[sk] = ov[1]
+        return state
+
     content = _read_niri_kdl()
     state = {
         "repeat_delay": 600,
@@ -467,20 +488,16 @@ def _collect_keyboard_state() -> dict:
 
 
 def get_live_keyboard_layouts() -> dict:
+    from core.compositors import get_backend
     st = _collect_keyboard_state()
     def_l = _detect_system_xkb_layout()
     codes = [x.strip() for x in st["layout"].split(",") if x.strip()] or [def_l]
     names_map = _xkb_layout_names_map()
     cur_idx = int(STATE.get("keyboard", "active_layout_idx", 0) or 0)
-    if probe.has_bin("niri"):
-        ok, out = probe.run_cmd(["niri", "msg", "-j", "keyboard-layouts"], timeout=0.4)
-        if ok and out:
-            try:
-                data = json.loads(out)
-                if isinstance(data, dict) and "current_idx" in data:
-                    cur_idx = int(data.get("current_idx", 0) or 0)
-            except Exception:
-                pass
+    backend = get_backend()
+    live_names, live_idx = backend.get_live_keyboard_layouts()
+    if live_names:
+        cur_idx = int(live_idx or 0)
     if cur_idx < 0 or cur_idx >= len(codes):
         cur_idx = 0
     items = [{"idx": i, "code": c, "name": names_map.get(c, c.upper())} for i, c in enumerate(codes)]
@@ -489,6 +506,7 @@ def get_live_keyboard_layouts() -> dict:
 
 
 def switch_active_keyboard_layout(idx_or_code) -> tuple[bool, str]:
+    from core.compositors import get_backend
     info = get_live_keyboard_layouts()
     codes = info["codes"]
     if str(idx_or_code).isdigit():
@@ -500,24 +518,27 @@ def switch_active_keyboard_layout(idx_or_code) -> tuple[bool, str]:
     if idx < 0 or idx >= len(codes):
         return False, t("cc_keyboard.layout_out_of_range")
     STATE.set("keyboard", "active_layout_idx", idx)
-    if probe.has_bin("niri"):
-        probe.run_cmd(["niri", "msg", "action", "switch-layout", str(idx)], timeout=0.6)
+    get_backend().switch_keyboard_layout(idx)
     return True, t("cc_keyboard.switched_layout", p0=codes[idx].upper())
 
 
 def cycle_active_keyboard_layout() -> tuple[bool, str]:
+    from core.compositors import get_backend
     info = get_live_keyboard_layouts()
     codes = info["codes"]
     if not codes:
         return False, t("cc_keyboard.no_layouts")
     nxt = (info["current_idx"] + 1) % len(codes)
     STATE.set("keyboard", "active_layout_idx", nxt)
-    if probe.has_bin("niri"):
-        probe.run_cmd(["niri", "msg", "action", "switch-layout", "next"], timeout=0.6)
+    get_backend().cycle_keyboard_layout()
     return True, t("cc_keyboard.cycled_layout", p0=codes[nxt].upper())
 
 
 def _update_kbd_kdl(key: str, value) -> tuple[bool, str]:
+    from core.compositors import get_backend
+    backend = get_backend()
+    if backend.name != "niri":
+        return backend.set_keyboard_option(key.replace("-", "_"), value)
     def_l = _detect_system_xkb_layout()
     content = _read_niri_kdl() or f'input {{\n    keyboard {{\n        xkb {{\n            layout "{def_l}"\n        }}\n    }}\n}}\n'
     inp_span = _find_block_span(content, "input")
@@ -569,9 +590,15 @@ def _update_kbd_kdl(key: str, value) -> tuple[bool, str]:
 
 
 def _update_niri_bind(combo: str, action: str = None, remove: bool = False, auto_reload: bool = True, props: str | None = None) -> tuple[bool, str]:
+    from core.compositors import get_backend
     clean_c = str(combo or "").strip()
     if not clean_c or any(ch in clean_c for ch in ("{", "}", "\n", " ")):
         return False, t("cc_keyboard.invalid_combo")
+    backend = get_backend()
+    if backend.name != "niri":
+        if remove:
+            return backend.delete_shortcut(clean_c)
+        return backend.set_shortcut(clean_c, str(action or "").strip())
     content = _read_niri_kdl()
     binds_span = _find_block_span(content, "binds")
     if not binds_span:
@@ -1334,17 +1361,13 @@ def handle_cc_keyboard_link(cc_panel, uri: str) -> bool:
             ok, msg = _update_kbd_kdl("repeat-delay", d)
         _set_kbd_feedback(ok, msg)
     elif act == "validate":
-        if not probe.has_bin("niri"):
-            _set_kbd_feedback(False, t("cc_keyboard.niri_missing"))
-        else:
-            ok, out, err = probe.run_cmd_full(["niri", "validate", "-c", _niri_config_file()], timeout=2.5)
-            _set_kbd_feedback(ok, out or err or (t("cc_keyboard.niri_kdl_valid") if ok else t("cc_keyboard.niri_kdl_invalid")))
+        from core.compositors import get_backend
+        ok, msg = get_backend().validate_config()
+        _set_kbd_feedback(ok, msg)
     elif act == "reload_niri":
-        if not probe.has_bin("niri"):
-            _set_kbd_feedback(False, t("cc_keyboard.niri_missing"))
-        else:
-            ok, out, err = probe.run_cmd_full(["niri", "msg", "action", "load-config-file"], timeout=2.5)
-            _set_kbd_feedback(ok, t("cc_keyboard.niri_reloaded") if ok else (err or out or t("cc_keyboard.niri_reload_failed")))
+        from core.compositors import get_backend
+        ok, msg = get_backend().reload_config()
+        _set_kbd_feedback(ok, msg)
     elif act == "test_inline":
         if not cc_panel or not cc_panel.shell:
             return False
@@ -2328,8 +2351,31 @@ def _apply_wheel_nav_state(mode: str, mod: str, reversed_dir: bool, cooldown_ms:
 
 
 def _collect_mouse_state() -> dict:
-    txt = _read_niri_kdl()
+    from core.compositors import get_backend
     tps = detect_touchpads()
+    backend = get_backend()
+    if backend.name != "niri":
+        st = backend.get_mouse_state() if backend.has_cap("mouse") else {}
+        st.setdefault("focus_follows_mouse", False)
+        st.setdefault("left_handed", False)
+        st.setdefault("natural_scroll", False)
+        st.setdefault("middle_emulation", False)
+        st.setdefault("scroll_factor", 1.0)
+        st.setdefault("accel_speed", 0.0)
+        st.setdefault("accel_profile", "adaptive")
+        st.setdefault("tp_tap", False)
+        st.setdefault("tp_dwt", False)
+        st.setdefault("tp_natural_scroll", False)
+        st.setdefault("tp_middle_emulation", False)
+        st.setdefault("wheel_nav", {"mode": "off", "mod": "Mod", "reversed": False, "cooldown_ms": 150})
+        st["touchpads"] = tps
+        st["has_touchpad"] = bool(tps)
+        ov_as = _OPT_MOUSE.get("accel_speed")
+        if ov_as and (time.monotonic() - ov_as[0]) < 2.5:
+            st["accel_speed"] = ov_as[1]
+        return st
+
+    txt = _read_niri_kdl()
     st = {
         "focus_follows_mouse": False,
         "left_handed": False,
@@ -2423,16 +2469,25 @@ def _mouse_toggle_pair(uri_on: str, uri_off: str, cur: bool) -> str:
 def handle_cc_mouse_link(cc_panel, uri: str) -> bool:
     if not isinstance(uri, str) or not uri.startswith("cc_mouse:"):
         return False
+    from core.compositors import get_backend
+    backend = get_backend()
+    is_niri = (backend.name == "niri")
     parts = uri.split(":")
     cmd = parts[1] if len(parts) > 1 else ""
 
     ok, msg = False, t("cc_mouse.unknown_cmd")
     if cmd == "flag" and len(parts) == 4 and parts[2] in ("left-handed", "natural-scroll", "middle-emulation") and parts[3] in ("0", "1"):
         flag, en = parts[2], (parts[3] == "1")
-        ok, msg = _mutate_niri_input("mouse", lambda b: _mouse_set_flag_in_block(b, flag, en))
+        if is_niri:
+            ok, msg = _mutate_niri_input("mouse", lambda b: _mouse_set_flag_in_block(b, flag, en))
+        else:
+            ok, msg = backend.set_mouse_option(flag.replace("-", "_"), en)
     elif cmd == "inflag" and len(parts) == 4 and parts[2] == "focus-follows-mouse" and parts[3] in ("0", "1"):
         flag, en = parts[2], (parts[3] == "1")
-        ok, msg = _mutate_niri_input(None, lambda b: _mouse_set_flag_in_block(b, flag, en, indent="    "))
+        if is_niri:
+            ok, msg = _mutate_niri_input(None, lambda b: _mouse_set_flag_in_block(b, flag, en, indent="    "))
+        else:
+            ok, msg = backend.set_mouse_option("focus_follows_mouse", en)
     elif cmd == "sf" and len(parts) == 3:
         try:
             sf_val = float(parts[2])
@@ -2440,10 +2495,16 @@ def handle_cc_mouse_link(cc_panel, uri: str) -> bool:
             return False
         if not math.isfinite(sf_val) or not (0.0 <= sf_val <= 20.0):
             return False
-        ok, msg = _mutate_niri_input("mouse", lambda b: _mouse_set_kv_in_block(b, "scroll-factor", f"{sf_val}"))
+        if is_niri:
+            ok, msg = _mutate_niri_input("mouse", lambda b: _mouse_set_kv_in_block(b, "scroll-factor", f"{sf_val}"))
+        else:
+            ok, msg = backend.set_mouse_option("scroll_factor", sf_val)
     elif cmd == "prof" and len(parts) >= 3 and parts[2] in ("adaptive", "flat"):
         prof = parts[2]
-        ok, msg = _mutate_niri_input("mouse", lambda b: _mouse_set_kv_in_block(b, "accel-profile", f'"{prof}"'))
+        if is_niri:
+            ok, msg = _mutate_niri_input("mouse", lambda b: _mouse_set_kv_in_block(b, "accel-profile", f'"{prof}"'))
+        else:
+            ok, msg = backend.set_mouse_option("accel_profile", prof)
     elif cmd == "accel" and len(parts) >= 3:
         try:
             fval = float(parts[2])
@@ -2453,7 +2514,10 @@ def handle_cc_mouse_link(cc_panel, uri: str) -> bool:
             return False
         val = max(-1.0, min(1.0, fval))
         _OPT_MOUSE["accel_speed"] = (time.monotonic(), val)
-        probe.enqueue_latest("mouse_accel_kdl", lambda v=val: _mutate_niri_input("mouse", lambda b: _mouse_set_kv_in_block(b, "accel-speed", f"{v:.2f}")), debounce_ms=160)
+        if is_niri:
+            probe.enqueue_latest("mouse_accel_kdl", lambda v=val: _mutate_niri_input("mouse", lambda b: _mouse_set_kv_in_block(b, "accel-speed", f"{v:.2f}")), debounce_ms=160)
+        else:
+            probe.enqueue_latest("mouse_accel_kdl", lambda v=val: backend.set_mouse_option("accel_speed", v), debounce_ms=160)
         if cc_panel:
             cc_panel.request_throttled_refresh()
         return True
@@ -2467,13 +2531,19 @@ def handle_cc_mouse_link(cc_panel, uri: str) -> bool:
         cur = _collect_mouse_state()["accel_speed"]
         val = max(-1.0, min(1.0, round(cur + delta, 2)))
         _OPT_MOUSE["accel_speed"] = (time.monotonic(), val)
-        probe.enqueue_latest("mouse_accel_kdl", lambda v=val: _mutate_niri_input("mouse", lambda b: _mouse_set_kv_in_block(b, "accel-speed", f"{v:.2f}")), debounce_ms=160)
+        if is_niri:
+            probe.enqueue_latest("mouse_accel_kdl", lambda v=val: _mutate_niri_input("mouse", lambda b: _mouse_set_kv_in_block(b, "accel-speed", f"{v:.2f}")), debounce_ms=160)
+        else:
+            probe.enqueue_latest("mouse_accel_kdl", lambda v=val: backend.set_mouse_option("accel_speed", v), debounce_ms=160)
         if cc_panel:
             cc_panel.request_throttled_refresh()
         return True
     elif cmd == "tp" and len(parts) == 4 and parts[2] in ("tap", "dwt", "natural-scroll", "middle-emulation") and parts[3] in ("0", "1"):
         flag, en = parts[2], (parts[3] == "1")
-        ok, msg = _mutate_niri_input("touchpad", lambda b: _mouse_set_flag_in_block(b, flag, en))
+        if is_niri:
+            ok, msg = _mutate_niri_input("touchpad", lambda b: _mouse_set_flag_in_block(b, flag, en))
+        else:
+            ok, msg = backend.set_mouse_option(f"tp_{flag.replace('-', '_')}", en)
     elif cmd == "wnav" and len(parts) == 4:
         wn = _detect_wheel_nav_state(_read_niri_kdl())
         sub, val = parts[2], parts[3]

@@ -36,6 +36,15 @@ from core.config import (
     switch_bar_backend,
     sync_niri_workspaces_config,
 )
+from core.disk_sync import (
+    get_disk_sync_bar_width,
+    get_disk_sync_btn_width,
+    set_disk_sync_bar_mode,
+    set_disk_sync_bar_width,
+    set_disk_sync_btn_width,
+    set_disk_sync_show_text,
+    set_disk_sync_threshold_mb,
+)
 from core.paths import find_package_file, iter_plugin_dirs
 from core.state import STATE
 from core.i18n import get_active_language, t
@@ -64,20 +73,17 @@ KNOWN_BAR_PLUGINS = {
     "niri/window":          {"icon": "\uf2d0"},
     "custom/media":         {"icon": "\uf001"},
     "custom/settings":      {"icon": "\uf013"},
-    "custom/calendar":      {"icon": "\uf073"},
     "custom/desktop":       {"icon": "\uf108"},
     "custom/cliphist":      {"icon": "\uf0ea"},
     "custom/screenshot":    {"icon": "\uf030"},
-    "custom/printers":      {"icon": "\uf02f"},
+    "custom/disk_sync":     {"icon": "\uf0a0"},
     "custom/audio":         {"icon": "\uf028"},
     "custom/netcycle":      {"icon": "\uf6ff"},
     "custom/cpu":           {"icon": "\uf2db"},
     "custom/ram":           {"icon": "\uf538"},
     "custom/gpu":           {"icon": "\U000f08ae"},
-    "custom/ups":           {"icon": "\uf240"},
     "custom/kb_layout":     {"icon": "\uf11c"},
     "custom/telegram":      {"icon": "\ue217"},
-    "custom/notifications": {"icon": "\uf0f3"},
     "custom/session":       {"icon": "\uf011"},
 }
 
@@ -340,7 +346,12 @@ def _backfill_bar_modules(data: dict) -> dict:
                         data[mod_id][sub_k] = sub_v
         elif mod_id not in active_mods and mod_id in data:
             data.pop(mod_id, None)
-    for k in list(data.keys()):
+    for k, val in list(data.items()):
+        if isinstance(val, dict) and k.startswith("custom/") and k not in _LEGACY_SPACERS:
+            if k == "custom/media" or val.get("panel") == "media":
+                val.setdefault("class", "module-nc-media")
+            else:
+                val.setdefault("class", "module-nc")
         if k.startswith("custom/") and k not in KNOWN_BAR_PLUGINS and k not in discovered and k not in active_mods:
             v = data.get(k)
             if isinstance(v, dict) and v.get("panel"):
@@ -394,6 +405,32 @@ def _set_bar_fb(ok: bool, msg: str) -> None:
 
 def get_bar_feedback_cards() -> list:
     return feedback_cards("bar", "cc_bar.status_title")
+
+
+def is_bar_module_active(mod_id: str) -> bool:
+    """Return True if `mod_id` is currently placed in any bar section."""
+    data = _read_bar_config()
+    mods = (
+        list(data.get("modules-left", []) or [])
+        + list(data.get("modules-center", []) or [])
+        + list(data.get("modules-right", []) or [])
+    )
+    return mod_id in mods
+
+
+def _ensure_bar_module_placed(mod_id: str, before_mod: str = "custom/audio") -> bool:
+    """Insert `mod_id` into `modules-right` if missing; return True if bar config changed."""
+    data = _read_bar_config()
+    left = list(data.get("modules-left", []) or [])
+    center = list(data.get("modules-center", []) or [])
+    right = list(data.get("modules-right", []) or [])
+    if mod_id in (left + center + right):
+        return False
+    idx = right.index(before_mod) if before_mod in right else len(right)
+    right.insert(idx, mod_id)
+    data["modules-right"] = right
+    _write_bar_config(data, reload_bar=is_live_bar_backend())
+    return True
 
 
 def handle_cc_bar_link(cc_panel, uri: str) -> bool:
@@ -653,6 +690,75 @@ def handle_cc_bar_link(cc_panel, uri: str) -> bool:
             _set_bar_fb(True, t("cc_bar.fb_prn_vis", p0=val.upper()))
         if cc_panel.shell:
             cc_panel.shell.refresh_view()
+        return True
+
+    if act == "ds_add_bar":
+        added = _ensure_bar_module_placed("custom/disk_sync", before_mod="custom/kb_layout")
+        refresh_bar_modules(["custom/disk_sync"])
+        if added:
+            _set_bar_fb(True, t("cc_bar.fb_ds_added"))
+        if cc_panel.shell:
+            cc_panel.shell.refresh_view()
+        return True
+
+    if act.startswith("ds_vis:"):
+        val = act.split(":", 1)[1]
+        if val in ("auto", "always"):
+            set_disk_sync_bar_mode(val)
+            if val == "always":
+                _ensure_bar_module_placed("custom/disk_sync", before_mod="custom/kb_layout")
+            refresh_bar_modules(["custom/disk_sync"])
+            _set_bar_fb(True, t("cc_bar.fb_ds_vis", p0=val.upper()))
+        if cc_panel.shell:
+            cc_panel.shell.refresh_view()
+        return True
+
+    if act.startswith("ds_btn_w:") or act.startswith("ds_btn_w_scroll:"):
+        if act.startswith("ds_btn_w:"):
+            try:
+                px = int(round(float(act.split(":", 1)[1])))
+            except (TypeError, ValueError):
+                return False
+        else:
+            step = 8 if act.rsplit(":", 1)[1] == "up" else -8
+            px = get_disk_sync_btn_width() + step
+        set_disk_sync_btn_width(px)
+        refresh_bar_modules(["custom/disk_sync"])
+        if cc_panel:
+            cc_panel.request_throttled_refresh()
+        return True
+
+    if act.startswith("ds_bar_w:") or act.startswith("ds_bar_w_scroll:"):
+        if act.startswith("ds_bar_w:"):
+            try:
+                px = int(round(float(act.split(":", 1)[1])))
+            except (TypeError, ValueError):
+                return False
+        else:
+            step = 4 if act.rsplit(":", 1)[1] == "up" else -4
+            px = get_disk_sync_bar_width() + step
+        set_disk_sync_bar_width(px)
+        refresh_bar_modules(["custom/disk_sync"])
+        if cc_panel:
+            cc_panel.request_throttled_refresh()
+        return True
+
+    if act.startswith("ds_text:"):
+        set_disk_sync_show_text(act.split(":", 1)[1] == "1")
+        refresh_bar_modules(["custom/disk_sync"])
+        if cc_panel:
+            cc_panel.request_throttled_refresh()
+        return True
+
+    if act.startswith("ds_thresh:"):
+        try:
+            mb = int(act.split(":", 1)[1])
+            set_disk_sync_threshold_mb(mb)
+            refresh_bar_modules(["custom/disk_sync"])
+        except (TypeError, ValueError):
+            return False
+        if cc_panel:
+            cc_panel.request_throttled_refresh()
         return True
 
     if act.startswith("up:") or act.startswith("down:"):

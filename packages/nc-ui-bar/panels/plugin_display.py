@@ -93,7 +93,7 @@ class Panel(BasePanel):
         return bool(self.niri_map and self.niri_map.drag_state is not None)
 
     def get_bar_pill(self) -> dict:
-        return {"text": Txt("\uf108", role="focus"), "tooltip": "", "class": "module-nc"}
+        return {"text": "\uf108", "tooltip": "", "class": "module-nc"}
 
     def build_cards(self, canvas: Canvas, force_expanded: bool = False) -> list:
         from panels.cc_engine_display import get_niri_outputs_data

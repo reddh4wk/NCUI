@@ -25,7 +25,9 @@ def _xdg_data_home() -> str:
 
 
 def get_niri_config_file() -> str:
-    return os.path.join(_xdg_config_home(), "niri", "config.kdl")
+    from core.compositors import get_backend
+    cfg = get_backend().config_path()
+    return cfg or os.path.join(_xdg_config_home(), "niri", "config.kdl")
 
 
 def get_user_mimeapps_path() -> str:
@@ -629,6 +631,10 @@ def reset_all_mime_defaults() -> tuple[bool, str]:
 # --- Niri & Systemd Helpers (Preserved for cc_apps_floating & cc_apps_autostart) ---
 
 def get_niri_floating_rules() -> list[str]:
+    from core.compositors import get_backend
+    backend = get_backend()
+    if backend.name != "niri":
+        return sorted(set(backend.get_floating_rules())) if backend.has_cap("floating") else []
     cfg = get_niri_config_file()
     if not os.path.exists(cfg):
         return []
@@ -641,25 +647,25 @@ def get_niri_floating_rules() -> list[str]:
 
 
 def get_niri_active_windows() -> list[dict]:
-    ok, out = probe.run_cmd(["niri", "msg", "-j", "windows"], timeout=1.2)
-    if not ok or not out:
-        return []
-    try:
-        seen, res = set(), []
-        for w in json.loads(out):
-            aid = str(w.get("app_id") or "").strip()
-            if aid and aid not in seen:
-                seen.add(aid)
-                res.append({"app_id": aid, "title": str(w.get("title") or "")})
-        return sorted(res, key=lambda x: x["app_id"].lower())
-    except Exception:
-        return []
+    from core.compositors import get_backend
+    backend = get_backend()
+    seen, res = set(), []
+    for w in backend.list_windows():
+        aid = str(w.app_id or "").strip()
+        if aid and aid not in seen:
+            seen.add(aid)
+            res.append({"app_id": aid, "title": str(w.title or "")})
+    return sorted(res, key=lambda x: x["app_id"].lower())
 
 
 def toggle_niri_floating_rule(app_id: str) -> tuple[bool, str]:
     clean_id = str(app_id or "").strip()
     if not clean_id:
         return False, t("cc_apps.flt_empty")
+    from core.compositors import get_backend
+    backend = get_backend()
+    if backend.name != "niri":
+        return backend.toggle_floating_rule(clean_id)
     esc_app = clean_id.replace(".", "\\.")
     cfg = get_niri_config_file()
     os.makedirs(os.path.dirname(cfg), exist_ok=True)
@@ -678,6 +684,11 @@ def toggle_niri_floating_rule(app_id: str) -> tuple[bool, str]:
 
 
 def _read_niri_spawns() -> list[dict]:
+    from core.compositors import get_backend
+    backend = get_backend()
+    if backend.name != "niri":
+        raw = backend.get_autostarts() if backend.has_cap("autostart") else []
+        return [{"idx": i, "disabled": not bool(it.get("enabled", True)), "cmd": str(it.get("cmd") or "")} for i, it in enumerate(raw)]
     cfg = get_niri_config_file()
     if not os.path.exists(cfg):
         return []
@@ -692,6 +703,16 @@ def _read_niri_spawns() -> list[dict]:
 
 
 def _toggle_niri_spawn(line_idx: int, remove: bool = False) -> tuple[bool, str]:
+    from core.compositors import get_backend
+    backend = get_backend()
+    if backend.name != "niri":
+        items = _read_niri_spawns()
+        if not (0 <= line_idx < len(items)):
+            return False, t("cc_apps.spawn_invalid_line")
+        it = items[line_idx]
+        if remove:
+            return backend.delete_autostart(it["cmd"])
+        return backend.toggle_autostart(it["cmd"], enabled=bool(it["disabled"]))
     cfg = get_niri_config_file()
     if not os.path.exists(cfg):
         return False, t("cc_apps.kdl_missing")
@@ -711,6 +732,13 @@ def _toggle_niri_spawn(line_idx: int, remove: bool = False) -> tuple[bool, str]:
 
 
 def _add_niri_spawn(cmd_args: str) -> tuple[bool, str]:
+    from core.compositors import get_backend
+    backend = get_backend()
+    if backend.name != "niri":
+        clean = str(cmd_args or "").strip()
+        if not clean:
+            return False, t("cc_apps.autostart_empty")
+        return backend.add_autostart(clean)
     tokens = [tok.strip() for tok in cmd_args.strip().split() if tok.strip()]
     if not tokens:
         return False, t("cc_apps.autostart_empty")

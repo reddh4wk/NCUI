@@ -73,7 +73,7 @@ def _build_delivery_box(rules: dict, max_n: int, active: list, total: list) -> B
     q_state = StateBadge(rules["quiet_enabled"], rules["quiet_window"], t("cc_notifications.disabled"))
     q_acts = (
         f"{SelectPill(t('cc_notifications.toggle'), 'cc_notif:quiet_toggle', selected=rules['quiet_enabled'])} "
-        f"{InlineField('cc_notif_quiet', 'cc_notif:inline_quiet', value=rules['quiet_window'] if q_custom else '', empty_label=t('cc_notifications.set'), placeholder='22:00-07:00', width=13, icon='\u270e', tone='neutral', selected=q_custom)}"
+        f"{InlineField('cc_notif_quiet', 'cc_notif:inline_quiet', value=rules['quiet_window'] if q_custom else '', empty_label=t('cc_notifications.set'), placeholder='22:00-07:00', width=13, icon='✎', tone='neutral', selected=q_custom)}"
     )
     b.add_kv(t("cc_notifications.quiet_hours"), q_state, right_markup=q_acts, icon="\uf186")
     b.add_kv(

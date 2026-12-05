@@ -18,7 +18,7 @@ FSTAB_PATH = os.environ.get("NC_DISKS_FSTAB", "/etc/fstab")
 MOUNTINFO_PATH = os.environ.get("NC_DISKS_MOUNTINFO", "/proc/self/mountinfo")
 
 LSBLK_COLS = (
-    "NAME,KNAME,PATH,PKNAME,TYPE,SIZE,FSTYPE,FSVER,LABEL,PARTLABEL,"
+    "NAME,KNAME,PATH,PKNAME,TYPE,SIZE,START,LOG-SEC,FSTYPE,FSVER,LABEL,PARTLABEL,"
     "PARTTYPE,PARTTYPENAME,PARTFLAGS,UUID,PARTUUID,MOUNTPOINTS,FSUSE%,FSAVAIL,FSUSED,"
     "MODEL,SERIAL,TRAN,ROTA,PTTYPE,RM,RO,HOTPLUG,STATE"
 )
@@ -77,13 +77,16 @@ def _extract_smart(dev_path: str) -> dict:
         "power_cycles": None,
         "unsafe_shutdowns": None,
         "bytes_written": None,
+        "bytes_read": None,
+        "critical_warning": None,
+        "selftest_log": [],
         "firmware": "",
         "bad_sectors": None,
         "bad_detail": {"realloc": 0, "pending": 0, "uncorr": 0, "media": 0},
     }
     if not shutil.which("smartctl"):
         return info
-    data = _run_json(["smartctl", "-j", "-H", "-A", "-i", dev_path], timeout=4.5)
+    data = _run_json(["smartctl", "-j", "-H", "-A", "-i", "-l", "selftest", dev_path], timeout=5.0)
     if not isinstance(data, dict):
         return info
 
@@ -107,6 +110,34 @@ def _extract_smart(dev_path: str) -> dict:
     if _parse_int(data.get("power_cycle_count")) is not None:
         info["power_cycles"] = _parse_int(data.get("power_cycle_count"))
 
+    nvme_st = data.get("nvme_self_test_log")
+    if isinstance(nvme_st, dict) and isinstance(nvme_st.get("table"), list):
+        for entry in nvme_st["table"][:5]:
+            if not isinstance(entry, dict):
+                continue
+            st_op = entry.get("self_test_code") or {}
+            st_res = entry.get("self_test_result") or {}
+            info["selftest_log"].append({
+                "type": str(st_op.get("string") or "Self-test"),
+                "status": str(st_res.get("string") or "-"),
+                "hours": _parse_int(entry.get("power_on_hours")),
+                "rem_pct": 0,
+            })
+    else:
+        ata_st = ((data.get("ata_smart_self_test_log") or {}).get("standard") or {})
+        if isinstance(ata_st, dict) and isinstance(ata_st.get("table"), list):
+            for entry in ata_st["table"][:5]:
+                if not isinstance(entry, dict):
+                    continue
+                t_obj = entry.get("type") or {}
+                s_obj = entry.get("status") or {}
+                info["selftest_log"].append({
+                    "type": str(t_obj.get("string") or "Self-test"),
+                    "status": str(s_obj.get("string") or "-"),
+                    "hours": _parse_int(entry.get("lifetime_hours")),
+                    "rem_pct": _parse_int(s_obj.get("remaining_percent")) or 0,
+                })
+
     nvme = data.get("nvme_smart_health_information_log")
     if isinstance(nvme, dict):
         info["supported"] = True
@@ -114,6 +145,7 @@ def _extract_smart(dev_path: str) -> dict:
             info["temp_c"] = _parse_int(nvme.get("temperature"))
         info["wear_pct"] = _parse_int(nvme.get("percentage_used"))
         info["spare_pct"] = _parse_int(nvme.get("available_spare"))
+        info["critical_warning"] = _parse_int(nvme.get("critical_warning"))
         if info["power_on_hours"] is None:
             info["power_on_hours"] = _parse_int(nvme.get("power_on_hours"))
         if info["power_cycles"] is None:
@@ -122,6 +154,9 @@ def _extract_smart(dev_path: str) -> dict:
         duw = _parse_int(nvme.get("data_units_written"))
         if duw is not None:
             info["bytes_written"] = duw * 512000
+        dur = _parse_int(nvme.get("data_units_read"))
+        if dur is not None:
+            info["bytes_read"] = dur * 512000
         m_err = _parse_int(nvme.get("media_errors")) or 0
         info["bad_detail"]["media"] = m_err
         info["bad_sectors"] = m_err
@@ -392,14 +427,21 @@ def _flatten_lsblk() -> tuple[list[dict], dict[str, list[dict]]]:
             if _walk(ch, disk_name, False):
                 prot_child = True
             sub_nodes.append(ch)
+        nm_str = str(node.get("name") or "")
+        tp_str = str(node.get("type") or "")
+        pm_num = re.search(r"(\d+)$", nm_str) if tp_str == "part" else None
         item = {
-            "name": str(node.get("name") or ""),
+            "name": nm_str,
             "kname": str(node.get("kname") or ""),
             "path": str(node.get("path") or ""),
             "pkname": str(node.get("pkname") or ""),
             "disk": disk_name,
             "is_disk": is_disk,
-            "type": str(node.get("type") or ""),
+            "type": tp_str,
+            "size": _parse_int(node.get("size")) or 0,
+            "log_sec": _parse_int(node.get("log-sec")) or 512,
+            "start_sec": _parse_int(node.get("start")),
+            "part_num": int(pm_num.group(1)) if pm_num else None,
             "fstype": str(node.get("fstype") or "").lower(),
             "label": str(node.get("label") or node.get("partlabel") or ""),
             "parttypename": str(node.get("parttypename") or ""),
@@ -776,6 +818,80 @@ def _umount_node(node: dict, vcfg: dict, conf: dict) -> tuple[bool, str]:
             except OSError:
                 pass
     return True, mps[0]
+
+
+_MKFS_MAP = {
+    "vfat": "mkfs.vfat",
+    "exfat": "mkfs.exfat",
+    "ntfs": "mkfs.ntfs",
+    "ext4": "mkfs.ext4",
+    "btrfs": "mkfs.btrfs",
+    "xfs": "mkfs.xfs",
+    "f2fs": "mkfs.f2fs",
+    "linux-swap": "mkswap",
+}
+
+
+def _settle_disk(dpath: str = "") -> None:
+    if dpath and shutil.which("partprobe"):
+        subprocess.run(["partprobe", dpath], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8.0)
+    if shutil.which("udevadm"):
+        subprocess.run(["udevadm", "settle", "--timeout=5"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8.0)
+
+
+def _format_partition_fs(ppath: str, fmt_fs: str, lbl_raw: str = "") -> tuple[bool, str]:
+    clean_lbl = re.sub(r"[^A-Za-z0-9_-]+", "_", str(lbl_raw or "")).strip("_")
+    if fmt_fs == "unformatted":
+        return True, "unformatted"
+    bin_name = _MKFS_MAP.get(fmt_fs)
+    mkfs_bin = shutil.which(bin_name) if bin_name else None
+    if not mkfs_bin:
+        return False, f"Formatting tool missing for {fmt_fs} ({bin_name or '-'})"
+
+    if fmt_fs == "vfat":
+        cmd = [mkfs_bin, "-F", "32"] + (["-n", clean_lbl[:11].upper()] if clean_lbl else []) + [ppath]
+    elif fmt_fs == "ext4":
+        cmd = [mkfs_bin, "-F"] + (["-L", clean_lbl[:16]] if clean_lbl else []) + [ppath]
+    elif fmt_fs == "exfat":
+        cmd = [mkfs_bin] + (["-L", clean_lbl[:15]] if clean_lbl else []) + [ppath]
+    elif fmt_fs == "btrfs":
+        cmd = [mkfs_bin, "-f"] + (["-L", clean_lbl[:255]] if clean_lbl else []) + [ppath]
+    elif fmt_fs == "xfs":
+        cmd = [mkfs_bin, "-f"] + (["-L", clean_lbl[:12]] if clean_lbl else []) + [ppath]
+    elif fmt_fs == "f2fs":
+        cmd = [mkfs_bin, "-f"] + (["-l", clean_lbl[:32]] if clean_lbl else []) + [ppath]
+    elif fmt_fs == "linux-swap":
+        cmd = [mkfs_bin] + (["-L", clean_lbl[:15]] if clean_lbl else []) + [ppath]
+    else:
+        cmd = [mkfs_bin, "-Q"] + (["-L", clean_lbl[:32]] if clean_lbl else []) + [ppath]
+
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60.0)
+    if res.returncode != 0:
+        return False, (res.stdout or "").strip() or f"{bin_name} failed"
+    return True, ppath
+
+
+def _set_partition_label(ppath: str, fst: str, lbl_raw: str) -> tuple[bool, str]:
+    clean_lbl = re.sub(r"[^A-Za-z0-9_ -]+", "_", str(lbl_raw or "")).strip()
+    fst_l = str(fst or "").lower()
+    if fst_l in ("vfat", "fat", "msdos") and shutil.which("fatlabel"):
+        lcmd = ["fatlabel", ppath, clean_lbl[:11].upper()]
+    elif fst_l in ("ext4", "ext3", "ext2") and shutil.which("e2label"):
+        lcmd = ["e2label", ppath, clean_lbl[:16]]
+    elif fst_l == "exfat" and shutil.which("exfatlabel"):
+        lcmd = ["exfatlabel", ppath, clean_lbl[:15]]
+    elif fst_l in ("ntfs", "ntfs3") and shutil.which("ntfslabel"):
+        lcmd = ["ntfslabel", ppath, clean_lbl[:32]]
+    elif fst_l == "btrfs" and shutil.which("btrfs"):
+        lcmd = ["btrfs", "filesystem", "label", ppath, clean_lbl[:255]]
+    elif fst_l == "xfs" and shutil.which("xfs_admin"):
+        lcmd = ["xfs_admin", "-L", clean_lbl[:12], ppath]
+    else:
+        return False, f"No label tool installed for {fst_l or 'unknown'}"
+    lres = subprocess.run(lcmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10.0)
+    if lres.returncode != 0:
+        return False, (lres.stdout or "").strip() or "label update failed"
+    return True, clean_lbl
 
 
 def _parse_kv_stdin() -> dict[str, str]:
@@ -1166,12 +1282,18 @@ def _handle_op_stdin() -> int:
         dname = kv.get("disk", "").strip()
         fmt_fs = kv.get("fstype", "vfat").strip().lower()
         lbl_raw = kv.get("label", "").strip()
+        ptable = kv.get("ptable", "gpt").strip().lower()
+        wipe_mode = kv.get("wipe", "quick").strip().lower()
         if not _DISK_NAME_RE.match(dname) or dname.startswith(("nvme", "vd", "zram", "loop", "dm-", "md")):
             print(f"Refusing format on non-USB device name: {dname}", file=sys.stderr)
             return 2
-        if fmt_fs not in ("vfat", "ext4", "exfat", "ntfs"):
+        if fmt_fs not in ("vfat", "exfat", "ntfs", "ext4", "btrfs", "xfs", "f2fs"):
             print(f"Unsupported format filesystem: {fmt_fs}", file=sys.stderr)
             return 2
+        if ptable not in ("gpt", "mbr"):
+            ptable = "gpt"
+        if wipe_mode not in ("quick", "zero"):
+            wipe_mode = "quick"
         if lbl_raw and not _ALIAS_RE.match(lbl_raw):
             print("Invalid volume label", file=sys.stderr)
             return 2
@@ -1184,15 +1306,17 @@ def _handle_op_stdin() -> int:
         if any(n["protected"] for n in d_nodes):
             print(f"Safety lock: /dev/{dname} contains protected system volumes", file=sys.stderr)
             return 1
-        mkfs_map = {
+        mkfs_bin = shutil.which({
             "vfat": "mkfs.vfat",
-            "ext4": "mkfs.ext4",
             "exfat": "mkfs.exfat",
             "ntfs": "mkfs.ntfs",
-        }
-        mkfs_bin = shutil.which(mkfs_map[fmt_fs])
+            "ext4": "mkfs.ext4",
+            "btrfs": "mkfs.btrfs",
+            "xfs": "mkfs.xfs",
+            "f2fs": "mkfs.f2fs",
+        }[fmt_fs])
         if not mkfs_bin or not shutil.which("sfdisk") or not shutil.which("wipefs"):
-            print(f"Required formatting tool missing ({mkfs_map[fmt_fs]} / sfdisk / wipefs)", file=sys.stderr)
+            print(f"Required formatting tool missing ({fmt_fs} / sfdisk / wipefs)", file=sys.stderr)
             return 1
         for n in d_nodes:
             if n.get("mountpoints"):
@@ -1201,11 +1325,19 @@ def _handle_op_stdin() -> int:
                     print(msg_u, file=sys.stderr)
                     return 1
         dpath = d_top["path"]
+        if wipe_mode == "zero":
+            subprocess.run(["dd", "if=/dev/zero", f"of={dpath}", "bs=1M", "count=16", "conv=fsync"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30.0)
         subprocess.run(["wipefs", "-a", dpath], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15.0)
-        gpt_type = "0FC63DAF-8483-4772-8E79-3D69D8477DE4" if fmt_fs == "ext4" else "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
+        is_posix = fmt_fs in ("ext4", "btrfs", "xfs", "f2fs")
+        if ptable == "mbr":
+            mbr_type = "83" if is_posix else ("0c" if fmt_fs == "vfat" else "07")
+            sf_script = f"label: dos\n, , {mbr_type}\n"
+        else:
+            gpt_type = "0FC63DAF-8483-4772-8E79-3D69D8477DE4" if is_posix else "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7"
+            sf_script = f"label: gpt\n, , {gpt_type}\n"
         sf_res = subprocess.run(
             ["sfdisk", "--wipe", "always", dpath],
-            input=f"label: gpt\n, , {gpt_type}\n",
+            input=sf_script,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -1214,12 +1346,11 @@ def _handle_op_stdin() -> int:
         if sf_res.returncode != 0:
             print((sf_res.stdout or "").strip() or "sfdisk partitioning failed", file=sys.stderr)
             return 1
-        if shutil.which("udevadm"):
-            subprocess.run(["udevadm", "settle", "--timeout=5"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _settle_disk("")
         time.sleep(0.4)
         part_path = f"{dpath}p1" if dname[-1].isdigit() else f"{dpath}1"
         if not os.path.exists(part_path):
-            flat2, by_d2 = _flatten_lsblk()
+            _flat2, by_d2 = _flatten_lsblk()
             p_cand = next((n["path"] for n in (by_d2.get(dname) or []) if not n["is_disk"]), "")
             if p_cand:
                 part_path = p_cand
@@ -1227,21 +1358,11 @@ def _handle_op_stdin() -> int:
             print(f"Partition node {part_path} did not appear after sfdisk", file=sys.stderr)
             return 1
         subprocess.run(["wipefs", "-a", part_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10.0)
-        clean_lbl = re.sub(r"[^A-Za-z0-9_-]+", "_", lbl_raw).strip("_")
-        if fmt_fs == "vfat":
-            cmd_mk = [mkfs_bin, "-F", "32"] + (["-n", clean_lbl[:11].upper()] if clean_lbl else []) + [part_path]
-        elif fmt_fs == "ext4":
-            cmd_mk = [mkfs_bin, "-F"] + (["-L", clean_lbl[:16]] if clean_lbl else []) + [part_path]
-        elif fmt_fs == "exfat":
-            cmd_mk = [mkfs_bin] + (["-L", clean_lbl[:15]] if clean_lbl else []) + [part_path]
-        else:
-            cmd_mk = [mkfs_bin, "-Q"] + (["-L", clean_lbl[:32]] if clean_lbl else []) + [part_path]
-        mk_res = subprocess.run(cmd_mk, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60.0)
-        if mk_res.returncode != 0:
-            print((mk_res.stdout or "").strip() or "mkfs failed", file=sys.stderr)
+        ok_mk, mk_msg = _format_partition_fs(part_path, fmt_fs, lbl_raw)
+        if not ok_mk:
+            print(mk_msg, file=sys.stderr)
             return 1
-        if shutil.which("udevadm"):
-            subprocess.run(["udevadm", "settle", "--timeout=5"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _settle_disk("")
         _sync_user_symlinks(conf, uid, gid, uhome)
         print(f"DISKS_FORMATTED|{part_path}")
         return 0
@@ -1254,26 +1375,12 @@ def _handle_op_stdin() -> int:
         if not lbl_raw or not _ALIAS_RE.match(lbl_raw):
             print("Invalid filesystem label", file=sys.stderr)
             return 2
-        clean_lbl = re.sub(r"[^A-Za-z0-9_ -]+", "_", lbl_raw).strip()
-        fst = node["fstype"]
-        if fst in ("vfat", "fat", "msdos") and shutil.which("fatlabel"):
-            lcmd = ["fatlabel", node["path"], clean_lbl[:11].upper()]
-        elif fst in ("ext4", "ext3", "ext2") and shutil.which("e2label"):
-            lcmd = ["e2label", node["path"], clean_lbl[:16]]
-        elif fst == "exfat" and shutil.which("exfatlabel"):
-            lcmd = ["exfatlabel", node["path"], clean_lbl[:15]]
-        elif fst in ("ntfs", "ntfs3") and shutil.which("ntfslabel"):
-            lcmd = ["ntfslabel", node["path"], clean_lbl[:32]]
-        else:
-            print(f"No label tool installed for {fst}", file=sys.stderr)
+        ok_l, msg_l = _set_partition_label(node["path"], node["fstype"], lbl_raw)
+        if not ok_l:
+            print(msg_l, file=sys.stderr)
             return 1
-        lres = subprocess.run(lcmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10.0)
-        if lres.returncode != 0:
-            print((lres.stdout or "").strip() or "label update failed", file=sys.stderr)
-            return 1
-        if shutil.which("udevadm"):
-            subprocess.run(["udevadm", "settle", "--timeout=3"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        print(f"DISKS_LABELED|{clean_lbl}")
+        _settle_disk("")
+        print(f"DISKS_LABELED|{msg_l}")
         return 0
 
     if op == "eject_optical":
@@ -1293,6 +1400,190 @@ def _handle_op_stdin() -> int:
             print((eres.stdout or "").strip() or "eject failed", file=sys.stderr)
             return 1
         print(f"DISKS_OPTICAL_EJECTED|{node['path']}")
+        return 0
+
+    if op == "smart_test":
+        dname = kv.get("disk", "").strip()
+        mode = kv.get("mode", "short").strip().lower()
+        if not _DISK_NAME_RE.match(dname):
+            print("Invalid disk name", file=sys.stderr)
+            return 2
+        d_top = next((n for n in (by_disk.get(dname) or []) if n["is_disk"]), None)
+        if not d_top:
+            print("Disk not found", file=sys.stderr)
+            return 1
+        if mode not in ("short", "long", "abort"):
+            print(f"Invalid SMART test mode: {mode}", file=sys.stderr)
+            return 2
+        if not shutil.which("smartctl"):
+            print("smartctl missing", file=sys.stderr)
+            return 1
+        cmd = ["smartctl", "-X", d_top["path"]] if mode == "abort" else ["smartctl", "-t", mode, d_top["path"]]
+        sres = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15.0)
+        if sres.returncode not in (0, 4):
+            print((sres.stdout or "").strip() or "smartctl self-test command failed", file=sys.stderr)
+            return 1
+        print(f"DISKS_SMART_TEST|{dname}|{mode}")
+        return 0
+
+    if op == "trim_all":
+        if not shutil.which("fstrim"):
+            print("fstrim binary missing", file=sys.stderr)
+            return 1
+        tres = subprocess.run(["fstrim", "-av"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=45.0)
+        lines_t = [ln.strip() for ln in (tres.stdout or "").splitlines() if ln.strip()]
+        if tres.returncode != 0:
+            print((lines_t[-1] if lines_t else "") or "fstrim -av failed", file=sys.stderr)
+            return 1
+        summary = f"{len(lines_t)} fs" if len(lines_t) > 1 else (lines_t[0] if lines_t else "0 fs")
+        print(f"DISKS_TRIMMED|{summary}")
+        return 0
+
+    if op == "set_scheduler":
+        dname = kv.get("disk", "").strip()
+        sched = kv.get("sched", "").strip()
+        if not _DISK_NAME_RE.match(dname) or not re.match(r"^[a-z0-9_-]{1,24}$", sched):
+            print("Invalid disk or scheduler name", file=sys.stderr)
+            return 2
+        sch_p = f"/sys/block/{dname}/queue/scheduler"
+        if not os.path.isfile(sch_p):
+            print(f"Scheduler sysfs missing for {dname}", file=sys.stderr)
+            return 1
+        try:
+            avail_raw = open(sch_p, "r", encoding="utf-8", errors="ignore").read().strip()
+            avail = [tok.strip("[]") for tok in avail_raw.split() if tok.strip("[]")]
+            if sched not in avail:
+                print(f"Unsupported scheduler {sched}; available: {' '.join(avail)}", file=sys.stderr)
+                return 2
+            with open(sch_p, "w", encoding="utf-8") as f:
+                f.write(sched + "\n")
+        except OSError as e:
+            print(f"Failed setting scheduler: {e}", file=sys.stderr)
+            return 1
+        print(f"DISKS_SCHED|{dname}|{sched}")
+        return 0
+
+    if op == "luks_dump":
+        if not node or node["fstype"] != "crypto_luks":
+            print("LUKS2 device required", file=sys.stderr)
+            return 2
+        if not shutil.which("cryptsetup"):
+            print("cryptsetup missing", file=sys.stderr)
+            return 1
+        lres = subprocess.run(["cryptsetup", "luksDump", node["path"]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10.0)
+        if lres.returncode != 0:
+            print((lres.stdout or "").strip() or "luksDump failed", file=sys.stderr)
+            return 1
+        ver = cipher = ""
+        slots = 0
+        tpm2 = False
+        for ln in (lres.stdout or "").splitlines():
+            s = ln.strip()
+            if s.startswith("Version:"):
+                ver = s.split(":", 1)[1].strip()
+            elif s.startswith("Cipher:") and not cipher:
+                cipher = s.split(":", 1)[1].strip()
+            elif s.startswith("cipher:") and not cipher:
+                cipher = s.split(":", 1)[1].strip()
+            elif re.match(r"^\d+:\s+luks2", s) or re.match(r"^Key Slot \d+:\s+ENABLED", s):
+                slots += 1
+            elif "systemd-tpm2" in s:
+                tpm2 = True
+        parts_s = [f"LUKS{ver or '?'}"]
+        if cipher:
+            parts_s.append(cipher)
+        parts_s.append(f"{slots} slot")
+        if tpm2:
+            parts_s.append("TPM2")
+        print(f"DISKS_LUKS_INFO|{node['name']}|{' · '.join(parts_s)}")
+        return 0
+
+    if op == "ptable_backup":
+        dname = kv.get("disk", "").strip()
+        if not _DISK_NAME_RE.match(dname):
+            print("Invalid disk name", file=sys.stderr)
+            return 2
+        d_top = next((n for n in (by_disk.get(dname) or []) if n["is_disk"]), None)
+        if not d_top or not shutil.which("sfdisk"):
+            print("Disk or sfdisk unavailable", file=sys.stderr)
+            return 1
+        sres = subprocess.run(["sfdisk", "-d", d_top["path"]], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10.0)
+        if sres.returncode != 0 or not (sres.stdout or "").strip():
+            print((sres.stderr or "").strip() or "sfdisk -d failed", file=sys.stderr)
+            return 1
+        bdir = os.path.join(uhome, ".local", "share", "ncui", "disk-backups")
+        os.makedirs(bdir, exist_ok=True)
+        try:
+            os.chown(os.path.join(uhome, ".local", "share", "ncui"), uid, gid)
+            os.chown(bdir, uid, gid)
+        except OSError:
+            pass
+        bname = f"{dname}_{time.strftime('%Y%m%d_%H%M%S')}.sfdisk"
+        bpath = os.path.join(bdir, bname)
+        _atomic_write_text(bpath, sres.stdout, mode=0o600)
+        try:
+            os.chown(bpath, uid, gid)
+        except OSError:
+            pass
+        print(f"DISKS_PT_SAVED|{bname}")
+        return 0
+
+    if op == "ptable_restore":
+        dname = kv.get("disk", "").strip()
+        bname = kv.get("file", "").strip()
+        if not _DISK_NAME_RE.match(dname) or not re.match(r"^[a-zA-Z0-9._-]{4,80}\.sfdisk$", bname):
+            print("Invalid disk or backup filename", file=sys.stderr)
+            return 2
+        d_nodes = by_disk.get(dname) or []
+        d_top = next((n for n in d_nodes if n["is_disk"]), None)
+        if not d_top or any(n["protected"] or n.get("mountpoints") for n in d_nodes):
+            print(f"Safety lock: /dev/{dname} has mounted or protected system partitions", file=sys.stderr)
+            return 1
+        bpath = os.path.realpath(os.path.join(uhome, ".local", "share", "ncui", "disk-backups", bname))
+        allowed_dir = os.path.realpath(os.path.join(uhome, ".local", "share", "ncui", "disk-backups"))
+        if not bpath.startswith(allowed_dir + os.sep) or not os.path.isfile(bpath):
+            print("Backup file not found", file=sys.stderr)
+            return 1
+        if not shutil.which("sfdisk"):
+            print("sfdisk missing", file=sys.stderr)
+            return 1
+        dump_txt = open(bpath, "r", encoding="utf-8", errors="ignore").read()
+        rres = subprocess.run(["sfdisk", d_top["path"]], input=dump_txt, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20.0)
+        if rres.returncode != 0:
+            print((rres.stdout or "").strip() or "sfdisk restore failed", file=sys.stderr)
+            return 1
+        if shutil.which("partprobe"):
+            subprocess.run(["partprobe", d_top["path"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0)
+        print(f"DISKS_PT_RESTORED|{d_top['path']}")
+        return 0
+
+    if op == "read_bench":
+        dname = kv.get("disk", "").strip()
+        if not _DISK_NAME_RE.match(dname):
+            print("Invalid disk name", file=sys.stderr)
+            return 2
+        d_top = next((n for n in (by_disk.get(dname) or []) if n["is_disk"]), None)
+        if not d_top or d_top["type"] == "rom" or d_top["size"] <= 0:
+            print("Valid block disk required for read test", file=sys.stderr)
+            return 1
+        is_fast = (d_top["tran"] != "usb" and not d_top["rota"] and d_top["size"] >= 2 * (1024 ** 3))
+        mb_cnt = 128 if is_fast else 64
+        max_mb = max(4, int(d_top["size"] // (1024 * 1024)))
+        mb_cnt = min(mb_cnt, max_mb)
+        t0 = time.monotonic()
+        bres = subprocess.run(
+            ["dd", f"if={d_top['path']}", "of=/dev/null", "bs=1M", f"count={mb_cnt}", "iflag=direct"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=25.0,
+        )
+        dt = max(0.005, time.monotonic() - t0)
+        if bres.returncode != 0:
+            print((bres.stdout or "").strip() or "dd read benchmark failed", file=sys.stderr)
+            return 1
+        mbs = float(mb_cnt) / dt
+        print(f"DISKS_BENCH|{dname}|{mbs:.1f}")
         return 0
 
     print(f"Unknown op: {op}", file=sys.stderr)

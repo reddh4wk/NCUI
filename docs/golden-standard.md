@@ -305,3 +305,25 @@ Tutti gli inserimenti di testo in NC-UI sono ricondotti a **5 archetipi determin
    - **SOLO ed ESCLUSIVAMENTE per i plugin esterni di terze parti** è consentito includere un **fallback linguistico inline** all'interno del singolo file `.py`, affinché il plugin resti distribuibile e linkabile come file autonomo *zero-setup* senza richiedere l'installazione separata di file TOML:
      - In `PLUGIN_META`: i campi opzionali `"label"` e `"desc"` possono essere una stringa oppure un dizionario bilingue `{"en": "...", "it": "..."}`, utilizzati dal Layout Configurator come `default=` qualora `label_key` / `desc_key` non risultino presenti nei TOML caricati da `core.i18n`.
      - Nel corpo del plugin: un helper di traduzione locale può risolvere `core.i18n.t(chiave, default=...)` appoggiandosi a un dizionario `_I18N_FALLBACK` interno al plugin stesso, mantenendo così la compatibilità automatica con eventuali override TOML posti dall'utente in `~/.local/share/ncui/locales/*.toml`.
+
+---
+
+## 11. Architettura Canonica Status Bar (`nc-bar`): Pillole, Icone, Hover & Plugin
+
+1. **Contratto Immutabile `.module-nc` (Zero Eccezioni per Singolo ID):**
+   - Ogni modulo pillola di `nc-bar` (`CustomTextModule`, `DiskSyncBarModule`, `ClockAliasModule`) riceve automaticamente in Python (`BarModuleWidget.apply_base_classes()`) le classi immutabili `.module` e `.module-nc` (`.module-nc-media` per `custom/media`), protette in `_base_classes` affinché `update_dynamic_classes()` non possa mai rimuoverle nemmeno se un plugin restituisce `{"class": "nc-glow"}` o `""`.
+   - Tutte le definizioni `custom/*` in `config/bar/config.jsonc` e in `PLUGIN_META["bar"]` devono comunque dichiarare esplicitamente `"class": "module-nc"` (o `"module-nc-media"`) per parità 1:1 con il layer opzionale Waybar.
+   - È **vietato** agganciare forma (`border-radius`), sfondo a riposo, padding, tipografia o hover a liste hardcoded di selettori `#custom-<id>` in `style.css` o `bar/config.py`: `pill_style` (`pill` `50px`, `rounded` `10px`, `sharp` `0px`, `flat` `6px` trasparente), `bar_pill_opacity` e i tier di densità (`bar-tight`, `bar-compact`, `bar-uhd`, `bar-uhd-hi`) devono governare l'intera barra tramite il solo selettore `.module-nc`.
+
+2. **Purezza Pango & Delega Cromatica al CSS in `get_bar_pill()`:**
+   - All'interno di `get_bar_pill()` è **tassativamente vietato** invocare `Txt(...)` o emettere `<span color=...>`, `<span foreground=...>`, `<span font_family=...>`, `rise=` o `baseline_shift=`. Il colore del testo/icona deve derivare esclusivamente dal CSS (`bar_fg` a riposo, lift/tinta in `.nc-hover`, testo scuro ad alto contrasto su focus tastiera `solid`).
+   - Gli stati dell'intera pillola usano classi CSS semantiche su `.module-nc` (`.nc-dim`, `.muted`, `.online`, `.printing`, `.on-battery`, `.warn`, `.offline`, `.crit`, `.low-battery`, `.nc-glow`, `.nc-glow-static`, `.nc-glow-subtle`, `.nc-glow-crit`, `.nc-glow-crit-static`, `.module-nc-empty`).
+   - Per attenuare singole sotto-icone dentro una pillola composita (es. interfacce inattive in `custom/netcycle`), usare esclusivamente `<span alpha='42%'>...</span>`, che eredita dinamicamente il `color` CSS attivo sia in hover sia in focus `solid`.
+
+3. **Standard Icone, Spaziatura & Centratura Ottica (`BarPillLabel`):**
+   - Tutte le etichette testuali della barra usano `BarPillLabel`. Eventuali widget Cairo custom (`Gtk.DrawingArea`, es. `DiskSyncBarModule`) devono ereditare `BarModuleWidget` con `above_child_input = True` (`set_above_child(True)` affinché la `GdkWindow` del figlio non intercetti/blocchi gli eventi `enter-notify`/`leave-notify` dell'`EventBox`), leggere `ctx.get_font(state)` e disegnare glifi/testo tramite `Gtk.render_layout(ctx, cr, ...)` per ricevere automaticamente `color` e `text-shadow` CSS in `.nc-hover` e `.nc-kbd-focus`.
+   - **Pulsanti solo-icona** (`settings`, `cliphist`, `screenshot`, `session`, `desktop`, `audio`, `notifications`, `telegram`, `ai` idle): emettono un singolo glifo PUA Nerd Font privo di spazi iniziali/finali, mantenendo larghezza e simmetria identiche su tutta la barra.
+   - **Pillole icona + valore** (`cpu`, `ram`, `gpu`, `kb_layout`, `ups`, `printers`, `w365`, `ai` attivo, `disk_sync`, `media`, `calendar`): usano **1 singolo spazio** canonico tra glifo e testo (`"{icon} {val}"`), con formattazione a larghezza stabile (`{pct:2.0f}%`) sui contatori rapidi per azzerare il jitter orizzontale.
+
+4. **Invariante Hover & Focus Tastiera:**
+   - L'highlight `.nc-hover` si attiva solo sui moduli realmente interattivi (`is_interactive() == True`), viene preservato senza sfarfallio durante i cicli di polling (`_sync_hover_state()`), ed è emesso in `resolve_bar_css()` **dopo** tutte le regole di stato/glow (con `animation: none;`) così che qualsiasi pulsante interattivo evidenzi sempre chiaramente il passaggio del mouse anche durante stati attivi o allerte.

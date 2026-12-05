@@ -11,6 +11,7 @@ import threading
 import time
 from core.config import CONFIG
 from core import log
+from core.paths import safe_home_cwd
 
 
 _BIN_CACHE: dict[str, bool] = {}
@@ -20,7 +21,13 @@ def has_bin(name: str) -> bool:
     cached = _BIN_CACHE.get(name)
     if cached is not None:
         return cached
-    found = os.path.exists(name) if name.startswith("/") else (shutil.which(name) is not None)
+    if name.startswith("/"):
+        found = os.path.exists(name)
+    else:
+        found = shutil.which(name) is not None or any(
+            os.path.isfile(f"{d}/{name}") and os.access(f"{d}/{name}", os.X_OK)
+            for d in ("/usr/sbin", "/sbin")
+        )
     _BIN_CACHE[name] = found
     return found
 
@@ -44,7 +51,7 @@ def has_nerd_font() -> bool:
     return _HAS_NERD_FONT
 
 
-def run_cmd(cmd: list, timeout: float = 3.0, input_data: bytes = None) -> tuple[bool, str]:
+def run_cmd(cmd: list, timeout: float = 3.0, input_data: bytes = None, cwd: str | None = None) -> tuple[bool, str]:
     try:
         res = subprocess.run(
             cmd,
@@ -52,6 +59,7 @@ def run_cmd(cmd: list, timeout: float = 3.0, input_data: bytes = None) -> tuple[
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=timeout,
+            cwd=(cwd if cwd is not None else safe_home_cwd()),
             check=False,
         )
         out = res.stdout.decode("utf-8", errors="replace").strip() if res.stdout else ""
@@ -61,7 +69,7 @@ def run_cmd(cmd: list, timeout: float = 3.0, input_data: bytes = None) -> tuple[
         return False, ""
 
 
-def run_cmd_full(cmd: list, timeout: float = 4.0, input_data: bytes = None) -> tuple[bool, str, str]:
+def run_cmd_full(cmd: list, timeout: float = 4.0, input_data: bytes = None, cwd: str | None = None) -> tuple[bool, str, str]:
     """
     Esegue un comando restituendo (ok, stdout, stderr) per verificare l'esito reale
     delle operazioni di sistema (es. nmcli, ip, bluetoothctl).
@@ -73,6 +81,7 @@ def run_cmd_full(cmd: list, timeout: float = 4.0, input_data: bytes = None) -> t
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             timeout=timeout,
+            cwd=(cwd if cwd is not None else safe_home_cwd()),
             check=False,
         )
         out = res.stdout.decode("utf-8", errors="replace").strip() if res.stdout else ""
@@ -96,13 +105,14 @@ def run_async(fn, on_done=None) -> None:
     threading.Thread(target=_worker, daemon=True).start()
 
 
-def spawn_bg(cmd: list) -> None:
+def spawn_bg(cmd: list, cwd: str | None = None) -> None:
     try:
         subprocess.Popen(
             cmd,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            cwd=(cwd if cwd is not None else safe_home_cwd()),
             start_new_session=True,
         )
     except Exception as e:
@@ -152,7 +162,7 @@ def copy_clipboard(text: str) -> None:
     if not text:
         return
     try:
-        p = subprocess.Popen(["wl-copy"], stdin=subprocess.PIPE)
+        p = subprocess.Popen(["wl-copy"], stdin=subprocess.PIPE, cwd=safe_home_cwd())
         p.communicate(input=str(text).encode("utf-8"), timeout=1.5)
     except Exception as e:
         log.error(f"copy_clipboard error: {e}")

@@ -2,6 +2,7 @@
 """Interactive Niri Monitor Arrangement Blueprint Widget (`ui/output_map.py`)."""
 
 from core import probe
+from core.config import get_effective_font_size_pt
 from core.i18n import t
 from ui.kit import hex_to_rgba_f as _hex_rgba, rounded_rect_path as _rounded_rect_path, stroke_styled_frame as _stroke_styled_frame
 
@@ -327,7 +328,7 @@ class _NiriOutputMapMixin:
             key=lambda n: (n == drag_name, n == self.selected_output, n == self._hovered_out),
         )
         font_family = str((THEME.get("typography") or {}).get("font_family", "monospace") or "monospace")
-        base_pt = float((THEME.get("typography") or {}).get("font_size", 11) or 11)
+        base_pt = get_effective_font_size_pt()
         title_sz = int(round(base_pt * 0.98 * Pango.SCALE))
         sub_sz = int(round(base_pt * 0.86 * Pango.SCALE))
         coord_sz = int(round(base_pt * 0.82 * Pango.SCALE))
@@ -583,11 +584,10 @@ class _NiriOutputMapMixin:
         )
         new_log_x, new_log_y = self._snapped_logical(out_name, sx, sy, snapped_to)
         final_coords = self._normalized_coords(out_name, new_log_x, new_log_y)
-        from panels.cc_engine_display import _invalidate_outputs_cache, _update_niri_output_kdl
+        from panels.cc_engine_display import _apply_output_change, _invalidate_outputs_cache
 
         for name, (px, py) in final_coords.items():
-            probe.run_cmd(["niri", "msg", "output", name, "position", "set", str(px), str(py)])
-            _update_niri_output_kdl(name, position=(px, py))
+            _apply_output_change(name, position=(px, py))
         _invalidate_outputs_cache()
         if callable(self.on_select):
             from core.state import STATE

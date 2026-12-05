@@ -40,9 +40,9 @@ def _build_status_grid_rows(items: dict, absent_label: str) -> list[list[str]]:
     cells = []
     for nm, is_ok in items.items():
         if is_ok:
-            cells.append(f"{Txt('\u25cf', role='vitality')} {Txt(nm, role='val')}  {Txt(t('common.ok'), role='vitality')}")
+            cells.append(f"{Txt('●', role='vitality')} {Txt(nm, role='val')}  {Txt(t('common.ok'), role='vitality')}")
         else:
-            cells.append(f"{Txt('\u25cb', role='inactive')} {Txt(nm, role='inactive')}  {Txt(absent_label, role='inactive')}")
+            cells.append(f"{Txt('○', role='inactive')} {Txt(nm, role='inactive')}  {Txt(absent_label, role='inactive')}")
     rows = []
     for i in range(0, len(cells), 3):
         chunk = cells[i : i + 3]

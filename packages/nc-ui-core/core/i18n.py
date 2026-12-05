@@ -9,6 +9,7 @@ USER_LOCALES_DIR = os.path.join(CONFIG_DIR, "locales")
 
 _ACTIVE_LANG: str | None = None
 _DICT_CACHE = {}
+_AVAILABLE_LANGS_CACHE: list[str] | None = None
 
 
 def _candidate_dirs() -> list[str]:
@@ -47,7 +48,8 @@ def _resolve_configured_language() -> str:
 
 
 def reload_locale(lang: str = None) -> None:
-    global _ACTIVE_LANG, _DICT_CACHE
+    global _ACTIVE_LANG, _DICT_CACHE, _AVAILABLE_LANGS_CACHE
+    _AVAILABLE_LANGS_CACHE = None
     _ACTIVE_LANG = str(lang or _resolve_configured_language()).strip().lower()
     en_base = _load_lang_file("en")
     if _ACTIVE_LANG != "en":
@@ -75,13 +77,17 @@ def get_active_language() -> str:
 
 
 def list_available_languages() -> list[str]:
+    global _AVAILABLE_LANGS_CACHE
+    if _AVAILABLE_LANGS_CACHE is not None:
+        return list(_AVAILABLE_LANGS_CACHE)
     langs = {"en", "it"}
     for d in _candidate_dirs():
         if os.path.exists(d):
             for fname in os.listdir(d):
                 if fname.endswith(".toml"):
                     langs.add(fname[:-5])
-    return sorted(langs)
+    _AVAILABLE_LANGS_CACHE = sorted(langs)
+    return list(_AVAILABLE_LANGS_CACHE)
 
 
 def _resolve_key(key: str):

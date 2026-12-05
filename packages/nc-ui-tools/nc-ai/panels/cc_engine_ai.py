@@ -32,6 +32,8 @@ from core.ai_config import (
     add_api_key,
     discover_ssh_hosts,
     get_effective_model_prefs,
+    get_provider_cfg,
+    get_provider_tool_default,
     list_api_keys,
     list_skills,
     load_ai_cfg,
@@ -39,6 +41,7 @@ from core.ai_config import (
     resolve_api_keys_for_request,
     save_ai_cfg,
     set_primary_api_key,
+    set_provider_tool_default,
     sync_provider_models,
     toggle_api_key_enabled,
 )
@@ -102,6 +105,15 @@ def _save_debounced(cfg: dict[str, Any]) -> None:
 
 
 def handle_cc_ai_link(cc_panel, uri: str) -> bool:
+    res = _dispatch_cc_ai_link(cc_panel, uri)
+    if res is False:
+        return False
+    if res is True:
+        _refresh_panel(cc_panel)
+    return True
+
+
+def _dispatch_cc_ai_link(cc_panel, uri: str) -> str | bool:
     if not uri.startswith("cc_ai:"):
         return False
     act = uri[len("cc_ai:"):]
@@ -120,38 +132,50 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
             _set_fb(False, t("cc_ai.fb_no_bin"))
         return True
 
-    # --- Provider & Models ---
+    # --- Provider & Models (per-provider [providers.<id>]) ---
+    active_pid = str(cfg["provider"].get("active") or "gemini").strip() or "gemini"
+    p_cfg = get_provider_cfg(cfg, active_pid)
+
     if act.startswith("provider:"):
         pid = act.split(":", 1)[1].strip()
         if pid in discover_providers():
             cfg["provider"]["active"] = pid
+            get_provider_cfg(cfg, pid)
             save_ai_cfg(cfg)
+            _notify_ai_ui_reload()
             _set_fb(True, t("cc_ai.fb_saved"))
         return True
 
     if act.startswith("model:"):
         mid = act.split(":", 1)[1].strip()
-        cfg["provider"]["default_model"] = mid
-        if mid not in cfg["provider"]["pinned_models"]:
-            cfg["provider"]["pinned_models"].append(mid)
+        p_cfg["default_model"] = mid
+        if mid not in p_cfg["pinned_models"]:
+            p_cfg["pinned_models"].append(mid)
         save_ai_cfg(cfg)
+        _notify_ai_ui_reload()
         _set_fb(True, t("cc_ai.fb_model_set", p0=mid))
         return True
 
     if act.startswith("pin_model:"):
         mid = act.split(":", 1)[1].strip()
-        prefs = get_effective_model_prefs(cfg)
+        prefs = get_effective_model_prefs(cfg, active_pid)
+        p_cfg = get_provider_cfg(cfg, active_pid)
         pinned = list(prefs.get("pinned_models") or [])
         if mid in pinned:
-            if len(pinned) > 1:
-                pinned.remove(mid)
-                if cfg["provider"]["default_model"] == mid:
-                    cfg["provider"]["default_model"] = pinned[0]
+            if len(pinned) <= 1:
+                _set_fb(False, t("cc_ai.fb_pin_min_one"))
+                return True
+            pinned.remove(mid)
+            if p_cfg.get("default_model") == mid:
+                p_cfg["default_model"] = pinned[0]
+            _set_fb(True, t("cc_ai.fb_model_unpinned", p0=mid))
         else:
             pinned.append(mid)
-        cfg["provider"]["pinned_models"] = pinned
-        cfg["provider"]["pinned_mode"] = "manual"
+            _set_fb(True, t("cc_ai.fb_model_pinned", p0=mid))
+        p_cfg["pinned_models"] = pinned
+        p_cfg["pinned_mode"] = "manual"
         save_ai_cfg(cfg)
+        _notify_ai_ui_reload()
         return True
 
     if act.startswith("auto_sync:"):
@@ -162,37 +186,75 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
     if act.startswith("pin_mode:"):
         pm = act.split(":", 1)[1].strip()
         if pm in PINNED_MODES:
-            cfg["provider"]["pinned_mode"] = pm
+            prefs = get_effective_model_prefs(cfg, active_pid)
+            p_cfg = get_provider_cfg(cfg, active_pid)
+            p_cfg["pinned_mode"] = pm
             if pm == "auto":
-                prefs = get_effective_model_prefs(cfg)
-                cfg["provider"]["pinned_models"] = list(prefs.get("pinned_models") or [])
+                p_cfg["pinned_models"] = list(prefs.get("pinned_models") or [])
                 if prefs.get("default_model"):
-                    cfg["provider"]["default_model"] = str(prefs["default_model"])
+                    p_cfg["default_model"] = str(prefs["default_model"])
                 _set_fb(True, t("cc_ai.fb_pin_mode_auto"))
+            elif not p_cfg.get("pinned_models"):
+                p_cfg["pinned_models"] = list(prefs.get("pinned_models") or [])
             save_ai_cfg(cfg)
+            _notify_ai_ui_reload()
         return True
 
     if act.startswith("think_lvl:"):
         lvl = act.split(":", 1)[1].strip()
         if lvl in THINKING_LEVELS:
-            cfg["provider"]["thinking_level"] = lvl
+            p_cfg["thinking_level"] = lvl
             save_ai_cfg(cfg)
+            _notify_ai_ui_reload()
         return True
 
     if act.startswith("failover429:"):
-        cfg["provider"]["auto_failover_429"] = (act.split(":", 1)[1] == "1")
+        p_cfg["auto_failover_429"] = (act.split(":", 1)[1] == "1")
         save_ai_cfg(cfg)
         return True
 
+    if act.startswith("prov_tool:"):
+        tid = act.split(":", 1)[1].strip()
+        prov = get_provider_optional(active_pid)
+        cur_v = get_provider_tool_default(cfg, prov, tid)
+        set_provider_tool_default(cfg, active_pid, tid, not cur_v)
+        save_ai_cfg(cfg)
+        _notify_ai_ui_reload()
+        return True
+
+    if act.startswith("prov_opt:"):
+        rest = act.split(":", 1)[1]
+        if ":" in rest:
+            okey, oval = rest.split(":", 1)
+            p_cfg.setdefault("options", {})[okey] = oval
+            save_ai_cfg(cfg)
+            _notify_ai_ui_reload()
+        return True
+
+    if act.startswith("prov_opt_prompt:"):
+        okey = act.split(":", 1)[1].strip()
+        prov = get_provider_optional(active_pid)
+        meta = next((o for o in (getattr(prov, "extra_settings", ()) or ()) if o.get("key") == okey), {})
+        olbl = t(str(meta["label_key"])) if meta.get("label_key") else str(meta.get("label") or okey)
+        cc_panel.request_prompt(
+            f"cc_ai:prov_opt:{okey}",
+            str(meta.get("placeholder") or t("cc_ai.ph_provider_opt", p0=olbl)),
+            initial_text=str((p_cfg.get("options") or {}).get(okey) or meta.get("default") or ""),
+            title=olbl,
+        )
+        return "prompt"
+
     if act == "sync_models":
-        prov_id = cfg["provider"]["active"]
-        if get_provider_optional(prov_id) is None:
+        prov_id = active_pid
+        prov = get_provider_optional(prov_id)
+        if prov is None:
             _set_fb(False, t("cc_ai.fb_no_provider"))
             return True
-        keys = resolve_api_keys_for_request(prov_id)
-        if not keys:
-            _set_fb(False, t("cc_ai.fb_no_key"))
-            return True
+        if getattr(prov, "auth_mode", "api_key") == "api_key":
+            keys = resolve_api_keys_for_request(prov_id)
+            if not keys:
+                _set_fb(False, t("cc_ai.fb_no_key"))
+                return True
         _set_fb(True, t("cc_ai.fb_syncing_models"))
 
         def _bg_sync() -> None:
@@ -217,7 +279,7 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
             initial_text="",
             title=t("cc_ai.prompt_key_label_title"),
         )
-        return True
+        return "prompt"
 
     if act.startswith("key_primary:"):
         kid = act.split(":", 1)[1]
@@ -236,32 +298,25 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
             _set_fb(True, t("cc_ai.fb_key_removed"))
         return True
 
-    if act == "img_model_prompt":
+    if act.startswith("spec_prompt:") or act in ("img_model_prompt", "voice_model_prompt", "dr_agent_prompt"):
+        legacy_map = {
+            "img_model_prompt": "image_model",
+            "voice_model_prompt": "voice_model",
+            "dr_agent_prompt": "deep_research_agent",
+        }
+        skey = legacy_map.get(act) or act.split(":", 1)[1].strip()
+        prov = get_provider_optional(active_pid)
+        slots = prov.get_specialized_slots() if prov else []
+        meta = next((s for s in slots if s.get("key") == skey), {})
+        slbl = t(str(meta["label_key"])) if meta.get("label_key") else str(meta.get("label") or skey)
+        ph = str(meta.get("placeholder") or "")
         cc_panel.request_prompt(
-            "cc_ai:img_model",
-            "gemini-2.5-flash-image",
-            initial_text=str(cfg["provider"].get("image_model", "")),
-            title=t("cc_ai.kv_image_model"),
+            f"cc_ai:spec_slot:{skey}",
+            ph,
+            initial_text=str(p_cfg.get(skey, "")),
+            title=slbl,
         )
-        return True
-
-    if act == "voice_model_prompt":
-        cc_panel.request_prompt(
-            "cc_ai:voice_model",
-            "gemini-2.5-flash",
-            initial_text=str(cfg["provider"].get("voice_model", "")),
-            title=t("cc_ai.kv_voice_model"),
-        )
-        return True
-
-    if act == "dr_agent_prompt":
-        cc_panel.request_prompt(
-            "cc_ai:dr_agent",
-            "deep-research-pro-preview-12-2025",
-            initial_text=str(cfg["provider"].get("deep_research_agent", "")),
-            title=t("cc_ai.kv_dr_agent"),
-        )
-        return True
+        return "prompt"
 
     # --- Interface & Window Behavior ---
     if act.startswith("win_mode:"):
@@ -290,19 +345,43 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
         set_slider_meta_value("cc_ai:col_width", v)
         _save_debounced(cfg)
         cc_panel.request_throttled_refresh()
-        return True
+        return "throttled"
+
+    if act.startswith("pop_width:"):
+        try:
+            v = max(420, min(900, int(act.split(":", 1)[1])))
+        except ValueError:
+            return "throttled"
+        cfg["ui"]["popup_width_px"] = v
+        STATE.set("cc_ai", "popup_width_px", v, immediate=False)
+        set_slider_meta_value("cc_ai:pop_width", v)
+        _save_debounced(cfg)
+        cc_panel.request_throttled_refresh()
+        return "throttled"
+
+    if act.startswith("pop_height:"):
+        try:
+            v = max(420, min(1100, int(act.split(":", 1)[1])))
+        except ValueError:
+            return "throttled"
+        cfg["ui"]["popup_height_px"] = v
+        STATE.set("cc_ai", "popup_height_px", v, immediate=False)
+        set_slider_meta_value("cc_ai:pop_height", v)
+        _save_debounced(cfg)
+        cc_panel.request_throttled_refresh()
+        return "throttled"
 
     if act.startswith("composer_max_h:"):
         try:
             v = max(80, min(480, int(act.split(":", 1)[1])))
         except ValueError:
-            return True
+            return "throttled"
         cfg["ui"]["composer_max_height_px"] = v
         STATE.set("cc_ai", "composer_max_height_px", v, immediate=False)
         set_slider_meta_value("cc_ai:composer_max_h", v)
         _save_debounced(cfg)
         cc_panel.request_throttled_refresh()
-        return True
+        return "throttled"
 
     if act.startswith("think_vis:"):
         v = act.split(":", 1)[1]
@@ -336,6 +415,13 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
     if act.startswith("voice_en:"):
         cfg["tools"]["voice_enabled"] = (act.split(":", 1)[1] == "1")
         save_ai_cfg(cfg)
+        _notify_ai_ui_reload()
+        return True
+
+    if act.startswith("guided_def:"):
+        cfg["tools"]["default_guided_learning"] = (act.split(":", 1)[1] == "1")
+        save_ai_cfg(cfg)
+        _notify_ai_ui_reload()
         return True
 
     if act.startswith("def_tool:"):
@@ -349,6 +435,7 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
         if tk in key_map:
             cfg["tools"][key_map[tk]] = not bool(cfg["tools"].get(key_map[tk], False))
             save_ai_cfg(cfg)
+            _notify_ai_ui_reload()
         return True
 
     # --- Retractable Tmux Drawer ---
@@ -380,9 +467,19 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
         save_ai_cfg(cfg)
         return True
 
+    if act.startswith("tmux_font:"):
+        try:
+            fpt = max(7.5, min(14.0, float(act.split(":", 1)[1])))
+        except ValueError:
+            return True
+        cfg["tmux_drawer"]["font_size_pt"] = fpt
+        save_ai_cfg(cfg)
+        _notify_ai_ui_reload()
+        return True
+
     if act.startswith("tmux_width:"):
         try:
-            v = max(420, min(1380, int(act.split(":", 1)[1])))
+            v = max(320, min(1380, int(act.split(":", 1)[1])))
         except ValueError:
             return True
         cfg["tmux_drawer"]["width_px"] = v
@@ -390,19 +487,19 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
         set_slider_meta_value("cc_ai:tmux_width", v)
         _save_debounced(cfg)
         cc_panel.request_throttled_refresh()
-        return True
+        return "throttled"
 
     if act.startswith("tmux_height:"):
         try:
-            v = max(30, min(95, int(act.split(":", 1)[1])))
+            v = max(25, min(95, int(act.split(":", 1)[1])))
         except ValueError:
-            return True
+            return "throttled"
         cfg["tmux_drawer"]["height_pct"] = v
         STATE.set("cc_ai", "tmux_height_pct", v, immediate=False)
         set_slider_meta_value("cc_ai:tmux_height", v)
         _save_debounced(cfg)
         cc_panel.request_throttled_refresh()
-        return True
+        return "throttled"
 
     # --- Skills & Contexts ---
     if act.startswith("deeplinks:"):
@@ -417,7 +514,7 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
             initial_text=str(cfg["context"].get("custom_system_prompt", "")),
             title=t("cc_ai.kv_custom_prompt"),
         )
-        return True
+        return "prompt"
 
     if act == "custom_prompt_clear":
         cfg["context"]["custom_system_prompt"] = ""
@@ -442,7 +539,7 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
             initial_text="",
             title=t("cc_ai.prompt_skill_new_title"),
         )
-        return True
+        return "prompt"
 
     if act.startswith("skill_open:"):
         sid = act.split(":", 1)[1]
@@ -515,7 +612,7 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
             initial_text=str(cfg["tools"].get("save_images_dir", "~/Pictures/nc-ai")),
             title=t("cc_ai.kv_images_dir"),
         )
-        return True
+        return "prompt"
 
     if act == "dr_dir_prompt":
         cc_panel.request_prompt(
@@ -524,7 +621,7 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
             initial_text=str(cfg["tools"].get("save_research_dir", "~/Documents/nc-ai-research")),
             title=t("cc_ai.kv_research_dir"),
         )
-        return True
+        return "prompt"
 
     # --- Permissions, Sandbox & SSH ---
     if act.startswith("perm_local:"):
@@ -548,6 +645,28 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
     if act.startswith("use_cgroup:"):
         cfg["permissions"]["use_cgroup"] = (act.split(":", 1)[1] == "1")
         save_ai_cfg(cfg)
+        return True
+
+    if act.startswith("allow_display:"):
+        cfg["permissions"]["allow_display_in_lanes"] = (act.split(":", 1)[1] == "1")
+        save_ai_cfg(cfg)
+        return True
+
+    if act.startswith("cmd_timeout:"):
+        try:
+            cfg["permissions"]["command_timeout_s"] = max(15, min(900, int(act.split(":", 1)[1])))
+            save_ai_cfg(cfg)
+        except ValueError:
+            pass
+        return True
+
+    if act.startswith("idle_timeout:"):
+        try:
+            raw_v = int(act.split(":", 1)[1])
+            cfg["permissions"]["idle_timeout_s"] = 0 if raw_v <= 0 else max(5, min(300, raw_v))
+            save_ai_cfg(cfg)
+        except ValueError:
+            pass
         return True
 
     if act.startswith("max_lanes:"):
@@ -602,7 +721,7 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
             initial_text="",
             title=t("cc_ai.prompt_ssh_add_title"),
         )
-        return True
+        return "prompt"
 
     if act.startswith("ssh_rm:"):
         alias = act.split(":", 1)[1]
@@ -655,6 +774,15 @@ def handle_cc_ai_link(cc_panel, uri: str) -> bool:
 
 
 def handle_cc_ai_prompt(cc_panel, action_id: str, text: str) -> bool:
+    res = _dispatch_cc_ai_prompt(cc_panel, action_id, text)
+    if res is False:
+        return False
+    if res is True:
+        _refresh_panel(cc_panel)
+    return True
+
+
+def _dispatch_cc_ai_prompt(cc_panel, action_id: str, text: str) -> str | bool:
     if not action_id.startswith("cc_ai:"):
         return False
     sub = action_id[len("cc_ai:"):]
@@ -671,7 +799,7 @@ def handle_cc_ai_prompt(cc_panel, action_id: str, text: str) -> bool:
             title=t("cc_ai.prompt_key_secret_title"),
             required=True,
         )
-        return True
+        return "prompt"
 
     if sub == "key_add_secret":
         if not val:
@@ -687,20 +815,40 @@ def handle_cc_ai_prompt(cc_panel, action_id: str, text: str) -> bool:
             threading.Thread(target=lambda: sync_provider_models(prov_id, force=True), daemon=True).start()
         return True
 
+    active_pid = str(cfg["provider"].get("active") or "gemini").strip() or "gemini"
+    p_cfg = get_provider_cfg(cfg, active_pid)
+
+    if sub.startswith("spec_slot:") and val:
+        skey = sub.split(":", 1)[1].strip()
+        if skey in ("image_model", "voice_model", "deep_research_agent"):
+            p_cfg[skey] = val
+            save_ai_cfg(cfg)
+            _set_fb(True, t("cc_ai.fb_saved"))
+        return True
+
+    if sub.startswith("prov_opt:") and val:
+        okey = sub.split(":", 1)[1].strip()
+        if okey:
+            p_cfg.setdefault("options", {})[okey] = val
+            save_ai_cfg(cfg)
+            _notify_ai_ui_reload()
+            _set_fb(True, t("cc_ai.fb_saved"))
+        return True
+
     if sub == "img_model" and val:
-        cfg["provider"]["image_model"] = val
+        p_cfg["image_model"] = val
         save_ai_cfg(cfg)
         _set_fb(True, t("cc_ai.fb_saved"))
         return True
 
     if sub == "voice_model" and val:
-        cfg["provider"]["voice_model"] = val
+        p_cfg["voice_model"] = val
         save_ai_cfg(cfg)
         _set_fb(True, t("cc_ai.fb_saved"))
         return True
 
     if sub == "dr_agent" and val:
-        cfg["provider"]["deep_research_agent"] = val
+        p_cfg["deep_research_agent"] = val
         save_ai_cfg(cfg)
         _set_fb(True, t("cc_ai.fb_saved"))
         return True

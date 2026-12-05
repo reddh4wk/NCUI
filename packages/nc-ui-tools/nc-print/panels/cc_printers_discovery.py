@@ -227,14 +227,14 @@ def _render_driver_selector(bx: Box, cc_panel, canvas: Canvas, d: dict, smart: d
             bx.add_row(f"  {leg2}")
             gap_adv = auto_info.get("gap_advice", "")
             if gap_adv == "test_local_first":
-                bx.add_row(f"  {Txt('\u25b8', role='attention')} {Txt(t('cc_printers.leg_gap_test_local'), role='schema')} {_cmp_arrow(True)}")
+                bx.add_row(f"  {Txt('▸', role='attention')} {Txt(t('cc_printers.leg_gap_test_local'), role='schema')} {_cmp_arrow(True)}")
             elif gap_adv == "install_pkg_first":
                 bx.add_row(
-                    f"  {Txt('\u25b8', role='vitality')} {Txt(t('cc_printers.leg_gap_install_first_pre'), role='schema')} "
+                    f"  {Txt('▸', role='vitality')} {Txt(t('cc_printers.leg_gap_install_first_pre'), role='schema')} "
                     f"{d_hi} {_cmp_arrow(True)} {Txt(t('cc_printers.leg_gap_install_first_post'), role='schema')}"
                 )
             elif gap_adv == "local_optimal" and auto_info["total"] > 0:
-                bx.add_row(f"  {Txt('\u25b8', role='vitality')} {Txt(t('cc_printers.leg_gap_local_optimal'), role='schema')}")
+                bx.add_row(f"  {Txt('▸', role='vitality')} {Txt(t('cc_printers.leg_gap_local_optimal'), role='schema')}")
     elif d["drv_mode"] == "ppd":
         add_ppd_picker_kv(bx, d["ppd_path"], "cc_prn:browse_ppd")
 

@@ -20,18 +20,36 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GLib", "2.0")
 gi.require_version("Pango", "1.0")
-from gi.repository import Gdk, GLib, Gtk, Pango
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo
 
 from core import probe
 from core.compositors.base import WorkspaceInfo
+from core.paths import safe_home_cwd
 from core.config import (
+    THEME,
+    estimate_bar_free_chars_budget,
+    get_bar_icon_size_pct,
+    get_bar_pill_style,
     get_bar_workspace_count,
     get_bar_workspace_icon_style,
     get_bar_workspace_style,
     get_waybar_compat_enabled,
+    hex_to_rgba_f,
+)
+from core.disk_sync import (
+    collect_disk_sync_state,
+    format_eta,
+    get_disk_sync_bar_mode,
+    get_disk_sync_bar_width,
+    get_disk_sync_btn_width,
+    get_disk_sync_show_text,
 )
 from core.paths import CORE_ROOT, find_bin
 from panels.base import load_panel
+from ui.disk_sync_widget import draw_vector_sync_bar
+from ui.kit import get_semantic_palette
+from ui.markup import format_bytes_short
 
 _AGENT_CMD_RE = re.compile(r"(?:^|\s|/)nc-bar-agent\s+([a-zA-Z0-9_-]+)\b")
 _ALNUM_RE = re.compile(r"[A-Za-z0-9\u00C0-\u024F]")
@@ -200,10 +218,46 @@ def _run_bar_command(cmd_str: str, widget: Gtk.Widget, via_kbd: bool = False) ->
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            cwd=safe_home_cwd(),
             start_new_session=True,
         )
     except Exception:
         pass
+
+
+def _is_pua_icon_cp(cp: int) -> bool:
+    return (0xE000 <= cp <= 0xF8FF) or (0xF0000 <= cp <= 0x10FFFF)
+
+
+def _apply_pua_scale_attrs(plain: str, base_attrs, scale: float):
+    if abs(scale - 1.0) <= 0.01 or not plain:
+        return base_attrs
+    has_pua = False
+    spans: list[tuple[int, int]] = []
+    byte_pos = 0
+    run_start: int | None = None
+    for ch in plain:
+        b_len = len(ch.encode("utf-8"))
+        if _is_pua_icon_cp(ord(ch)):
+            has_pua = True
+            if run_start is None:
+                run_start = byte_pos
+        else:
+            if run_start is not None:
+                spans.append((run_start, byte_pos))
+                run_start = None
+        byte_pos += b_len
+    if run_start is not None:
+        spans.append((run_start, byte_pos))
+    if not has_pua:
+        return base_attrs
+    attrs = base_attrs.copy() if base_attrs is not None else Pango.AttrList()
+    for s_idx, e_idx in spans:
+        a = Pango.attr_scale_new(float(scale))
+        a.start_index = s_idx
+        a.end_index = e_idx
+        attrs.insert(a)
+    return attrs
 
 
 class BarPillLabel(Gtk.Label):
@@ -213,6 +267,8 @@ class BarPillLabel(Gtk.Label):
 
     def __init__(self, text: str = "") -> None:
         super().__init__(label="")
+        self._raw_content: str = ""
+        self._is_markup: bool = False
         self.set_single_line_mode(True)
         self.set_yalign(0.5)
         if text:
@@ -220,12 +276,41 @@ class BarPillLabel(Gtk.Label):
 
     def set_text(self, text: str) -> None:
         clean = str(text or "").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+        self._raw_content = clean
+        self._is_markup = False
+        scale = get_bar_icon_size_pct() / 100.0
         super().set_text(clean)
+        self.set_attributes(_apply_pua_scale_attrs(clean, None, scale))
 
     def set_markup(self, markup: str) -> None:
         clean = str(markup or "").replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
         clean = _MARKUP_VSHIFT_RE.sub("", clean)
-        super().set_markup(clean)
+        self._raw_content = clean
+        self._is_markup = True
+        scale = get_bar_icon_size_pct() / 100.0
+        if abs(scale - 1.0) <= 0.01:
+            self.set_attributes(None)
+            super().set_markup(clean)
+            return
+        try:
+            ok, attrs, plain, _accel = Pango.parse_markup(clean, -1, "\x00")
+        except Exception:
+            ok = False
+            attrs, plain = None, clean
+        if ok:
+            super().set_text(plain)
+            self.set_attributes(_apply_pua_scale_attrs(plain, attrs, scale))
+        else:
+            self.set_attributes(None)
+            super().set_markup(clean)
+
+    def refresh_icon_scale(self) -> None:
+        if self._is_markup:
+            self.set_markup(self._raw_content)
+        else:
+            self.set_text(self._raw_content)
+        self.queue_resize()
+        self.queue_draw()
 
     def _cap_half_height(self, pango_ctx: Pango.Context) -> float:
         fd = pango_ctx.get_font_description()
@@ -293,17 +378,23 @@ class BarPillLabel(Gtk.Label):
 
 
 class BarModuleWidget(Gtk.EventBox):
-    """Base interactive module container matching Waybar CSS classes and event semantics."""
+    """Base interactive module container enforcing canonical NC-Bar pill classes and hover."""
+
+    default_pill_class: str = "module-nc"
+    above_child_input: bool = True
 
     def __init__(self, mod_id: str, cfg: dict, output_name: str = "") -> None:
         super().__init__()
         self.module_id = mod_id
         self.cfg = dict(cfg or {})
         self.output_name = str(output_name or "")
+        self._base_classes: set[str] = set()
         self._dynamic_classes: list[str] = []
         self._destroyed = False
+        self._hovered = False
 
         self.set_visible_window(False)
+        self.set_above_child(self.above_child_input)
         self.set_no_show_all(True)
         self.hide()
         self.add_events(
@@ -315,6 +406,8 @@ class BarModuleWidget(Gtk.EventBox):
         )
         self.connect("button-press-event", self._on_button_press)
         self.connect("scroll-event", self._on_scroll)
+        self.connect("enter-notify-event", self._on_hover_enter)
+        self.connect("leave-notify-event", self._on_hover_leave)
         self.connect("destroy", self._on_destroy)
 
     def _on_destroy(self, *_args) -> None:
@@ -322,6 +415,37 @@ class BarModuleWidget(Gtk.EventBox):
 
     def style_target(self) -> Gtk.Widget:
         return self
+
+    def _sync_hover_state(self) -> None:
+        target = self.style_target()
+        if target is None:
+            return
+        ctx = target.get_style_context()
+        if self._hovered and self.is_interactive():
+            ctx.add_class("nc-hover")
+            target.set_state_flags(Gtk.StateFlags.PRELIGHT, False)
+        else:
+            ctx.remove_class("nc-hover")
+            target.unset_state_flags(Gtk.StateFlags.PRELIGHT)
+        target.queue_draw()
+
+    def _on_hover_enter(self, _w, ev) -> bool:
+        if getattr(ev, "detail", None) == Gdk.NotifyType.INFERIOR or not self.is_interactive():
+            return False
+        self._hovered = True
+        self._sync_hover_state()
+        return False
+
+    def _on_hover_leave(self, _w, ev) -> bool:
+        if getattr(ev, "detail", None) == Gdk.NotifyType.INFERIOR:
+            return False
+        self.clear_hover()
+        return False
+
+    def clear_hover(self) -> None:
+        """Clear sticky hover/prelight state on this module's style target."""
+        self._hovered = False
+        self._sync_hover_state()
 
     def reveal(self) -> None:
         """Reveal this module and all child widgets while preserving `no-show-all`."""
@@ -347,29 +471,35 @@ class BarModuleWidget(Gtk.EventBox):
             return []
         return [(self.module_id, self.style_target(), self)]
 
+    def _resolve_pill_class(self) -> str:
+        return self.default_pill_class
+
     def apply_base_classes(self, widget: Gtk.Widget) -> None:
         ctx = widget.get_style_context()
-        ctx.add_class("module")
+        base = ["module"]
+        pill_cls = self._resolve_pill_class()
+        if pill_cls:
+            base.append(pill_cls)
         raw_cls = self.cfg.get("class")
         if isinstance(raw_cls, str):
-            for c in raw_cls.split():
-                if c:
-                    ctx.add_class(c)
+            base.extend(c for c in raw_cls.split() if c)
         elif isinstance(raw_cls, list):
-            for c in raw_cls:
-                if str(c).strip():
-                    ctx.add_class(str(c).strip())
+            base.extend(str(c).strip() for c in raw_cls if str(c).strip())
+        for c in base:
+            self._base_classes.add(c)
+            ctx.add_class(c)
 
     def update_dynamic_classes(self, classes: list[str]) -> None:
         w = self.style_target()
         ctx = w.get_style_context()
+        clean = [c for c in classes if c and c not in self._base_classes]
         for old in self._dynamic_classes:
-            if old not in classes:
+            if old not in clean and old not in self._base_classes:
                 ctx.remove_class(old)
-        for new_c in classes:
+        for new_c in clean:
             if new_c not in self._dynamic_classes:
                 ctx.add_class(new_c)
-        self._dynamic_classes = list(classes)
+        self._dynamic_classes = clean
 
     def trigger_primary(self, via_kbd: bool = False) -> None:
         cmd = str(self.cfg.get("on-click") or "").strip()
@@ -443,8 +573,14 @@ class BarModuleWidget(Gtk.EventBox):
 class CustomTextModule(BarModuleWidget):
     """Supports both Waybar `custom/*` scripts/streams and static `format` buttons."""
 
-    def __init__(self, mod_id: str, cfg: dict, output_name: str = "") -> None:
+    def _resolve_pill_class(self) -> str:
+        if self.module_id == "custom/media" or str(self.cfg.get("panel") or "").strip() == "media":
+            return "module-nc-media"
+        return "module-nc"
+
+    def __init__(self, mod_id: str, cfg: dict, output_name: str = "", mon_w: int = 1920) -> None:
         super().__init__(mod_id, cfg, output_name=output_name)
+        self._mon_w = max(320, int(mon_w or 1920))
         self.label = BarPillLabel()
         self.label.set_name(widget_css_name(mod_id))
         self.apply_base_classes(self.label)
@@ -471,6 +607,10 @@ class CustomTextModule(BarModuleWidget):
             m_agent = _AGENT_CMD_RE.search(self._exec_cmd)
             if m_agent:
                 self._agent_panel = m_agent.group(1)
+        if self._agent_panel == "media" or mod_id == "custom/media":
+            med_c = int(estimate_bar_free_chars_budget(mon_w=self._mon_w).get("media_chars", 28))
+            self.label.set_max_width_chars(max(8, med_c))
+            self.label.set_ellipsize(Pango.EllipsizeMode.END)
 
         if self._agent_panel or self._exec_cmd or self._exec_if:
             self._start_worker()
@@ -515,10 +655,15 @@ class CustomTextModule(BarModuleWidget):
         else:
             self.label.set_has_tooltip(False)
         self.reveal()
+        if self._hovered:
+            self._sync_hover_state()
 
     def _poll_once(self) -> None:
         if self._agent_panel:
             try:
+                if self._agent_panel == "media":
+                    med_c = int(estimate_bar_free_chars_budget(mon_w=self._mon_w).get("media_chars", 28))
+                    GLib.idle_add(self.label.set_max_width_chars, max(8, med_c))
                 panel = load_panel(self._agent_panel)
                 pill = panel.get_bar_pill()
                 txt = str(pill.get("text") or "")
@@ -538,13 +683,20 @@ class CustomTextModule(BarModuleWidget):
                     "percentage": 0,
                 }
                 GLib.idle_add(self._apply_rendered, parsed)
-            except Exception:
-                GLib.idle_add(self._apply_rendered, None)
+            except Exception as e:
+                err_parsed = {
+                    "text": f"\uf071 {self._agent_panel}",
+                    "alt": "",
+                    "tooltip": f"{type(e).__name__}: {e}",
+                    "classes": ["module-nc", "module-nc-error"],
+                    "percentage": 0,
+                }
+                GLib.idle_add(self._apply_rendered, err_parsed)
             return
 
         if self._exec_if:
             try:
-                r_if = subprocess.run(["/bin/sh", "-c", self._exec_if], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0)
+                r_if = subprocess.run(["/bin/sh", "-c", self._exec_if], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0, cwd=safe_home_cwd())
                 if r_if.returncode != 0:
                     GLib.idle_add(self._apply_rendered, None)
                     return
@@ -560,7 +712,7 @@ class CustomTextModule(BarModuleWidget):
                 env["NC_BAR_OUTPUT_NAME"] = self.output_name
                 if get_waybar_compat_enabled():
                     env["WAYBAR_OUTPUT_NAME"] = self.output_name
-            r = subprocess.run(["/bin/sh", "-c", self._exec_cmd], capture_output=True, text=True, timeout=8.0, env=env)
+            r = subprocess.run(["/bin/sh", "-c", self._exec_cmd], capture_output=True, text=True, timeout=8.0, env=env, cwd=safe_home_cwd())
             if r.returncode != 0 or not (r.stdout or "").strip():
                 GLib.idle_add(self._apply_rendered, None)
                 return
@@ -609,6 +761,7 @@ class CustomTextModule(BarModuleWidget):
                         text=True,
                         bufsize=1,
                         env=env,
+                        cwd=safe_home_cwd(),
                     )
                     self._proc = proc
                     if proc.stdout is not None:
@@ -642,6 +795,9 @@ class CustomTextModule(BarModuleWidget):
 
 class WorkspacesModule(BarModuleWidget):
     """Multi-compositor workspaces pill container (`#workspaces` + `button` children)."""
+
+    default_pill_class: str = ""
+    above_child_input: bool = False
 
     def __init__(self, mod_id: str, cfg: dict, backend, output_name: str = "", on_change=None) -> None:
         super().__init__(mod_id, cfg, output_name=output_name)
@@ -890,15 +1046,19 @@ class WorkspacesModule(BarModuleWidget):
 class WindowTitleModule(BarModuleWidget):
     """Multi-compositor focused window title label (`#window`)."""
 
-    def __init__(self, mod_id: str, cfg: dict, backend, output_name: str = "") -> None:
+    default_pill_class: str = ""
+
+    def __init__(self, mod_id: str, cfg: dict, backend, output_name: str = "", mon_w: int = 1920) -> None:
         super().__init__(mod_id, cfg, output_name=output_name)
         self.backend = backend
+        self._mon_w = max(320, int(mon_w or 1920))
         self.label = BarPillLabel()
         self.label.set_name("window")
         self.apply_base_classes(self.label)
         self.label.set_single_line_mode(True)
         max_len = int(self.cfg.get("max-length") or 120)
-        self.label.set_max_width_chars(max(12, max_len))
+        win_budget = int(estimate_bar_free_chars_budget(mon_w=self._mon_w).get("window_chars", 40))
+        self.label.set_max_width_chars(max(8, min(max_len, win_budget)))
         self.label.set_ellipsize(Pango.EllipsizeMode.END)
         self.add(self.label)
         self.backend.subscribe(self._on_backend_event)
@@ -970,13 +1130,13 @@ class ClockAliasModule(BarModuleWidget):
 class GroupModule(Gtk.Box):
     """Container supporting Waybar `group/*` composite modules."""
 
-    def __init__(self, mod_id: str, cfg: dict, full_cfg: dict, backend, output_name: str, on_change=None) -> None:
+    def __init__(self, mod_id: str, cfg: dict, full_cfg: dict, backend, output_name: str, on_change=None, mon_w: int = 1920) -> None:
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         self.module_id = mod_id
         self.set_name(widget_css_name(mod_id))
         self.children_mods: list[object] = []
         for child_id in (cfg.get("modules") or []):
-            w = build_module_widget(child_id, full_cfg, backend, output_name, on_change=on_change)
+            w = build_module_widget(child_id, full_cfg, backend, output_name, on_change=on_change, mon_w=mon_w)
             if w is not None:
                 self.children_mods.append(w)
                 self.pack_start(w, False, False, 0)
@@ -999,24 +1159,293 @@ class GroupModule(Gtk.Box):
                 ch.refresh_now()
 
 
+class DiskSyncBarModule(BarModuleWidget):
+    """Height-adaptive Cairo vector bar pill for kernel writeback & disk sync queues."""
+
+    def __init__(self, mod_id: str, cfg: dict, output_name: str = "") -> None:
+        super().__init__(mod_id, cfg, output_name=output_name)
+        self.canvas = Gtk.DrawingArea()
+        self.canvas.set_name(widget_css_name(mod_id))
+        self.apply_base_classes(self.canvas)
+        self.canvas.set_app_paintable(True)
+        self.add(self.canvas)
+
+        self._wake = threading.Event()
+        self._state: dict = {"active": False}
+        self._btn_w = get_disk_sync_btn_width()
+        self._bar_w = get_disk_sync_bar_width()
+        self._bar_mode = get_disk_sync_bar_mode()
+        self._show_text = get_disk_sync_show_text()
+        self._phase = 0.0
+        self._anim_id: int | None = None
+        self._tooltip_en = bool(self.cfg.get("tooltip", True))
+
+        self.canvas.set_size_request(self._btn_w, -1)
+        self.canvas.connect("draw", self._on_draw)
+
+        self._start_poller()
+
+    def style_target(self) -> Gtk.Widget:
+        return self.canvas
+
+    def _stop_anim(self) -> None:
+        if self._anim_id is not None:
+            GLib.source_remove(self._anim_id)
+            self._anim_id = None
+
+    def _ensure_anim(self, running: bool) -> None:
+        if running and self._anim_id is None and not self._destroyed:
+            self._anim_id = GLib.timeout_add(65, self._tick_anim)
+        elif not running:
+            self._stop_anim()
+
+    def _tick_anim(self) -> bool:
+        if self._destroyed or not (self._state.get("active") and self._state.get("indeterminate")):
+            self._anim_id = None
+            return False
+        self._phase = (self._phase + 0.045) % 1.0
+        self.canvas.queue_draw()
+        return True
+
+    def _on_destroy(self, *_args) -> None:
+        super()._on_destroy()
+        self._wake.set()
+        self._stop_anim()
+
+    def _apply_state(self, st: dict) -> None:
+        if self._destroyed:
+            return
+        self._state = st
+        self._bar_mode = get_disk_sync_bar_mode()
+        self._btn_w = get_disk_sync_btn_width()
+        self._bar_w = get_disk_sync_bar_width()
+        self._show_text = get_disk_sync_show_text()
+
+        active = bool(st.get("active"))
+        if self._bar_mode == "auto" and not active:
+            self._stop_anim()
+            self.hide()
+            return
+
+        self.canvas.set_size_request(self._btn_w, -1)
+        if active:
+            cls = ["flushing"]
+            if st.get("has_sync_waiter"):
+                cls.append("sync-wait")
+        else:
+            cls = ["idle"]
+        self.update_dynamic_classes(cls)
+
+        if self._tooltip_en:
+            if active:
+                pend_h = format_bytes_short(st.get("pending_bytes") or 0)
+                rate_s = f"{float(st.get('rate_mb_s') or 0.0):.1f} MB/s"
+                eta_s = format_eta(st.get("eta_sec"))
+                devs = ", ".join(d["name"] for d in (st.get("devices") or ())[:2]) or "-"
+                pct_s = "--" if st.get("indeterminate") else f"{float(st.get('progress_pct') or 0.0):.0f}%"
+                self.canvas.set_tooltip_text(f"{devs}: {pend_h} ({pct_s}) · {rate_s} · ETA {eta_s}")
+            else:
+                self.canvas.set_tooltip_text("Writeback clean")
+        else:
+            self.canvas.set_has_tooltip(False)
+
+        self._ensure_anim(bool(active and st.get("indeterminate")))
+        self.reveal()
+        if self._hovered:
+            self._sync_hover_state()
+        self.canvas.queue_draw()
+
+    def _start_poller(self) -> None:
+        def _loop():
+            while not self._destroyed:
+                try:
+                    st = collect_disk_sync_state()
+                except Exception:
+                    st = {"active": False}
+                GLib.idle_add(self._apply_state, st)
+                period = 1.0 if st.get("active") else 2.0
+                self._wake.clear()
+                self._wake.wait(period)
+
+        threading.Thread(target=_loop, daemon=True).start()
+
+    def refresh_now(self) -> None:
+        self._wake.set()
+
+    def _on_draw(self, widget: Gtk.Widget, cr) -> bool:
+        ctx = widget.get_style_context()
+        state = ctx.get_state()
+        alloc = widget.get_allocation()
+        w, h = float(alloc.width), float(alloc.height)
+        if w <= 4.0 or h <= 4.0:
+            return False
+
+        m = ctx.get_margin(state)
+        bx = float(m.left)
+        by = float(m.top)
+        bw = max(0.0, w - float(m.left + m.right))
+        bh = max(0.0, h - float(m.top + m.bottom))
+        if bw <= 4.0 or bh <= 4.0:
+            return False
+
+        Gtk.render_background(ctx, cr, bx, by, bw, bh)
+        Gtk.render_frame(ctx, cr, bx, by, bw, bh)
+
+        pal = get_semantic_palette()
+        typo = THEME.get("typography", {})
+        ff = str(typo.get("font_family") or "Courier")
+        active = bool(self._state.get("active"))
+        fg = ctx.get_color(state)
+        cy = by + bh * 0.5
+
+        side_pad = max(8.0, min(14.0, bw * 0.08))
+        inner_w = max(8.0, bw - 2.0 * side_pad)
+
+        def _ink_box(layout: Pango.Layout) -> tuple[float, float, float, float]:
+            ink, log = layout.get_extents()
+            rect = ink if (ink.width > 0 and ink.height > 0) else log
+            return (
+                float(rect.x) / Pango.SCALE,
+                float(rect.y) / Pango.SCALE,
+                float(rect.width) / Pango.SCALE,
+                float(rect.height) / Pango.SCALE,
+            )
+
+        pctx = widget.get_pango_context()
+        icon_char = "\uf287" if (active and self._state.get("primary_usb")) else "\uf0a0"
+        base_fd = ctx.get_font(state)
+        icon_scale = get_bar_icon_size_pct() / 100.0
+        if base_fd is not None and base_fd.get_size() > 0:
+            icon_fd = base_fd.copy()
+            if abs(icon_scale - 1.0) > 0.01:
+                if icon_fd.get_size_is_absolute():
+                    icon_fd.set_absolute_size(max(8.0 * Pango.SCALE, icon_fd.get_size() * icon_scale))
+                else:
+                    icon_fd.set_size(max(6 * Pango.SCALE, int(round(icon_fd.get_size() * icon_scale))))
+        else:
+            icon_pt = max(8.0, min(20.0, bh * 0.44 * icon_scale))
+            icon_fd = Pango.FontDescription(f"{ff}, Symbols Nerd Font {icon_pt:.1f}")
+        icon_lay = Pango.Layout.new(pctx)
+        icon_lay.set_font_description(icon_fd)
+        icon_lay.set_text(icon_char, -1)
+        ic_x_off, ic_y_off, ic_w, ic_h = _ink_box(icon_lay)
+
+        gap = 6.0
+        txt_lay = None
+        t_x_off, t_y_off, t_w, t_h = 0.0, 0.0, 0.0, 0.0
+        txt_opt_mid = 0.0
+        if self._show_text:
+            base_fd = ctx.get_font(state)
+            txt_fd = base_fd.copy() if base_fd is not None else Pango.FontDescription(f"{ff} Bold 10")
+            if base_fd is None or base_fd.get_size() <= 0:
+                txt_fd.set_size(int(max(8.5, min(11.5, bh * 0.36)) * Pango.SCALE))
+            txt_fd.set_weight(Pango.Weight.BOLD)
+            lay = Pango.Layout.new(pctx)
+            lay.set_font_description(txt_fd)
+            if active:
+                pend_s = format_bytes_short(self._state.get("pending_bytes") or 0).replace("iB", "").replace(" ", "")
+                if self._state.get("indeterminate"):
+                    cands = [pend_s]
+                else:
+                    pct_s = f"{float(self._state.get('progress_pct') or 0.0):.0f}%"
+                    cands = [f"{pct_s} {pend_s}", pct_s, pend_s]
+            else:
+                cands = ["OK"]
+            min_bar = max(16.0, min(float(self._bar_w), inner_w - ic_w - gap))
+            max_txt_w = max(0.0, inner_w - ic_w - gap - min_bar - gap)
+            for cand in cands:
+                lay.set_text(cand, -1)
+                cx_off, cy_off, cw, ch = _ink_box(lay)
+                if cw <= max_txt_w:
+                    txt_lay = lay
+                    t_x_off, t_y_off, t_w, t_h = cx_off, cy_off, cw, ch
+                    if _ALNUM_RE.search(cand):
+                        ref = Pango.Layout.new(pctx)
+                        ref.set_font_description(txt_fd)
+                        ref.set_text("H0", -1)
+                        ref_ink, _ref_log = ref.get_extents()
+                        ref_base = ref.get_baseline() / Pango.SCALE
+                        cap_half = (
+                            ref_base - (ref_ink.y + ref_ink.height * 0.5) / Pango.SCALE
+                            if ref_ink.height > 0
+                            else ref_base * 0.5
+                        )
+                        txt_opt_mid = (lay.get_baseline() / Pango.SCALE) - cap_half
+                    else:
+                        txt_opt_mid = cy_off + ch * 0.5
+                    break
+
+        avail_for_bar = inner_w - ic_w - gap - ((t_w + gap) if txt_lay is not None else 0.0)
+        bar_len = max(14.0, min(float(self._bar_w), max(14.0, avail_for_bar)))
+        bar_h = max(6.0, min(bh - 8.0, round(bh * 0.42)))
+        total_w = ic_w + gap + bar_len + ((gap + t_w) if txt_lay is not None else 0.0)
+
+        is_kbd_foc = ctx.has_class("nc-kbd-focus")
+        use_css_ink = bool(not active or self._hovered or is_kbd_foc)
+
+        start_x = bx + (bw - total_w) * 0.5
+        ic_draw_x = start_x - ic_x_off
+        ic_draw_y = cy - (ic_y_off + ic_h * 0.5)
+        if use_css_ink:
+            Gtk.render_layout(ctx, cr, ic_draw_x, ic_draw_y, icon_lay)
+        else:
+            ir, ig, ib, _ = hex_to_rgba_f(pal["attention"])
+            cr.set_source_rgba(ir, ig, ib, 0.98)
+            cr.move_to(ic_draw_x, ic_draw_y)
+            PangoCairo.show_layout(cr, icon_lay)
+
+        bar_x = start_x + ic_w + gap
+        bar_y = cy - bar_h * 0.5
+        draw_vector_sync_bar(
+            cr,
+            bar_x,
+            bar_y,
+            bar_len,
+            bar_h,
+            float(self._state.get("progress_pct") or 0.0),
+            active=active,
+            indeterminate=bool(self._state.get("indeterminate")),
+            phase=self._phase,
+            pal=pal,
+            pill_style=get_bar_pill_style(),
+            hovered=bool(self._hovered),
+        )
+
+        if txt_lay is not None:
+            tx = bar_x + bar_len + gap - t_x_off
+            ty = cy - txt_opt_mid
+            if use_css_ink:
+                Gtk.render_layout(ctx, cr, tx, ty, txt_lay)
+            else:
+                tr, tg, tb, _ = hex_to_rgba_f(pal["focus_val"])
+                cr.set_source_rgba(tr, tg, tb, 0.98)
+                cr.move_to(tx, ty)
+                PangoCairo.show_layout(cr, txt_lay)
+
+        return True
+
+
 def build_module_widget(
     mod_id: str,
     full_cfg: dict,
     backend,
     output_name: str = "",
     on_change=None,
+    mon_w: int = 1920,
 ):
     """Construct an interactive NC-UI / Waybar module widget for `mod_id`."""
     if not mod_id or mod_id.startswith("custom/nc-spacer-") or mod_id == "tray":
         return None
     mcfg = dict(full_cfg.get(mod_id) or {})
 
+    if mod_id == "custom/disk_sync" or mcfg.get("panel") == "disk_sync":
+        return DiskSyncBarModule(mod_id, mcfg, output_name=output_name)
     if mod_id.startswith("group/"):
-        return GroupModule(mod_id, mcfg, full_cfg, backend, output_name, on_change=on_change)
+        return GroupModule(mod_id, mcfg, full_cfg, backend, output_name, on_change=on_change, mon_w=mon_w)
     if mod_id in ("niri/workspaces", "hyprland/workspaces", "sway/workspaces", "i3/workspaces", "river/tags"):
         return WorkspacesModule(mod_id, mcfg, backend, output_name=output_name, on_change=on_change)
     if mod_id in ("niri/window", "hyprland/window", "sway/window", "i3/window", "river/window"):
-        return WindowTitleModule(mod_id, mcfg, backend, output_name=output_name)
+        return WindowTitleModule(mod_id, mcfg, backend, output_name=output_name, mon_w=mon_w)
     if mod_id == "clock":
         return ClockAliasModule(mod_id, mcfg, output_name=output_name)
-    return CustomTextModule(mod_id, mcfg, output_name=output_name)
+    return CustomTextModule(mod_id, mcfg, output_name=output_name, mon_w=mon_w)

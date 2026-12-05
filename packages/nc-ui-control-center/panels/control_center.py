@@ -30,7 +30,7 @@ from ui.kit import ActionBtn, Box, InlineFilter, SelectPill, Txt, cancel_inline_
 _ALL_SECTION_BLUEPRINTS = {
     "sysinfo":         {"icon": "\uf129", "tabs": ["overview"]},
     "display":         {"icon": "\uf108", "tabs": ["monitors"]},
-    "personalization": {"icon": "\uf53f", "tabs": ["theme", "bar", "ui", "wallpaper", "ecosystem"]},
+    "personalization": {"icon": "\uf53f", "tabs": ["theme", "bar", "ui", "wallpaper", "ecosystem", "ai"]},
     "bar":             {"icon": "\uf009", "tabs": ["layout", "options"]},
     "apps":            {"icon": "\uf1b2", "tabs": ["floating", "mime", "autostart"]},
     "input":           {"icon": "\uf11c", "tabs": ["mouse", "keyboard", "macros", "shortcuts", "controllers"]},
@@ -38,7 +38,8 @@ _ALL_SECTION_BLUEPRINTS = {
     "sound":           {"icon": "\uf028", "tabs": ["output", "input", "mixer", "devices"]},
     "network":         {"icon": "\uf6ff", "tabs": ["interfaces", "wifi_bt", "vpn_proxy", "wan_routing"]},
     "firewall":        {"icon": "\uf3ed", "tabs": ["rules", "chains", "connections"]},
-    "power":           {"icon": "\uf0e7", "tabs": ["profiles", "cpu_ram", "gpu", "ups", "disks"]},
+    "power":           {"icon": "\uf0e7", "tabs": ["profiles", "cpu_ram", "gpu", "ups"]},
+    "disks":           {"icon": "\uf0a0", "tabs": ["overview", "partitions", "health", "recovery"]},
     "datetime":        {"icon": "\uf017", "tabs": ["time", "calendar"]},
     "updates":         {"icon": "\uf0aa", "tabs": ["pacman", "aur", "flatpak", "orphans"]},
     "auth":            {"icon": "\uf023", "tabs": ["tpm", "keys", "polkit", "usbguard", "sudoers", "boot"]},
@@ -48,8 +49,14 @@ _ALL_SECTION_BLUEPRINTS = {
 }
 
 
-def discover_section_blueprints() -> dict[str, dict]:
+_BLUEPRINTS_CACHE: dict[str, dict] | None = None
+
+
+def discover_section_blueprints(force: bool = False) -> dict[str, dict]:
     """Discover installed Control Center sections and subtabs via package availability."""
+    global _BLUEPRINTS_CACHE
+    if _BLUEPRINTS_CACHE is not None and not force:
+        return {k: {"icon": v["icon"], "tabs": list(v["tabs"])} for k, v in _BLUEPRINTS_CACHE.items()}
     is_arch = (probe.get_os_release().get("family") == "arch") or probe.has_bin("pacman")
     out: dict[str, dict] = {}
     for sec, bp in _ALL_SECTION_BLUEPRINTS.items():
@@ -60,6 +67,7 @@ def discover_section_blueprints() -> dict[str, dict]:
         ]
         if avail_tabs:
             out[sec] = {"icon": bp["icon"], "tabs": avail_tabs}
+    _BLUEPRINTS_CACHE = {k: {"icon": v["icon"], "tabs": list(v["tabs"])} for k, v in out.items()}
     return out
 
 
@@ -123,6 +131,61 @@ _ENGINES = [
 
 _AVAILABLE_ENGINES: dict[str, bool] = {}
 
+_ENGINE_BY_SEC: dict[str, tuple[str, str | None]] = {
+    sec: (lnk_fn, prm_fn) for sec, lnk_fn, prm_fn in _ENGINES
+}
+
+_URI_PREFIX_ENGINES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
+    (("cc_ai:",), ("ai",)),
+    (("cc_w365:",), ("windows",)),
+    (("cc_pers:",), ("personalization",)),
+    (("cc_desk:", "cc_disp_pos|"), ("display", "personalization")),
+    (("cc_bar:",), ("bar",)),
+    (("cc_flt:", "cc_apps:"), ("apps",)),
+    (("cc_aud:", "aud:"), ("sound",)),
+    (("net:", "vpn_"), ("network",)),
+    (("cc_kbd:", "cc_kbd_", "cc_mouse:"), ("input",)),
+    (("cc_ctrl:", "cc_ctrl_"), ("input",)),
+    (("cc_prn:", "cc_prn_"), ("printers",)),
+    (("cc_pwr:", "cc_fan_t|"), ("power", "ups")),
+    (("cc_rec:", "cc_rec_"), ("disks",)),
+    (("cc_sys:",), ("disks", "telemetry", "resources")),
+    (("cc_disks_",), ("disks",)),
+    (("cc_upd:",), ("updates",)),
+    (("cc_auth:",), ("auth",)),
+    (("cc_cal:", "cc_cal_"), ("calendar",)),
+    (("cc_dt:",), ("datetime",)),
+    (("cc_notif:", "cc_notif_"), ("notifications",)),
+    (("cc_set:",), ("settings",)),
+    (("cc_acc:",), ("sysinfo",)),
+    (("cc_fw:",), ("firewall",)),
+    (("cc_zsh:",), ("zsh",)),
+    (("cc_eco:",), ("ecosystem",)),
+    (("cc_boot:", "cc_boot_"), ("boot",)),
+)
+
+
+def _iter_ordered_engines(key: str, active_sec: str = "") -> list[tuple[str, str, str | None]]:
+    """Order engines with exact prefix matches and the active section first, then fallback."""
+    priority: list[str] = []
+    for prefixes, secs in _URI_PREFIX_ENGINES:
+        if key.startswith(prefixes):
+            priority.extend(secs)
+            break
+    if active_sec and active_sec in _ENGINE_BY_SEC and active_sec not in priority:
+        priority.append(active_sec)
+    seen: set[str] = set()
+    ordered: list[tuple[str, str, str | None]] = []
+    for sec in priority:
+        if sec not in seen and sec in _ENGINE_BY_SEC:
+            seen.add(sec)
+            lnk_fn, prm_fn = _ENGINE_BY_SEC[sec]
+            ordered.append((sec, lnk_fn, prm_fn))
+    for item in _ENGINES:
+        if item[0] not in seen:
+            ordered.append(item)
+    return ordered
+
 
 def _import_engine(sec: str):
     mod_name = f"panels.cc_engine_{sec}"
@@ -159,7 +222,9 @@ _CC_LIVE_REFRESH_MS: dict[tuple[str, str], int] = {
     ("power", "profiles"): 3000,
     ("power", "cpu_ram"): 1500,
     ("power", "gpu"): 1500,
-    ("power", "disks"): 5000,
+    ("disks", "overview"): 2000,
+    ("disks", "partitions"): 2000,
+    ("disks", "health"): 2000,
     ("datetime", "time"): 1000,
     ("sysinfo", "overview"): 5000,
     ("input", "controllers"): 2500,
@@ -358,6 +423,10 @@ class ControlCenterPanel(BasePanel):
         if self.section == "power":
             if sub_id == "idle":
                 sub_id = "profiles"
+            elif sub_id == "disks":
+                self.set_section("disks")
+                self.set_subtab("overview")
+                return
             if sub_id != "cpu_ram":
                 self._clear_resource_tuis("btop")
             if sub_id != "gpu":
@@ -378,8 +447,8 @@ class ControlCenterPanel(BasePanel):
                 self.set_subtab("boot")
                 return
             elif sub_id in ("disks", "storage"):
-                self.set_section("power")
-                self.set_subtab("disks")
+                self.set_section("disks")
+                self.set_subtab("overview")
                 return
         bps = discover_section_blueprints()
         tabs = bps.get(self.section, {}).get("tabs", [])
@@ -474,7 +543,7 @@ class ControlCenterPanel(BasePanel):
     def on_prompt_submit(self, action_id: str, text: str) -> None:
         if handle_privilege_prompt(self, action_id, text):
             return
-        for sec, _lnk_fn, prm_fn in _ENGINES:
+        for sec, _lnk_fn, prm_fn in _iter_ordered_engines(str(action_id or ""), getattr(self, "section", "")):
             if prm_fn:
                 mod = _import_engine(sec)
                 if mod is not None and hasattr(mod, prm_fn):
@@ -500,7 +569,7 @@ class ControlCenterPanel(BasePanel):
             self._last_link_uri = uri
         if handle_privilege_link(self, uri):
             return True
-        for sec, lnk_fn, _prm_fn in _ENGINES:
+        for sec, lnk_fn, _prm_fn in _iter_ordered_engines(uri, getattr(self, "section", "")):
             mod = _import_engine(sec)
             if mod is not None and hasattr(mod, lnk_fn):
                 if getattr(mod, lnk_fn)(self, uri):

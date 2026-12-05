@@ -7,6 +7,7 @@ import time
 from core.config import (
     THEME,
     color_for_pct,
+    get_effective_font_size_pt,
     get_hide_unavailable_settings,
     get_volume_overdrive_style,
     hex_to_rgba_f,
@@ -501,7 +502,7 @@ _GEO_TRIANGLE_CHARS = frozenset("\u25b2\u25b4\u25b6\u25b8\u25bc\u25be\u25c0\u25c
 
 def _fold_glyph(ch: str, color: str) -> str:
     """Rende il marker collassabile all'85% (esente dal downscaling 62% PUA) in giallo `attention` ad alto contrasto."""
-    fold_pt = max(6144, int(round(float(THEME["typography"].get("font_size", 11)) * 1024 * 0.85)))
+    fold_pt = max(6144, int(round(get_effective_font_size_pt() * 1024 * 0.85)))
     fam_attr = " font_family='DejaVu Sans Mono'" if ch in _GEO_TRIANGLE_CHARS else ""
     return f"<span color='{color}' underline='none' size='{fold_pt}'{fam_attr}>{Canvas.escape(ch)}</span>"
 
@@ -1205,12 +1206,14 @@ def InlineFilter(
     elif q_str:
         shown = q_str if len(q_str) <= avail_body else (q_str[: max(1, avail_body - 1)] + "\u2026")
         pad_s = "\u00a0" * max(0, avail_body - len(shown))
-        body_markup = f"<span color='{p['focus_val']}' background='{bg}' underline='none'>{Canvas.escape(shown.replace(' ', '\u00a0'))}{pad_s}</span>"
+        shown_esc = Canvas.escape(shown.replace(" ", "\u00a0"))
+        body_markup = f"<span color='{p['focus_val']}' background='{bg}' underline='none'>{shown_esc}{pad_s}</span>"
     else:
         ph_s = str(placeholder or "")
         shown = ph_s if len(ph_s) <= avail_body else (ph_s[: max(1, avail_body - 1)] + "\u2026")
         pad_s = "\u00a0" * max(0, avail_body - len(shown))
-        body_markup = f"<span color='{p['inactive']}' background='{bg}' underline='none'>{Canvas.escape(shown.replace(' ', '\u00a0'))}{pad_s}</span>"
+        shown_esc = Canvas.escape(shown.replace(" ", "\u00a0"))
+        body_markup = f"<span color='{p['inactive']}' background='{bg}' underline='none'>{shown_esc}{pad_s}</span>"
 
     box_markup = (
         f"<a href='{Canvas.escape(trigger_uri)}'>"
@@ -1677,7 +1680,7 @@ def InlineField(
     placeholder: str = "",
     empty_label: str = "",
     width: int = 12,
-    icon: str = "\u270e",
+    icon: str = "\uf044",
     tone: str = "neutral",
     active: bool = False,
     dirty: bool = False,
@@ -1743,8 +1746,9 @@ def InlineField(
             f"</a>"
         )
 
+    eff_icon = "\uf044" if icon == "\u270e" else icon
     disp = str(value).strip() or str(empty_label).strip()
-    lbl = f"{icon} {disp}".strip() if icon else disp
+    lbl = f"{eff_icon} {disp}".strip() if eff_icon else disp
     # MEMENTO (§3.1.1 / §3.2.1): Un InlineField non selezionato come preset attivo è un semplice
     # comando di apertura input -> ZERO sfondo (`active=False`) e ZERO ciano (`tone='select'` -> `'neutral'`).
     rest_tone = "warn" if dirty else ("neutral" if tone in ("select", "intent", "accent", "info") else tone)
@@ -1838,6 +1842,7 @@ class Box:
         self._bot_protrusions = []
         self._bot_protrusion_bytes = []
         self.side_emblem = None
+        self.cairo_grid = None
         self._ops = []
 
     def set_bottom_bar(self, label: str = "", actions: list = None, right_actions: list = None):
@@ -1940,8 +1945,8 @@ class Box:
         self._ops.append(("tabs", active_tab, list(tabs or []), uri_prefix, int(min_tab_cols)))
         return self
 
-    def add_split(self, *columns: list, ratios: list = None, junctions: bool = False):
-        self._ops.append(("split", list(columns), ratios, junctions))
+    def add_split(self, *columns: list, ratios: list = None, junctions: bool = False, draw_sep: bool = True):
+        self._ops.append(("split", list(columns), ratios, junctions, draw_sep))
         return self
 
     def add_table(
@@ -2628,7 +2633,8 @@ class Box:
                     out_lines.append(canvas.row(" ", c_box=c_brd, c_txt=c_pri))
 
                 elif kind == "split":
-                    _, cols_list, ratios, junctions = op
+                    cols_list, ratios, junctions = op[1], op[2], op[3]
+                    draw_sep = op[4] if len(op) > 4 else True
                     n_cols = len(cols_list)
                     if n_cols == 0:
                         continue
@@ -2639,13 +2645,18 @@ class Box:
                     col_widths = canvas.compute_split_widths(n_cols, ratios, min_widths=col_mins)
                     if junctions:
                         out_lines.append(canvas.split_junction_line(col_widths, kind="top", c_box=c_brd))
+                    base_split_row = len(out_lines)
+                    if isinstance(self.cairo_grid, dict):
+                        self.cairo_grid["row_offset"] = base_split_row
+                        if len(col_widths) >= 2:
+                            self.cairo_grid["split_col"] = col_widths[0] + 1
                     max_rows = max((len(c) for c in cols_list), default=0)
                     for r_idx in range(max_rows):
                         row_cells = [
                             cols_list[c_idx][r_idx] if r_idx < len(cols_list[c_idx]) else ""
                             for c_idx in range(n_cols)
                         ]
-                        out_lines.append(canvas.split_row(row_cells, col_widths, c_box=c_brd))
+                        out_lines.append(canvas.split_row(row_cells, col_widths, c_box=c_brd, draw_sep=draw_sep))
                     if junctions:
                         out_lines.append(canvas.split_junction_line(col_widths, kind="bot", c_box=c_brd))
 

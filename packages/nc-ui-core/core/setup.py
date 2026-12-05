@@ -24,11 +24,16 @@ from core.cli_ui import (
     ui_section,
 )
 from core.config import (
+    _WS_BINDS_BEGIN,
+    _WS_BINDS_END,
+    _WS_BLOCK_BEGIN,
+    _WS_BLOCK_END,
     _load_waybar_compat,
     get_bar_backend,
     get_bar_workspace_count,
     reload_active_bar,
-    render_niri_workspaces_block,
+    render_niri_workspace_parts,
+    seed_bar_config_from_template,
     set_bar_backend,
 )
 from core.paths import find_package_file, get_user_plugin_dir
@@ -179,15 +184,22 @@ def _build_ncui_kdl(existing_kdl: str, bar_bin: str = "nc-bar") -> str:
         binds.append('    Mod+WheelScrollDown { focus-column-right; }')
     if not re.search(r'(?m)^\s*Mod\+WheelScrollUp\b', txt):
         binds.append('    Mod+WheelScrollUp   { focus-column-left; }')
-    if binds:
+    ws_decls, ws_binds = render_niri_workspace_parts(txt, get_bar_workspace_count())
+    if binds or ws_binds:
         lines.append("binds {")
         lines.extend(binds)
+        if ws_binds:
+            lines.append(f"    {_WS_BINDS_BEGIN}")
+            lines.extend(ws_binds)
+            lines.append(f"    {_WS_BINDS_END}")
         lines.append("}")
         lines.append("")
 
-    ws_block = render_niri_workspaces_block(txt, get_bar_workspace_count())
-    lines.append(ws_block)
-    lines.append("")
+    if ws_decls:
+        lines.append(_WS_BLOCK_BEGIN)
+        lines.extend(ws_decls)
+        lines.append(_WS_BLOCK_END)
+        lines.append("")
 
     return "\n".join(lines).rstrip() + "\n"
 
@@ -239,12 +251,13 @@ def _setup_niri(sess: dict, force: bool = False, bar_bin: str = "nc-bar") -> tup
             ncui_is_managed = False
 
     write_ncui_kdl = True
+    ncui_bak = ""
     if ncui_existed:
         if ncui_is_managed and not force:
             write_ncui_kdl = False
             msg_ok(f"Niri include file already managed: {c_focus(ncui_kdl_p)}")
         else:
-            _backup_file(sess, ncui_kdl_p, os.path.join("niri", "ncui.kdl"))
+            ncui_bak = _backup_file(sess, ncui_kdl_p, os.path.join("niri", "ncui.kdl"))
     else:
         _record_created(sess, ncui_kdl_p)
 
@@ -256,6 +269,7 @@ def _setup_niri(sess: dict, force: bool = False, bar_bin: str = "nc-bar") -> tup
                 f.write(kdl_body)
         msg_ok(f"{'(dry-run) ' if dry else ''}Wrote {c_focus(ncui_kdl_p)}")
 
+    cfg_bak = ""
     if not cfg_existed:
         _record_created(sess, cfg_p)
         new_cfg = '// Niri configuration\ninclude optional=true "ncui.kdl"\n'
@@ -270,15 +284,21 @@ def _setup_niri(sess: dict, force: bool = False, bar_bin: str = "nc-bar") -> tup
         if not dry:
             with open(cfg_p, "w", encoding="utf-8") as f:
                 f.write(new_cfg)
-            if probe.has_bin("niri"):
-                ok, _out, err = probe.run_cmd_full(["niri", "validate", "-c", cfg_p], timeout=2.5)
-                if not ok:
-                    if cfg_bak and os.path.isfile(cfg_bak):
-                        shutil.copy2(cfg_bak, cfg_p)
-                    return False, f"niri validate failed (rolled back): {err or 'syntax error'}"
         msg_ok(f"{'(dry-run) ' if dry else ''}Linked ncui.kdl in {c_focus(cfg_p)}")
     else:
         msg_ok(f"Niri config already includes ncui.kdl: {c_focus(cfg_p)}")
+
+    if not dry and (write_ncui_kdl or cfg_bak) and os.path.isfile(cfg_p) and probe.has_bin("niri"):
+        ok, _out, err = probe.run_cmd_full(["niri", "validate", "-c", cfg_p], timeout=2.5)
+        if not ok:
+            if cfg_bak and os.path.isfile(cfg_bak):
+                shutil.copy2(cfg_bak, cfg_p)
+            if write_ncui_kdl:
+                if ncui_bak and os.path.isfile(ncui_bak):
+                    shutil.copy2(ncui_bak, ncui_kdl_p)
+                elif not ncui_existed and os.path.isfile(ncui_kdl_p):
+                    os.unlink(ncui_kdl_p)
+            return False, f"niri validate failed (rolled back): {err or 'syntax error'}"
 
     return True, ""
 
@@ -314,7 +334,7 @@ def _setup_bar(sess: dict, force: bool = False, sync_waybar: bool = False) -> tu
             if wb is not None and wb.has_waybar_user_config() and not force:
                 imported, _ = wb.import_from_waybar(bdir)
             if not imported or not os.path.isfile(cfg_dst):
-                shutil.copy2(tpl_cfg, cfg_dst)
+                seed_bar_config_from_template(tpl_cfg, cfg_dst)
             if not imported or not os.path.isfile(css_dst):
                 shutil.copy2(tpl_css, css_dst)
             _reload_bar_if_needed(dry_run=False)
@@ -379,13 +399,41 @@ def run_setup(
     if sync_waybar and not dry_run:
         set_bar_backend("waybar")
 
+    from core.compositors import (
+        compositor_pack_name,
+        detect_compositor,
+        get_backend,
+        is_compositor_pack_installed,
+        list_installed_compositor_packs,
+    )
+
     bar_bin = "waybar" if sync_waybar else get_bar_backend()
-    if do_niri:
+    active_wm = detect_compositor()
+    if active_wm == "generic":
+        installed_packs = list_installed_compositor_packs()
+        if len(installed_packs) == 1:
+            active_wm = installed_packs[0]
+    backend = get_backend(active_wm)
+    has_niri_env = active_wm == "niri" or (active_wm == "generic" and (os.path.isdir(niri_dir()) or probe.has_bin("niri")))
+    if do_niri and has_niri_env:
         ui_section("02", "Niri Integration")
         ok, err = _setup_niri(sess, force=force, bar_bin=bar_bin)
         if not ok:
             msg_err(err)
             return 1
+        if not dry_run:
+            _setup_ncui_cursor()
+    elif do_niri and active_wm != "generic":
+        ui_section("02", f"Compositor Integration ({backend.display_name})")
+        if is_compositor_pack_installed(active_wm) and backend.has_cap("setup"):
+            ok, msg = backend.setup_integration(bar_bin=bar_bin, force=force, dry_run=dry_run)
+            if ok:
+                msg_ok(msg)
+            else:
+                msg_warn(msg)
+        else:
+            pack = compositor_pack_name(active_wm) or f"nc-wm-{active_wm}"
+            msg_warn(f"Compatibility pack '{pack}' is not installed (install it for native {active_wm} integration).")
         if not dry_run:
             _setup_ncui_cursor()
     if do_bar:
@@ -504,10 +552,21 @@ def run_status() -> int:
     b_has_files = any(os.path.lexists(os.path.join(bdir, f)) for f in ("config.jsonc", "style.css"))
     backend = get_bar_backend()
 
+    from core.compositors import compositor_pack_name, detect_compositor, get_backend, is_compositor_pack_installed
+    wm_kind = detect_compositor()
+    wm_backend = get_backend(wm_kind)
+    wm_pack = compositor_pack_name(wm_kind)
+    wm_pack_ok = is_compositor_pack_installed(wm_kind) if wm_pack else False
+
     ui_header("NC-CTL STATUS", "Provisioning State & Backups")
     ui_section("COMPONENTS")
-    ui_kv("Niri config", cfg_p, f"[{c_ok('includes ncui.kdl') if has_inc else c_warn('no include')}]", key_w=18)
-    ui_kv("Niri ncui.kdl", ncui_kdl_p, f"[{c_ok('present') if has_ncui_kdl else c_warn('missing')}]", key_w=18)
+    if wm_kind == "niri" or os.path.isfile(cfg_p):
+        ui_kv("Niri config", cfg_p, f"[{c_ok('includes ncui.kdl') if has_inc else c_warn('no include')}]", key_w=18)
+        ui_kv("Niri ncui.kdl", ncui_kdl_p, f"[{c_ok('present') if has_ncui_kdl else c_warn('missing')}]", key_w=18)
+    else:
+        ui_kv("Compositor", wm_backend.display_name, f"[{c_ok(wm_pack) if wm_pack_ok else c_warn('generic fallback')}]", key_w=18)
+        if wm_backend.config_path():
+            ui_kv("WM config", wm_backend.config_path(), f"[{c_ok('present') if os.path.isfile(wm_backend.config_path()) else c_warn('missing')}]", key_w=18)
     if b_managed:
         b_badge = c_ok("NC-UI managed")
     elif b_has_files:
@@ -525,3 +584,162 @@ def run_status() -> int:
     ui_kv("Snapshots", str(len(baks)), baks[0] if baks else "none", key_w=18)
     print()
     return 0
+
+
+def run_doctor() -> int:
+    """Cross-distro preflight check for NC-UI runtime, graphics, fonts, and compositor."""
+    import sys
+    from core.compositors import compositor_pack_name, detect_compositor, detect_compositor_version, is_compositor_pack_installed
+
+    os_info = probe.get_os_release()
+    os_id = str(os_info.get("id") or "linux").lower()
+    pm = "pacman" if probe.has_bin("pacman") else ("dnf" if probe.has_bin("dnf") else ("apt" if probe.has_bin("apt-get") else "unknown"))
+    wm_kind = detect_compositor()
+    wm_ver = detect_compositor_version()
+    wm_pack = compositor_pack_name(wm_kind)
+
+    ui_header("NC-CTL DOCTOR", "Cross-Distro Runtime & Session Preflight")
+    ui_section("ENVIRONMENT")
+    ui_kv("Distro", f"{os_info.get('pretty_name', os_id)} ({pm})", "", key_w=18)
+    ui_kv("Python", sys.version.split()[0], f"[{c_ok('OK') if sys.version_info >= (3, 11) else c_warn('need >=3.11')}]", key_w=18)
+    ui_kv("Compositor / WM", wm_ver, f"[{c_ok(wm_kind) if wm_kind != 'generic' else c_warn('generic')}]", key_w=18)
+    if wm_pack:
+        ui_kv("WM Compat Pack", wm_pack, f"[{c_ok('OK') if is_compositor_pack_installed(wm_kind) else c_warn('MISSING')}]", key_w=18)
+    try:
+        from core.bootloaders import bootloader_pack_name, detect_bootloader, is_bootloader_pack_installed
+        bl_info = detect_bootloader()
+        bl_kind = str(bl_info.get("kind") or "none")
+        bl_pack = bootloader_pack_name(bl_kind)
+        ui_kv("Bootloader", str(bl_info.get("display_name") or bl_kind), f"[{c_ok(bl_kind) if bl_kind != 'none' else c_warn('none')}]", key_w=18)
+        if bl_pack:
+            ui_kv("Boot Compat Pack", bl_pack, f"[{c_ok('OK') if is_bootloader_pack_installed(bl_kind) else c_warn('MISSING')}]", key_w=18)
+    except ImportError:
+        pass
+    ui_kv("Default Wallpaper", "nc-matrix", f"[{c_ok('OK') if probe.has_bin('nc-matrix') else c_warn('MISSING')}]", key_w=18)
+
+    ui_section("DEPENDENCIES")
+    missing: list[str] = []
+
+    def _chk(label: str, ok: bool, detail: str, pkg_key: str = "") -> None:
+        ui_kv(label, detail, f"[{c_ok('OK') if ok else c_warn('MISSING')}]", key_w=18)
+        if not ok and pkg_key:
+            missing.append(pkg_key)
+
+    has_gtk = False
+    has_layer = False
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gtk  # noqa: F401
+        has_gtk = True
+        try:
+            gi.require_version("GtkLayerShell", "0.1")
+            from gi.repository import GtkLayerShell  # noqa: F401
+            has_layer = True
+        except Exception:
+            pass
+    except Exception:
+        pass
+    _chk("GTK3 / PyGObject", has_gtk, "gi + Gtk 3.0", "gtk")
+    if os.environ.get("WAYLAND_DISPLAY") or wm_kind in ("niri", "hyprland", "sway", "river", "qtile", "wayfire", "labwc"):
+        _chk("gtk-layer-shell", has_layer, "Wayland bar & popups", "layer")
+    else:
+        ui_kv("gtk-layer-shell", "Wayland-only (X11 session)", f"[{c_ok('OK') if has_layer else c_dim('optional')}]", key_w=18)
+
+    has_cairo = False
+    try:
+        import cairo  # noqa: F401
+        has_cairo = True
+    except Exception:
+        pass
+    _chk("PyCairo", has_cairo, "Cairo surface renderer", "cairo")
+
+    dri_nodes = sorted(os.listdir("/dev/dri")) if os.path.isdir("/dev/dri") else []
+    _chk("DRM / GPU", any(n.startswith("card") for n in dri_nodes), ", ".join(dri_nodes) or "no /dev/dri", "drm")
+
+    bundled_font = find_package_file("assets", "fonts", "SymbolsNerdFont-Regular.ttf")
+    _chk("Nerd Font icons", bool(bundled_font) or probe.has_nerd_font(), "bundled" if bundled_font else ("system" if probe.has_nerd_font() else "not found"), "")
+
+    has_pil = False
+    try:
+        import PIL  # noqa: F401
+        has_pil = True
+    except Exception:
+        pass
+    _chk("Pillow (PIL)", has_pil, "image/wallpaper decoding", "pil")
+
+    has_vterm = False
+    try:
+        import ctypes
+        ctypes.CDLL("libvterm.so.0")
+        has_vterm = True
+    except Exception:
+        pass
+    _chk("libvterm", has_vterm, "embedded TUI widget", "vterm")
+    _chk("tmux", probe.has_bin("tmux"), "embedded TUI & AI lanes", "tmux")
+    _chk("NetworkManager", probe.has_bin("nmcli"), "nmcli", "nm")
+    _chk("PipeWire / Pulse", probe.has_bin("pactl"), "pactl", "audio")
+    _chk("iproute2 / jq", probe.has_bin("ip") and probe.has_bin("jq"), "ip + jq", "nettools")
+
+    ui_section("OPTIONAL MODULES")
+    opt_checks = [
+        ("Firewall (nft)", probe.has_bin("nft"), "nftables"),
+        ("Printers (CUPS)", probe.has_bin("lpstat"), "cups"),
+        ("UPS (NUT)", probe.has_bin("upsc"), "nut"),
+        ("Disk SMART/NVMe", probe.has_bin("smartctl") or probe.has_bin("nvme"), "disks"),
+        ("Sensors", probe.has_bin("sensors"), "sensors"),
+        ("Bluetooth", probe.has_bin("bluetoothctl"), "bt"),
+        ("Media (playerctl)", probe.has_bin("playerctl"), "media"),
+        ("Sandbox (bwrap)", probe.has_bin("bwrap"), "bwrap"),
+        ("LVM / LUKS", probe.has_bin("lvs") and probe.has_bin("cryptsetup"), "resilience"),
+        ("Video (ffmpeg)", probe.has_bin("ffmpeg"), "ffmpeg"),
+    ]
+    opt_missing: list[str] = []
+    for label, ok_o, key_o in opt_checks:
+        ui_kv(label, "available" if ok_o else "not installed", f"[{c_ok('OK') if ok_o else c_dim('opt')}]", key_w=18)
+        if not ok_o:
+            opt_missing.append(key_o)
+
+    pkg_map = {
+        "pacman": {
+            "gtk": "gtk3 python-gobject", "layer": "gtk-layer-shell", "cairo": "python-cairo",
+            "pil": "python-pillow", "vterm": "libvterm", "tmux": "tmux",
+            "nm": "networkmanager", "audio": "pipewire pipewire-pulse libpulse", "nettools": "iproute2 iputils jq",
+            "nftables": "nftables", "cups": "cups cups-filters", "nut": "nut",
+            "disks": "smartmontools nvme-cli", "sensors": "lm_sensors", "bt": "bluez-utils",
+            "media": "playerctl", "bwrap": "bubblewrap", "resilience": "lvm2 cryptsetup parted gptfdisk", "ffmpeg": "ffmpeg",
+        },
+        "apt": {
+            "gtk": "python3-gi gir1.2-gtk-3.0", "layer": "gir1.2-gtklayershell-0.1", "cairo": "python3-cairo python3-gi-cairo",
+            "pil": "python3-pil", "vterm": "libvterm0", "tmux": "tmux",
+            "nm": "network-manager", "audio": "pipewire pipewire-pulse pulseaudio-utils", "nettools": "iproute2 iputils-ping jq",
+            "nftables": "nftables", "cups": "cups cups-filters", "nut": "nut-client",
+            "disks": "smartmontools nvme-cli", "sensors": "lm-sensors", "bt": "bluez",
+            "media": "playerctl", "bwrap": "bubblewrap", "resilience": "lvm2 cryptsetup parted gdisk", "ffmpeg": "ffmpeg",
+        },
+        "dnf": {
+            "gtk": "gtk3 python3-gobject", "layer": "gtk-layer-shell", "cairo": "python3-cairo",
+            "pil": "python3-pillow", "vterm": "libvterm", "tmux": "tmux",
+            "nm": "NetworkManager", "audio": "pipewire pipewire-pulseaudio pulseaudio-utils", "nettools": "iproute iputils jq",
+            "nftables": "nftables", "cups": "cups cups-filters", "nut": "nut-client",
+            "disks": "smartmontools nvme-cli", "sensors": "lm_sensors", "bt": "bluez",
+            "media": "playerctl", "bwrap": "bubblewrap", "resilience": "lvm2 cryptsetup parted gdisk", "ffmpeg": "ffmpeg-free",
+        },
+    }
+    install_prefix = {"pacman": "sudo pacman -S --needed", "apt": "sudo apt-get install -y", "dnf": "sudo dnf install -y"}.get(pm, "")
+    if missing:
+        pkgs = " ".join(pkg_map.get(pm, {}).get(k, "") for k in missing).strip()
+        if pkgs and install_prefix:
+            ui_section("SUGGESTED FIX (CORE)")
+            msg_info(f"Install missing core packages: {c_intent(f'{install_prefix} {pkgs}')}")
+        if "drm" in missing and os_id == "debian":
+            msg_warn("Debian cloud kernel lacks virtio-gpu DRM; install `linux-image-amd64`.")
+    else:
+        ui_section("SUMMARY")
+        msg_ok("All core NC-UI prerequisites are satisfied.")
+    if opt_missing and install_prefix:
+        opkgs = " ".join(pkg_map.get(pm, {}).get(k, "") for k in opt_missing).strip()
+        if opkgs:
+            msg_info(f"Optional extras: {c_dim(f'{install_prefix} {opkgs}')}")
+    print()
+    return 0 if not missing else 1

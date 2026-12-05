@@ -952,6 +952,54 @@ collect_and_write_status() {
         fi
     fi
 
+    local bl_kind="none" bl_conf="" bl_has_rec="0"
+    local grub_cfg="" refind_conf="" sd_conf=""
+    if [[ -f /boot/grub2/grub.cfg ]]; then
+        grub_cfg="/boot/grub2/grub.cfg"
+    elif [[ -f /boot/grub/grub.cfg ]]; then
+        grub_cfg="/boot/grub/grub.cfg"
+    fi
+    local rf_c
+    for rf_c in "${TARGET_MNT}/EFI/refind/refind.conf" "${TARGET_MNT}/EFI/BOOT/refind.conf" /efi/EFI/refind/refind.conf /boot/efi/EFI/refind/refind.conf /boot/EFI/refind/refind.conf; do
+        if [[ -f "$rf_c" ]]; then
+            refind_conf="$rf_c"
+            break
+        fi
+    done
+    local sd_c
+    for sd_c in "${TARGET_MNT}/loader/loader.conf" /efi/loader/loader.conf /boot/loader/loader.conf; do
+        if [[ -f "$sd_c" ]]; then
+            sd_conf="$sd_c"
+            break
+        fi
+    done
+    if [[ -n "$limine_conf" ]]; then
+        bl_kind="limine"
+        bl_conf="$limine_conf"
+        bl_has_rec="${LIMINE_HAS_RECOVERY}"
+    elif [[ -n "$refind_conf" ]]; then
+        bl_kind="refind"
+        bl_conf="$refind_conf"
+        if grep -qE "NC-UI - RAM Recovery|${CFG_UKI_NAME}" "$refind_conf" 2>/dev/null; then
+            bl_has_rec="1"
+        fi
+    elif [[ -n "$sd_conf" ]]; then
+        bl_kind="systemd"
+        bl_conf="$sd_conf"
+        local sd_root="${sd_conf%/loader/loader.conf}"
+        if [[ -f "${sd_root}/loader/entries/nc-rescue.conf" ]]; then
+            bl_has_rec="1"
+        fi
+    elif [[ -n "$grub_cfg" || -f /etc/default/grub ]]; then
+        bl_kind="grub"
+        bl_conf="${grub_cfg:-/etc/default/grub}"
+        if [[ -x /etc/grub.d/41_ncui_rescue ]] && [[ -z "$grub_cfg" || -n "$(grep -F 'NC-UI - RAM Recovery' "$grub_cfg" 2>/dev/null || true)" ]]; then
+            bl_has_rec="1"
+        elif [[ -n "$grub_cfg" ]] && grep -qE "NC-UI - RAM Recovery|${CFG_UKI_NAME}" "$grub_cfg" 2>/dev/null; then
+            bl_has_rec="1"
+        fi
+    fi
+
     local nc_recovery_img=0 origin_host=""
     if [[ -r "$RECOVERY_ORIGIN_FILE" ]]; then
         nc_recovery_img="$(awk -F'=' '/^NC_RECOVERY_IMAGE=/ {gsub(/["[:space:]]/, "", $2); print $2; exit}' "$RECOVERY_ORIGIN_FILE" 2>/dev/null || echo 0)"
@@ -1025,6 +1073,9 @@ LIMINE_ENTRIES="${LIMINE_ENTRIES}"
 LIMINE_WALLPAPER_REL="${lim_wp_rel}"
 LIMINE_WALLPAPER_CACHE="${lim_wp_cache}"
 LIMINE_ESP_IMAGES="${lim_esp_imgs}"
+BOOTLOADER_KIND="${bl_kind}"
+BOOTLOADER_CONF_PATH="${bl_conf}"
+BOOTLOADER_HAS_RECOVERY="${bl_has_rec}"
 SIGN_SBCTL="${CFG_SIGN_SBCTL}"
 GOLDEN_SUBDIR="${CFG_GOLDEN_SUBDIR}"
 UPDATED_AT="${updated_at}"
@@ -1097,6 +1148,105 @@ efi /EFI/Linux/${CFG_UKI_NAME}
 EOF
     chmod 0644 "${entry_file}.tmp.$$" 2>/dev/null || true
     mv -f "${entry_file}.tmp.$$" "$entry_file"
+}
+
+ensure_grub_recovery_entry() {
+    local has_grub=0
+    [[ -d /etc/grub.d || -f /boot/grub/grub.cfg || -f /boot/grub2/grub.cfg ]] && has_grub=1
+    command -v grub-mkconfig >/dev/null 2>&1 && has_grub=1
+    command -v grub2-mkconfig >/dev/null 2>&1 && has_grub=1
+    (( has_grub == 1 )) || return 0
+
+    local gcfg="" mkcmd="" chkcmd=""
+    if command -v grub2-mkconfig >/dev/null 2>&1; then
+        mkcmd="grub2-mkconfig"
+        command -v grub2-script-check >/dev/null 2>&1 && chkcmd="grub2-script-check"
+    elif command -v grub-mkconfig >/dev/null 2>&1; then
+        mkcmd="grub-mkconfig"
+        command -v grub-script-check >/dev/null 2>&1 && chkcmd="grub-script-check"
+    fi
+
+    # Never target Fedora's 3-line ESP stub (/boot/efi/EFI/fedora/grub.cfg)
+    if [[ -f /boot/grub2/grub.cfg || -d /boot/grub2 ]] || [[ "$mkcmd" == "grub2-mkconfig" ]]; then
+        gcfg="/boot/grub2/grub.cfg"
+    elif [[ -f /boot/grub/grub.cfg || -d /boot/grub ]] || [[ "$mkcmd" == "grub-mkconfig" ]]; then
+        gcfg="/boot/grub/grub.cfg"
+    fi
+
+    if [[ -d /etc/grub.d ]]; then
+        local script="/etc/grub.d/41_ncui_rescue"
+        cat > "${script}.tmp.$$" <<EOF
+#!/bin/sh
+# Managed by NC-UI Resilience (nc-rescue)
+exec tail -n +4 \$0
+menuentry "NC-UI - RAM Recovery" {
+    insmod part_gpt
+    insmod fat
+    search --no-floppy --file --set=root /EFI/Linux/${CFG_UKI_NAME}
+    chainloader /EFI/Linux/${CFG_UKI_NAME}
+}
+EOF
+        chmod 0755 "${script}.tmp.$$" 2>/dev/null || true
+        mv -f "${script}.tmp.$$" "$script"
+    fi
+
+    if [[ -n "$mkcmd" && -n "$gcfg" ]]; then
+        mkdir -p "$(dirname "$gcfg")"
+        local bak="${STATE_DIR}/boot-backups/grub.cfg.ncui.bak"
+        mkdir -p "${STATE_DIR}/boot-backups"
+        [[ -f "$gcfg" ]] && cp -f "$gcfg" "$bak" 2>/dev/null || true
+        local tmp_g="${gcfg}.ncui.tmp.$$"
+        if "$mkcmd" -o "$tmp_g" >/dev/null 2>&1 && [[ -s "$tmp_g" ]]; then
+            if [[ -z "$chkcmd" ]] || "$chkcmd" "$tmp_g" >/dev/null 2>&1; then
+                chmod 0600 "$tmp_g" 2>/dev/null || true
+                mv -f "$tmp_g" "$gcfg"
+            else
+                rm -f "$tmp_g" 2>/dev/null || true
+                msg_warn "GRUB script check failed; preserved existing ${gcfg}."
+            fi
+        else
+            rm -f "$tmp_g" 2>/dev/null || true
+            msg_warn "${mkcmd} failed; preserved existing ${gcfg}."
+        fi
+    fi
+}
+
+ensure_refind_recovery_entry() {
+    local rconf="" c
+    for c in "${TARGET_MNT}/EFI/refind/refind.conf" "${TARGET_MNT}/EFI/BOOT/refind.conf" /efi/EFI/refind/refind.conf /boot/efi/EFI/refind/refind.conf /boot/EFI/refind/refind.conf; do
+        if [[ -f "$c" ]]; then
+            rconf="$c"
+            break
+        fi
+    done
+    [[ -n "$rconf" ]] || return 0
+
+    mkdir -p "${STATE_DIR}/boot-backups"
+    cp -f "$rconf" "${STATE_DIR}/boot-backups/refind.conf.ncui.bak" 2>/dev/null || true
+    local tmp_r="${rconf}.ncui.tmp.$$"
+    awk '
+        /^# >>> NC-UI RESCUE BEGIN/ { skip=1; next }
+        /^# <<< NC-UI RESCUE END/ { skip=0; next }
+        !skip { print }
+    ' "$rconf" > "$tmp_r"
+    cat >> "$tmp_r" <<EOF
+
+# >>> NC-UI RESCUE BEGIN
+menuentry "NC-UI - RAM Recovery" {
+    loader /EFI/Linux/${CFG_UKI_NAME}
+}
+# <<< NC-UI RESCUE END
+EOF
+    chmod --reference="$rconf" "$tmp_r" 2>/dev/null || chmod 0644 "$tmp_r"
+    chown --reference="$rconf" "$tmp_r" 2>/dev/null || true
+    mv -f "$tmp_r" "$rconf"
+}
+
+ensure_all_bootloader_recovery_entries() {
+    ensure_limine_recovery_entry
+    ensure_sdboot_recovery_entry
+    ensure_grub_recovery_entry
+    ensure_refind_recovery_entry
 }
 
 _generate_uki_image() {
@@ -1177,8 +1327,7 @@ build_uki_from_rootfs() {
     if [[ "$CFG_SIGN_SBCTL" == "true" ]] && command -v sbctl >/dev/null 2>&1 && [[ -d /var/lib/sbctl/keys || -d /usr/share/secureboot/keys ]]; then
         sbctl sign -s "$cur_uki" >/dev/null 2>&1 || true
     fi
-    ensure_limine_recovery_entry
-    ensure_sdboot_recovery_entry
+    ensure_all_bootloader_recovery_entries
     sync
     COMMIT_COMPLETED=1
     msg_ok "Recovery UKI ready: ${cur_uki}"
@@ -1243,8 +1392,7 @@ build_uki_standalone() {
     if [[ "$CFG_SIGN_SBCTL" == "true" ]] && command -v sbctl >/dev/null 2>&1 && [[ -d /var/lib/sbctl/keys || -d /usr/share/secureboot/keys ]]; then
         sbctl sign -s "$cur_uki" >/dev/null 2>&1 || true
     fi
-    ensure_limine_recovery_entry
-    ensure_sdboot_recovery_entry
+    ensure_all_bootloader_recovery_entries
     sync
     mkdir -p "$(dirname "$UKI_STATE_FILE")"
     compute_uki_fingerprint > "$UKI_STATE_FILE"
@@ -1541,6 +1689,16 @@ do_register_limine() {
     sync
     collect_and_write_status >/dev/null
     msg_ok "REGISTER_LIMINE_OK|${CFG_UKI_NAME}"
+    return 0
+}
+
+do_register_boot() {
+    load_rescue_config
+    resolve_esp_mnt 1 || { msg_err "Unable to mount ESP read-write."; exit 1; }
+    ensure_all_bootloader_recovery_entries
+    sync
+    collect_and_write_status >/dev/null
+    msg_ok "REGISTER_BOOT_OK|${CFG_UKI_NAME}"
     return 0
 }
 
@@ -3653,6 +3811,10 @@ case "$ACTION" in
     limine-wallpaper-stdin)
         require_root
         do_limine_wallpaper_stdin
+        ;;
+    register-boot)
+        require_root
+        do_register_boot
         ;;
     register-limine)
         require_root

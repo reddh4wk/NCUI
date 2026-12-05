@@ -24,6 +24,11 @@ from core.config import (
     CONFIG,
     THEME,
     get_box_opacity,
+    get_effective_bar_metrics,
+    get_effective_card_spacing,
+    get_effective_font_size_pt,
+    get_effective_layout_margins,
+    get_effective_ui_scale,
     get_esc_returns_to_bar,
     get_hover_help_style,
     get_hover_tooltip_delay,
@@ -39,6 +44,7 @@ from core.config import (
     get_layout_margins,
     resolve_bar_file,
     strip_jsonc_comments,
+    update_active_display_metrics,
     _parse_rgba_components,
 )
 from core.completion import search_control_center
@@ -116,6 +122,7 @@ DEFAULT_PANEL_TO_BAR_MODULE = {
     "ups": "custom/ups",
     "kb_layout": "custom/kb_layout",
     "storage": "custom/storage",
+    "disk_sync": "custom/disk_sync",
     "w365": "custom/w365",
     "ai": "custom/ai",
 }
@@ -214,7 +221,6 @@ class ShellWindow(Gtk.Window):
         self._cc_push_released = False
         self._prev_niri_win_id = probe.get_niri_active_window_id() if self.mode == "settings" else None
 
-        self.bar_look = get_bar_look()
         self.geom = THEME["geometry"]
         self.colors = THEME["colors"]
         self.typo = THEME["typography"]
@@ -224,13 +230,15 @@ class ShellWindow(Gtk.Window):
         if visual and screen.is_composited():
             self.set_visual(visual)
 
+        self._resolve_target_monitor()
+        self.bar_look = get_bar_look()
         self.nav_canvas = Canvas(total_cols=SIDEBAR_ICON_COLS)
 
         if self.mode == "settings":
             cc_cols = self._compute_cc_content_cols()
             self.content_canvas = Canvas(total_cols=cc_cols)
         else:
-            self.content_canvas = Canvas(total_cols=self.panel.get_cols())
+            self.content_canvas = Canvas(total_cols=self.panel.get_cols(), is_popup=True)
 
         self._bar_pango_layout = self._create_bar_pango_layout()
 
@@ -335,7 +343,7 @@ class ShellWindow(Gtk.Window):
         return self._ink_insets
 
     def _get_inner_box_margins(self) -> tuple[int, int, int, int, int]:
-        inner_pad, _ = get_layout_margins()
+        inner_pad, _ = get_effective_layout_margins()
         bw = int(self.geom.get("window_border_width", 1))
         s_left, s_right, s_top_hdr, s_bot = self._get_box_ink_insets()
         m_left = max(bw, bw + inner_pad - s_left)
@@ -352,12 +360,12 @@ class ShellWindow(Gtk.Window):
         (Sidebar, flush EmbeddedTuiWidget, AsciiCard with cairo_close_bottom) so it aligns
         pixel-for-pixel with Pango NC-Boxes and respects `inner_pad`."""
         _ml, _mr, _mt, m_bot, _gap = self._get_inner_box_margins()
-        inner_pad, _ = get_layout_margins()
+        inner_pad, _ = get_effective_layout_margins()
         bw = int(self.geom.get("window_border_width", 1))
         return max(0, bw + inner_pad - m_bot)
 
     def _get_popup_margins(self) -> tuple[int, int, int, int]:
-        pad = int(self.geom.get("panel_padding", 10))
+        pad, _ = get_effective_layout_margins()
         bw = int(self.geom.get("window_border_width", 1))
         s_left, _s_right, s_top_hdr, s_bot = self._get_box_ink_insets()
         m_left = m_right = pad
@@ -382,14 +390,25 @@ class ShellWindow(Gtk.Window):
         return m_left + nav_w_px + hbox_gap + right_w_px + m_right
 
     def _compute_cc_content_cols(self) -> int:
-        cfg_w = int(CONFIG.get("control_center", {}).get("width_px", 960))
+        cfg_w = int(CONFIG.get("control_center", {}).get("width_px", 960) or 960)
+        # Column-first invariant calibrated at canonical 12pt Courier (10px/col, ~100px sidebar+chrome):
+        # 840 -> 74c, 960 -> 86c, 1120 -> 102c. Window width adapts to cell size; columns stay constant!
+        nominal_cols = max(64, min(124, int(round((cfg_w - 100.0) / 10.0))))
         _mon, mon_w, _mon_h = self._resolve_target_monitor()
-        _, outer_mar = get_layout_margins()
-        eff_w = min(cfg_w, max(640, mon_w - (2 * outer_mar)))
+        _, outer_mar = get_effective_layout_margins()
         m_left, m_right, _m_top, _m_bot, hbox_gap = self._get_inner_box_margins()
+        self.nav_canvas.sync_theme()
+        self.nav_canvas.set_cols(SIDEBAR_ICON_COLS)
         nav_w_px = int(round(self.nav_canvas.total_px))
-        avail_px = max(320.0, float(eff_w - m_left - m_right - hbox_gap - nav_w_px))
-        return max(44, int(avail_px // self.nav_canvas.char_w))
+        cw = max(1.0, float(self.nav_canvas.char_w))
+        chrome_px = m_left + m_right + hbox_gap + nav_w_px
+
+        hard_win_w = max(480, mon_w - (2 * outer_mar))
+        floor_78_px = int(round(78 * cw + chrome_px))
+        soft_win_w = max(int(mon_w * 0.85), min(hard_win_w, floor_78_px))
+        eff_max_w = min(hard_win_w, soft_win_w)
+        max_cols = max(44, int((eff_max_w - chrome_px) // cw))
+        return min(nominal_cols, max_cols)
 
     def _uses_layer_shell_cc_height(self) -> bool:
         return self.mode == "settings" and HAS_LAYER_SHELL and os.environ.get("NC_UI_OFFSCREEN") != "1"
@@ -400,7 +419,7 @@ class ShellWindow(Gtk.Window):
         _mon, _mon_w, mon_h = self._resolve_target_monitor()
         if os.environ.get("NC_UI_OFFSCREEN") == "1" and not os.environ.get("NC_SHOT_MON_H") and mon_h < 1200:
             mon_h = 1440
-        _, outer_mar = get_layout_margins()
+        _, outer_mar = get_effective_layout_margins()
         bar_top = int(self.bar_look.get("top", 30 + outer_mar))
         return max(320, mon_h - bar_top - outer_mar - outer_mar)
 
@@ -408,7 +427,7 @@ class ShellWindow(Gtk.Window):
         _mon, mon_w, mon_h = self._resolve_target_monitor()
         if os.environ.get("NC_UI_OFFSCREEN") == "1" and not os.environ.get("NC_SHOT_MON_H") and mon_h < 1200:
             mon_h = 1440
-        _, outer_mar = get_layout_margins()
+        _, outer_mar = get_effective_layout_margins()
         bar_top = int(self.bar_look.get("top", 30 + outer_mar))
         _ml, _mr, m_top, m_bot = self._get_popup_margins()
         max_win_w = max(380, mon_w - (2 * outer_mar))
@@ -450,7 +469,7 @@ class ShellWindow(Gtk.Window):
             std_row_h = max(12, int(round(c.measure_line_height(sample_r) / Pango.SCALE)))
             c._std_row_h_px = std_row_h
         base_h = int(c.base_row_h_px)
-        spacing = int(self.geom.get("card_spacing", 4))
+        spacing = get_effective_card_spacing()
         hdr_h = (2 * base_h) + (3 * std_row_h)
         if self.header_listbox is not None and self.header_listbox.get_children():
             hdr_ch = self.header_listbox.get_children()[0]
@@ -529,21 +548,12 @@ class ShellWindow(Gtk.Window):
         return self.prompt_bar.action_id
 
     def _create_bar_pango_layout(self) -> Pango.Layout:
-        bar_font_px = 13.0
-        bar_css = resolve_bar_file("style.css")
-        if bar_css and os.path.exists(bar_css):
-            try:
-                with open(bar_css, "r", encoding="utf-8") as f:
-                    m = re.search(r"font-size\s*:\s*(\d+(?:\.\d+)?)px", f.read())
-                    if m:
-                        bar_font_px = float(m.group(1))
-            except Exception:
-                pass
+        bar_font_px = float(get_effective_bar_metrics()["font_px"])
         screen = Gdk.Screen.get_default()
         pctx = Gdk.pango_context_get_for_screen(screen)
         layout = Pango.Layout.new(pctx)
         desc = Pango.FontDescription.from_string(
-            f"{self.typo['font_family']}, Font Awesome 6 Free, Symbols Nerd Font, monospace bold"
+            f"{self.typo['font_family']}, DejaVu Sans Mono, Liberation Mono, monospace, Symbols Nerd Font bold"
         )
         desc.set_absolute_size(int(round(bar_font_px * Pango.SCALE)))
         layout.set_font_description(desc)
@@ -565,8 +575,8 @@ class ShellWindow(Gtk.Window):
     def _total_window_px(self) -> int:
         if self.mode == "settings":
             return self._get_cc_target_width_px()
-        pad = int(self.geom.get("panel_padding", 10)) * 2
-        return int(round(self.content_canvas.total_px + pad))
+        m_left, m_right, _mt, _mb = self._get_popup_margins()
+        return int(round(self.content_canvas.total_px + m_left + m_right))
 
     def _query_niri_context(self) -> dict:
         if self._niri_geom_cache is not None:
@@ -579,7 +589,19 @@ class ShellWindow(Gtk.Window):
             "win_title": "",
             "_left_loaded": False,
         }
-        if probe.has_bin("niri"):
+        try:
+            from core.compositors import create_backend
+            bk = create_backend()
+            outs = bk.get_outputs() or {}
+            foc = bk.get_focused_output()
+            if foc and foc in outs:
+                info = outs[foc]
+                ctx["output_name"] = foc
+                ctx["logical"] = info.get("logical") or {}
+                ctx["model"] = info.get("model")
+        except Exception:
+            pass
+        if not ctx["logical"] and probe.has_bin("niri"):
             ok, out = probe.run_cmd(["niri", "msg", "-j", "focused-output"], timeout=0.4)
             if ok and out:
                 try:
@@ -594,9 +616,23 @@ class ShellWindow(Gtk.Window):
 
     def _ensure_niri_left_metrics(self) -> dict:
         ctx = self._query_niri_context()
-        if ctx.get("_left_loaded") or not probe.has_bin("niri"):
+        if ctx.get("_left_loaded"):
             return ctx
         ctx["_left_loaded"] = True
+        try:
+            from core.compositors import create_backend
+            bk = create_backend()
+            ws_list = bk.get_workspaces(output=ctx["output_name"] or None) or []
+            if ws_list:
+                ctx["ws_count"] = len(ws_list)
+            win = bk.get_active_window(output=ctx["output_name"] or None)
+            if win and getattr(win, "title", ""):
+                ctx["win_title"] = str(win.title)
+                return ctx
+        except Exception:
+            pass
+        if not probe.has_bin("niri"):
+            return ctx
         ok_w, out_w = probe.run_cmd(["niri", "msg", "-j", "workspaces"], timeout=0.4)
         if ok_w and out_w:
             try:
@@ -622,15 +658,38 @@ class ShellWindow(Gtk.Window):
 
     def _resolve_target_monitor(self) -> tuple:
         if os.environ.get("NC_UI_OFFSCREEN") == "1":
+            display = Gdk.Display.get_default()
+            mon = display.get_primary_monitor() if display else None
             ov_w = os.environ.get("NC_SHOT_MON_W", "").strip()
             ov_h = os.environ.get("NC_SHOT_MON_H", "").strip()
             if ov_w.isdigit() and ov_h.isdigit():
-                display = Gdk.Display.get_default()
-                mon = display.get_primary_monitor() if display else None
-                return mon, max(320, int(ov_w)), max(240, int(ov_h))
+                mw, mh = max(320, int(ov_w)), max(240, int(ov_h))
+                w_mm, h_mm = 0, 0
+                ov_mm = os.environ.get("NC_SHOT_MON_MM", "").strip().lower()
+                if "x" in ov_mm:
+                    mm_parts = ov_mm.split("x", 1)
+                    if mm_parts[0].isdigit() and mm_parts[1].isdigit():
+                        w_mm, h_mm = int(mm_parts[0]), int(mm_parts[1])
+                update_active_display_metrics(mw, mh, w_mm, h_mm)
+                return mon, mw, mh
+            update_active_display_metrics(1920, 1080, 0, 0)
+            return mon, 1920, 1440
+
+        def _finish(m_obj, w_val: int, h_val: int) -> tuple:
+            mw = max(320, int(w_val or 1920))
+            mh = max(240, int(h_val or 1080))
+            w_mm = int(m_obj.get_width_mm() or 0) if m_obj is not None and hasattr(m_obj, "get_width_mm") else 0
+            h_mm = int(m_obj.get_height_mm() or 0) if m_obj is not None and hasattr(m_obj, "get_height_mm") else 0
+            conn = str(m_obj.get_connector() or "") if m_obj is not None and hasattr(m_obj, "get_connector") else ""
+            mdl = str(m_obj.get_model() or "") if m_obj is not None and hasattr(m_obj, "get_model") else ""
+            if conn.startswith(("Virtual-", "HEADLESS-")) or "QEMU" in mdl or "Virtual" in mdl:
+                w_mm = h_mm = 0
+            update_active_display_metrics(mw, mh, w_mm, h_mm)
+            return m_obj, mw, mh
+
         if self._forced_monitor is not None:
             g = self._forced_monitor.get_geometry()
-            return self._forced_monitor, max(320, int(g.width)), max(240, int(g.height))
+            return _finish(self._forced_monitor, int(g.width), int(g.height))
         niri_ctx = self._query_niri_context()
         logical = niri_ctx.get("logical") or {}
         niri_w = int(logical.get("width", 0)) if logical.get("width") else 0
@@ -638,12 +697,20 @@ class ShellWindow(Gtk.Window):
         niri_x = logical.get("x")
         niri_y = logical.get("y")
         niri_model = niri_ctx.get("model")
+        out_name = niri_ctx.get("output_name")
 
         display = Gdk.Display.get_default()
         if not display:
-            return None, (niri_w or 1920), (niri_h or 1080)
+            return _finish(None, niri_w or 1920, niri_h or 1080)
 
         n_mons = display.get_n_monitors()
+        if out_name:
+            for i in range(n_mons):
+                mon = display.get_monitor(i)
+                if mon and hasattr(mon, "get_connector") and mon.get_connector() == out_name:
+                    g = mon.get_geometry()
+                    return _finish(mon, niri_w or g.width, niri_h or g.height)
+
         if niri_x is not None and niri_y is not None:
             for i in range(n_mons):
                 mon = display.get_monitor(i)
@@ -651,26 +718,26 @@ class ShellWindow(Gtk.Window):
                     continue
                 g = mon.get_geometry()
                 if g.x == int(niri_x) and g.y == int(niri_y):
-                    return mon, (niri_w or g.width), (niri_h or g.height)
+                    return _finish(mon, niri_w or g.width, niri_h or g.height)
 
         if niri_model:
             for i in range(n_mons):
                 mon = display.get_monitor(i)
                 if mon and mon.get_model() == niri_model:
                     g = mon.get_geometry()
-                    return mon, (niri_w or g.width), (niri_h or g.height)
+                    return _finish(mon, niri_w or g.width, niri_h or g.height)
 
         gdk_win = self.get_window()
         if gdk_win:
             mon = display.get_monitor_at_window(gdk_win)
             if mon:
                 g = mon.get_geometry()
-                return mon, (niri_w or g.width), (niri_h or g.height)
+                return _finish(mon, g.width, g.height)
 
         mon = display.get_primary_monitor() or (display.get_monitor(0) if n_mons > 0 else None)
         mon_w = niri_w or (mon.get_geometry().width if mon else 1920)
         mon_h = niri_h or (mon.get_geometry().height if mon else 1080)
-        return mon, mon_w, mon_h
+        return _finish(mon, mon_w, mon_h)
 
     def _read_bar_layout(self) -> dict:
         if self._bar_layout_cache is not None:
@@ -729,9 +796,12 @@ class ShellWindow(Gtk.Window):
                     info["left"] = data.get("modules-left", []) or []
                     info["center"] = data.get("modules-center", []) or []
                     info["right"] = data.get("modules-right", []) or []
-                    info["spacing"] = int(data.get("spacing", 6))
-                    info["margin_left"] = int(data.get("margin-left", 6))
-                    info["margin_right"] = int(data.get("margin-right", 6))
+                    bm = get_effective_bar_metrics(base_spacing=int(data.get("spacing", 6)))
+                    info["spacing"] = int(bm["spacing"])
+                    info["margin_left"] = int(bm["outer_margin"]) if int(data.get("margin-left", 6)) > 0 else 0
+                    info["margin_right"] = int(bm["outer_margin"]) if int(data.get("margin-right", 6)) > 0 else 0
+                    if bm["density"]:
+                        info["css_box_extra"] = float(bm["css_box_extra"])
                     defs = {k: v for k, v in data.items() if isinstance(v, dict)}
                     info["defs"] = defs
 
@@ -929,8 +999,8 @@ class ShellWindow(Gtk.Window):
         if target_mon is not None:
             GtkLayerShell.set_monitor(self, target_mon)
 
-        _, outer_mar = get_layout_margins()
-        gap_top = outer_mar if self.mode == "settings" else int(self.geom.get("popup_gap_top", outer_mar))
+        _, outer_mar = get_effective_layout_margins()
+        gap_top = outer_mar
         scr_margin = outer_mar
 
         if self.mode == "settings":
@@ -973,7 +1043,7 @@ class ShellWindow(Gtk.Window):
         if not HAS_LAYER_SHELL or self.mode != "settings" or os.environ.get("NC_UI_OFFSCREEN") == "1":
             return
         if get_tiled_push_niri():
-            _, outer_mar = get_layout_margins()
+            _, outer_mar = get_effective_layout_margins()
             _mon, mon_w, _mon_h = self._resolve_target_monitor()
             max_zone = max(640, mon_w - (2 * outer_mar) - 120)
             alloc_w = int(actual_win_w or self.get_allocated_width() or 0)
@@ -995,7 +1065,7 @@ class ShellWindow(Gtk.Window):
             GtkLayerShell.set_monitor(self, target_mon)
 
         win_w = actual_win_w if (actual_win_w and actual_win_w > 40) else self._total_window_px()
-        _, edge_margin = get_layout_margins()
+        _, edge_margin = get_effective_layout_margins()
         max_margin = max(edge_margin, mon_w - win_w - edge_margin)
 
         if self.click_x > 0:
@@ -1180,8 +1250,8 @@ class ShellWindow(Gtk.Window):
         css = f"""
         window {{
             background-color: transparent;
-            font-family: '{self.typo["font_family"]}', 'Font Awesome 6 Free', 'Font Awesome 6 Brands', 'Symbols Nerd Font', monospace;
-            font-size: {self.typo["font_size"]}pt;
+            font-family: '{self.typo["font_family"]}', 'DejaVu Sans Mono', 'Liberation Mono', monospace, 'Symbols Nerd Font';
+            font-size: {get_effective_font_size_pt():g}pt;
             font-weight: {self.typo["font_weight"]};
             font-feature-settings: "liga=0, clig=0, dlig=0, hlig=0";
         }}
@@ -1293,7 +1363,8 @@ class ShellWindow(Gtk.Window):
         self.scrolled_window.set_propagate_natural_width(self.mode != "settings")
         self.scrolled_window.set_propagate_natural_height(self.mode != "settings")
         p_max = self.panel.get_max_height() if hasattr(self.panel, "get_max_height") else None
-        raw_max_h = self._get_cc_target_height_px() if self.mode == "settings" else int(p_max or self.geom["popup_max_height"])
+        scaled_p_max = int(round(float(p_max or self.geom["popup_max_height"]) * max(1.0, get_effective_ui_scale())))
+        raw_max_h = self._get_cc_target_height_px() if self.mode == "settings" else scaled_p_max
         if self.mode == "settings":
             max_h = raw_max_h
         else:
@@ -1390,6 +1461,11 @@ class ShellWindow(Gtk.Window):
 
     def apply_layout_margins(self) -> None:
         self._ink_insets = None
+        self._bar_layout_cache = None
+        self._resolve_target_monitor()
+        self.bar_look = get_bar_look()
+        self._apply_css()
+        self._bar_pango_layout = self._create_bar_pango_layout()
         if self.mode == "settings":
             m_left, m_right, m_top, m_bot, hbox_gap = self._get_inner_box_margins()
             if getattr(self, "outer_vbox", None) is not None:
@@ -1399,7 +1475,6 @@ class ShellWindow(Gtk.Window):
                 self.outer_vbox.set_margin_end(m_right)
             if getattr(self, "main_hbox", None) is not None:
                 self.main_hbox.set_spacing(hbox_gap)
-            self.bar_look = get_bar_look()
             cc_cols = self._compute_cc_content_cols()
             self.content_canvas.set_cols(cc_cols)
             target_w = self._get_cc_target_width_px()
@@ -1409,7 +1484,7 @@ class ShellWindow(Gtk.Window):
             if uses_ls_h:
                 self.resize(target_w, 1)
             if HAS_LAYER_SHELL and os.environ.get("NC_UI_OFFSCREEN") != "1":
-                _, outer_mar = get_layout_margins()
+                _, outer_mar = get_effective_layout_margins()
                 side = str(CONFIG.get("control_center", {}).get("side", "right")).strip().lower()
                 is_left = (side == "left")
                 was_push = (self._last_cc_excl_zone > 0)
@@ -1487,13 +1562,17 @@ class ShellWindow(Gtk.Window):
         self._last_render_sig = None
         self._stable_cols_key = None
         self._stable_cols_val = 0
+        target_mon, _, _ = self._resolve_target_monitor()
+        self.bar_look = get_bar_look()
+        self._apply_css()
+        self._bar_pango_layout = self._create_bar_pango_layout()
         if self.mode == "settings":
             cc_cols = self._compute_cc_content_cols()
             self.content_canvas.set_cols(cc_cols)
         if HAS_LAYER_SHELL and os.environ.get("NC_UI_OFFSCREEN") != "1":
-            target_mon, _, _ = self._resolve_target_monitor()
             if target_mon is not None:
                 GtkLayerShell.set_monitor(self, target_mon)
+        self.apply_layout_margins()
         self.refresh_view()
         if os.environ.get("NC_UI_OFFSCREEN") != "1":
             GLib.timeout_add(180, lambda: self._adjust_scroll_height() and False)
@@ -1749,7 +1828,8 @@ class ShellWindow(Gtk.Window):
         _ml, _mr, m_top, m_bot = self._get_popup_margins()
         p_max = self.panel.get_max_height() if hasattr(self.panel, "get_max_height") else None
         _mw, max_popup_h = self._get_popup_bounds_px()
-        max_h = min(int(p_max or self.geom["popup_max_height"]), max_popup_h)
+        scaled_p_max = int(round(float(p_max or self.geom["popup_max_height"]) * max(1.0, get_effective_ui_scale())))
+        max_h = min(scaled_p_max, max_popup_h)
         self.scrolled_window.set_max_content_height(max_h)
         avail_list_h = max(60, max_h - prompt_h)
         if nat_h > avail_list_h:
@@ -1925,7 +2005,7 @@ class ShellWindow(Gtk.Window):
         )
 
         popup_cols = min(74, max(54, self.content_canvas.total_cols - 6))
-        popup_canvas = Canvas(total_cols=popup_cols)
+        popup_canvas = Canvas(total_cols=popup_cols, is_popup=(self.mode != "settings"))
         ov_box = Box(
             t("control_center.global_search_results", p0=len(results)),
             icon="\uf002",
@@ -2224,12 +2304,14 @@ class ShellWindow(Gtk.Window):
         eff_exp = bool(expanded) and (self.mode == "settings") and bool(entry["verbose"] or entry["diagram"])
         style = get_hover_help_style()
 
+        sc = get_effective_ui_scale()
+        canvas_cap = max(240, int(self.content_canvas.total_px - 16))
         if eff_exp:
-            max_w = min(580, max(460, int(self.content_canvas.total_px * 0.68)))
+            max_w = min(canvas_cap, min(int(round(580 * max(1.0, sc))), max(int(round(420 * sc)), int(self.content_canvas.total_px * 0.68))))
         elif self.mode == "settings":
-            max_w = min(440, max(340, int(self.content_canvas.total_px * 0.52)))
+            max_w = min(canvas_cap, min(int(round(440 * max(1.0, sc))), max(int(round(310 * sc)), int(self.content_canvas.total_px * 0.52))))
         else:
-            max_w = min(380, max(280, int(self.content_canvas.total_px - 20)))
+            max_w = min(canvas_cap, min(int(round(380 * max(1.0, sc))), max(240, int(self.content_canvas.total_px - 20))))
 
         diag_w = None
         if eff_exp and entry["diagram"]:
@@ -2237,7 +2319,7 @@ class ShellWindow(Gtk.Window):
                 entry["diagram"],
                 focus=entry.get("diagram_focus", ""),
                 inset_x=10.0,
-                height_px=110,
+                height_px=int(round(110 * max(0.9, sc))),
             )
 
         ov_card = HoverHelpCard(
@@ -2357,10 +2439,12 @@ class ShellWindow(Gtk.Window):
             hdr_pref = "ERR"
 
         eff_title = str(title or t("common.status")).strip()
+        sc = get_effective_ui_scale()
+        canvas_cap = max(220, int(self.content_canvas.total_px - 16))
         if self.mode == "settings":
-            max_w = min(560, max(360, int(self.content_canvas.total_px * 0.62)))
+            max_w = min(canvas_cap, min(int(round(560 * max(1.0, sc))), max(int(round(320 * sc)), int(self.content_canvas.total_px * 0.62))))
         else:
-            max_w = min(380, max(250, int(self.content_canvas.total_px - 16)))
+            max_w = min(canvas_cap, min(int(round(380 * max(1.0, sc))), max(220, int(self.content_canvas.total_px - 16))))
 
         ov_card = StyledNotifCard(
             style=get_toast_style(),
@@ -2715,9 +2799,10 @@ class ShellWindow(Gtk.Window):
 
         active_sec = getattr(self.panel, "section", self.panel_id)
         bs = str(THEME.get("ascii", {}).get("box_style", "rounded") or "rounded")
-        inner_pad, _ = get_layout_margins()
+        inner_pad, _ = get_effective_layout_margins()
         win_rad = get_effective_window_radius()
-        nav_state = (active_sec, avail_h_px, c_acc, c_brd, c_sec, bs, inner_pad, win_rad, round(get_box_opacity(), 3), get_surface_bg_rgb())
+        eff_sc = round(get_effective_ui_scale(), 3)
+        nav_state = (active_sec, avail_h_px, c_acc, c_brd, c_sec, bs, inner_pad, win_rad, round(get_box_opacity(), 3), get_surface_bg_rgb(), eff_sc)
         if getattr(self, "_last_nav_state", None) == nav_state and self.nav_listbox.get_children():
             self._last_nav_height_px = avail_h_px
             return
@@ -2730,11 +2815,11 @@ class ShellWindow(Gtk.Window):
         nav_items = _get_cc_sections()
         n_items = len(nav_items)
 
-        grid_h_px = max(avail_h_px, n_items * 38)
+        min_cell_h = max(28, int(round(self.nav_canvas.char_h * 1.65)))
+        grid_h_px = max(avail_h_px, n_items * min_cell_h)
         self._nav_cell_height_px = float(grid_h_px) / float(max(1, n_items))
 
         _ml, _mr, m_top, m_bot, _gap = self._get_inner_box_margins()
-        inner_pad, _ = get_layout_margins()
         bw = int(self.geom.get("window_border_width", 1))
         x0 = float(s_left) + 0.5
         x1 = float(nav_w_px - 1 - s_right) + 0.5
@@ -2817,7 +2902,9 @@ class ShellWindow(Gtk.Window):
         active_idx = 0
         nav_cells = []
         span_h = y1 - y0
-        ic_pt = 19800 if self._nav_cell_height_px >= 44.0 else max(13400, int(round(self._nav_cell_height_px * 428)))
+        sc_ic = max(1.0, eff_sc)
+        max_ic_pt = int(round(19800 * sc_ic))
+        ic_pt = max_ic_pt if self._nav_cell_height_px >= (44.0 * sc_ic) else max(12800, min(max_ic_pt, int(round(self._nav_cell_height_px * 428))))
         for idx, (sec_id, ic) in enumerate(nav_items):
             cell_top = y0 + idx * span_h / float(n_items)
             cell_bot = y0 + (idx + 1) * span_h / float(n_items)
@@ -3419,7 +3506,7 @@ class ShellWindow(Gtk.Window):
                 _ml, _mr, m_top, m_bot, _gap = self._get_inner_box_margins()
                 bw = int(self.geom.get("window_border_width", 1))
                 avail_list_h = max(240, self._get_cc_target_height_px() - m_top - m_bot - (2 * bw))
-                spacing = int(self.geom.get("card_spacing", 4))
+                spacing = get_effective_card_spacing()
                 used_px = self._measure_cc_box_px(raw_cards[0]) + (spacing if len(raw_cards) > 1 else 0)
                 for idx_b, b_item in enumerate(raw_cards[1:]):
                     bm_b = b_item.box_model if hasattr(b_item, "box_model") else b_item
@@ -3431,10 +3518,17 @@ class ShellWindow(Gtk.Window):
                     bm_f.min_height_px = target_fill_px
         else:
             is_exp = self.panel.is_expanded
-            pad = int(self.geom.get("panel_padding", 10)) * 2
+            self.content_canvas.sync_theme()
+            m_left, m_right, _mt, _mb = self._get_popup_margins()
+            pad = m_left + m_right
             bw = int(self.geom.get("window_border_width", 1))
+            _mon, mon_w, _mon_h = self._resolve_target_monitor()
             max_popup_w, _ = self._get_popup_bounds_px()
-            max_popup_cols = max(44, int((max_popup_w - pad - (2 * bw)) // self.content_canvas.char_w))
+            cw = max(1.0, float(self.content_canvas.char_w))
+            floor_78_px = int(round(78 * cw + pad + (2 * bw)))
+            soft_popup_w = max(int(mon_w * 0.85), min(max_popup_w, floor_78_px))
+            eff_popup_w = min(max_popup_w, soft_popup_w)
+            max_popup_cols = max(44, int((eff_popup_w - pad - (2 * bw)) // cw))
             base_cols = min(self.panel.get_cols(), max_popup_cols)
             state_key = (self.panel_id, is_exp, max_popup_cols)
             if self._stable_cols_key != state_key:
@@ -3477,7 +3571,7 @@ class ShellWindow(Gtk.Window):
 
         panel_hover = bool(getattr(self.panel, "hover_highlight", True))
         can_select_boxes = panel_hover and (selectable_count > 1)
-        spacing = int(self.geom.get("card_spacing", 4))
+        spacing = get_effective_card_spacing()
 
         if self.mode == "settings" and self.header_listbox is not None and specs:
             hdr_specs = specs[:1]

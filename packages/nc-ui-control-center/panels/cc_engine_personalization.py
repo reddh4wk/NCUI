@@ -78,7 +78,11 @@ from core.config import (
     derive_axis_companions,
     get_bar_bg_opacity_pct,
     get_bar_font_size_px,
+    get_bar_hover_brightness_pct,
+    get_bar_hover_tint_pct,
+    get_bar_icon_size_pct,
     get_bar_pill_opacity_pct,
+    get_bar_popup_icon_size_pct,
     get_bar_sync_color,
     get_bar_sync_opacity,
     get_cache_dir,
@@ -90,6 +94,7 @@ from core.config import (
     is_live_bar_backend,
     is_ncmatrix_available,
     is_rounded_box_style,
+    notify_nc_ai_theme_reload,
     refresh_bar_modules,
     reload_active_bar,
     resolve_ncmatrix_bin,
@@ -101,9 +106,13 @@ from core.config import (
     set_bar_focus_ring_style,
     set_bar_font_size_px,
     set_bar_font_sync_ui,
+    set_bar_hover_brightness_pct,
+    set_bar_hover_tint_pct,
+    set_bar_icon_size_pct,
     set_bar_layout_style,
     set_bar_pill_opacity_pct,
     set_bar_pill_style,
+    set_bar_popup_icon_size_pct,
     set_bar_sync_color,
     set_bar_sync_opacity,
     set_bar_workspace_icon_style,
@@ -117,6 +126,7 @@ from core.config import (
     set_sys_notif_style,
     set_toast_opacity_pct,
     set_toast_style,
+    set_ui_scale_mode,
     set_ui_transparency_pct,
     set_volume_overdrive_style,
     sync_bar_colors_from_theme,
@@ -760,6 +770,7 @@ def _save_theme_file(path: str, theme_dict: dict) -> tuple[bool, str]:
                 lines.append(f"{k} = {_format_toml_value(v)}")
         with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines).rstrip() + "\n")
+        notify_nc_ai_theme_reload()
         return True, t("cc_personalization.saved_theme_to", p0=os.path.basename(path))
     except Exception as e:
         return False, str(e)
@@ -1700,6 +1711,8 @@ def handle_cc_personalization_link(cc_panel, uri: str) -> bool:
         _persist_theme_key("typography", "font_family", f'"{f}"')
         if cc_panel and cc_panel.shell:
             cc_panel.shell._apply_css()
+            if hasattr(cc_panel.shell, "apply_layout_margins"):
+                cc_panel.shell.apply_layout_margins()
         _set_pers_fb(True, t("cc_personalization.font_family_set_to", p0=f))
     elif act.startswith("font_size:"):
         try:
@@ -1710,7 +1723,17 @@ def handle_cc_personalization_link(cc_panel, uri: str) -> bool:
         _persist_theme_key("typography", "font_size", str(sz))
         if cc_panel and cc_panel.shell:
             cc_panel.shell._apply_css()
+            if hasattr(cc_panel.shell, "apply_layout_margins"):
+                cc_panel.shell.apply_layout_margins()
         _set_pers_fb(True, t("cc_personalization.font_size_set_to_pt", p0=sz))
+    elif act.startswith("ui_scale:"):
+        chosen = set_ui_scale_mode(act.split(":", 1)[1])
+        if is_live_bar_backend():
+            reload_active_bar(css_only=False)
+        if cc_panel and cc_panel.shell and hasattr(cc_panel.shell, "apply_layout_margins"):
+            cc_panel.shell.apply_layout_margins()
+        disp_lbl = t("cc_personalization.ui_scale_auto") if chosen == "auto" else f"{chosen}%"
+        _set_pers_fb(True, t("cc_personalization.fb_ui_scale", p0=disp_lbl))
     elif act == "font_pick_open":
         if not cc_panel or not cc_panel.shell:
             return False
@@ -1988,6 +2011,36 @@ def handle_cc_personalization_link(cc_panel, uri: str) -> bool:
         if cc_panel:
             cc_panel.request_throttled_refresh()
         return True
+    elif act.startswith("bar_hover_bright:") or act.startswith("bar_hover_bright_scroll:"):
+        if act.startswith("bar_hover_bright:"):
+            try:
+                pct = max(0, min(100, int(round(float(act.split(":", 1)[1])))))
+            except (TypeError, ValueError):
+                return False
+        else:
+            step = 5 if act.rsplit(":", 1)[1] == "up" else -5
+            pct = max(0, min(100, get_bar_hover_brightness_pct() + step))
+        set_bar_hover_brightness_pct(pct)
+        if is_live_bar_backend():
+            probe.enqueue_latest("ncbar_css_only", lambda: reload_active_bar(css_only=True), debounce_ms=40)
+        if cc_panel:
+            cc_panel.request_throttled_refresh()
+        return True
+    elif act.startswith("bar_hover_tint:") or act.startswith("bar_hover_tint_scroll:"):
+        if act.startswith("bar_hover_tint:"):
+            try:
+                pct = max(0, min(100, int(round(float(act.split(":", 1)[1])))))
+            except (TypeError, ValueError):
+                return False
+        else:
+            step = 5 if act.rsplit(":", 1)[1] == "up" else -5
+            pct = max(0, min(100, get_bar_hover_tint_pct() + step))
+        set_bar_hover_tint_pct(pct)
+        if is_live_bar_backend():
+            probe.enqueue_latest("ncbar_css_only", lambda: reload_active_bar(css_only=True), debounce_ms=40)
+        if cc_panel:
+            cc_panel.request_throttled_refresh()
+        return True
     elif act.startswith("bar_font_sync:"):
         val = (act.split(":", 1)[1].strip() == "1")
         set_bar_font_sync_ui(val)
@@ -2001,6 +2054,34 @@ def handle_cc_personalization_link(cc_panel, uri: str) -> bool:
         set_bar_font_size_px(px)
         if is_live_bar_backend():
             reload_active_bar(css_only=True)
+    elif act.startswith("bar_icon_size:") or act.startswith("bar_icon_size_scroll:"):
+        if act.startswith("bar_icon_size:"):
+            try:
+                pct = max(70, min(160, int(round(float(act.split(":", 1)[1])))))
+            except (TypeError, ValueError):
+                return False
+        else:
+            step = 5 if act.rsplit(":", 1)[1] == "up" else -5
+            pct = max(70, min(160, get_bar_icon_size_pct() + step))
+        set_bar_icon_size_pct(pct)
+        if is_live_bar_backend():
+            probe.enqueue_latest("ncbar_css_only", lambda: reload_active_bar(css_only=True), debounce_ms=40)
+        if cc_panel:
+            cc_panel.request_throttled_refresh()
+        return True
+    elif act.startswith("bar_popup_icon_size:") or act.startswith("bar_popup_icon_size_scroll:"):
+        if act.startswith("bar_popup_icon_size:"):
+            try:
+                pct = max(70, min(160, int(round(float(act.split(":", 1)[1])))))
+            except (TypeError, ValueError):
+                return False
+        else:
+            step = 5 if act.rsplit(":", 1)[1] == "up" else -5
+            pct = max(70, min(160, get_bar_popup_icon_size_pct() + step))
+        set_bar_popup_icon_size_pct(pct)
+        if cc_panel:
+            cc_panel.request_throttled_refresh()
+        return True
     elif act.startswith("bar_focus_ring:"):
         ring = act.split(":", 1)[1].strip().lower()
         if ring not in ("glow", "border", "solid"):

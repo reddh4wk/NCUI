@@ -99,6 +99,13 @@ NC_DEPS_CORE=(
 )
 
 NC_OPTDEPS_CORE=(
+    'nc-wm-niri: Niri Wayland compositor compatibility pack (IPC, KDL input/monitors/shortcuts/theme)'
+    'nc-wm-sway: Sway Wayland compositor compatibility pack (i3-ipc, outputs, input, shortcuts, theme)'
+    'nc-wm-hyprland: Hyprland Wayland compositor compatibility pack (socket IPC, monitors, input, theme)'
+    'nc-wm-river: River Wayland compositor compatibility pack (riverctl tags, input, rules, theme)'
+    'nc-wm-qtile: Qtile Wayland compositor compatibility pack (cmd-obj groups/windows & input config)'
+    'nc-wm-wayfire: Wayfire Wayland compositor compatibility pack (live wayfire.ini input/outputs/autostart)'
+    'nc-wm-labwc: Labwc Wayland compositor compatibility pack (rc.xml/environment/autostart & reconfigure)'
     'swaybg: fallback lightweight static Wayland wallpaper backend'          # `swaybg` in `core/wallpaper.py` — OPZIONALE: motore alternativo a `awww`
     'mpvpaper: alternative Wayland video wallpaper backend'                   # `mpvpaper` in `core/wallpaper.py` — OPZIONALE: backend video alternativo a `nc-video-wallpaper`
     'otf-font-awesome: extra icon glyph coverage'                            # Font Awesome in `ui/canvas.py` — OPZIONALE: fallback glifi se non già coperti da Nerd Font Symbols
@@ -110,7 +117,6 @@ NC_OPTDEPS_CORE=(
 # ------------------------------------------------------------------------------
 NC_DEPS_CONTROL_CENTER=(
     'nc-ui-core'       # Runtime, UI kit, privilegi e state — OBBLIGATORIA
-    'niri'             # Compositor Wayland `niri msg` in `cc_engine_apps/ecosystem/input/display/cursors` — OBBLIGATORIA: integrazione nativa del Control Center
     'networkmanager'   # `nmcli` in `cc_network_*` / `cc_engine_network.py` — OBBLIGATORIA: gestione interfacce, Wi-Fi e profili VPN
     'pipewire'         # `pw-metadata` in `cc_engine_sound.py` e `cc_sound_mixer.py` — OBBLIGATORIA: controllo PipeWire
     'wireplumber'      # `wpctl` in `cc_input_keyboard.py` e gestione sessione audio — OBBLIGATORIA: controllo device/volumi PipeWire
@@ -122,6 +128,7 @@ NC_DEPS_CONTROL_CENTER=(
 )
 
 NC_OPTDEPS_CONTROL_CENTER=(
+    'niri: native Niri Wayland compositor IPC integration (workspaces, monitors, hotkeys)'   # `niri msg` — OPZIONALE: altri compositor (Hyprland/Sway/River/i3/Awesome) supportati via core/compositors
     'pipewire-audio: PipeWire pw-play sound test playback'                                    # `pw-play` in `cc_engine_sound.py` — OPZIONALE: riproduzione suoni test
     'alsa-utils: speaker-test multi-channel audio verification'                               # `speaker-test` in `cc_engine_sound.py` — OPZIONALE: test canali altoparlanti
     'easyeffects: audio DSP effects toggle and presets in Sound panel'                        # `easyeffects` in `cc_sound_output.py` — OPZIONALE: DSP audio avanzato
@@ -164,6 +171,8 @@ NC_OPTDEPS_CONTROL_CENTER=(
     'ffmpeg: thumbnail extraction and media probing in Wallpaper editor'                      # `ffmpeg` / `ffprobe` in `cc_engine_personalization_media.py` — OPZIONALE: anteprima media animati
     'paru: AUR updates and printer driver installation via paru'                              # `paru` in `cc_engine_updates.py` / `probe.py` — OPZIONALE: AUR helper facoltativo
     'yay: alternative AUR helper support'                                                     # `yay` in `core/probe.py` — OPZIONALE: AUR helper alternativo
+    'ntfsprogs: NTFS USB formatting, labeling and repair in Power -> Disks'                   # `mkfs.ntfs`, `ntfslabel`, `ntfsfix` in `cc_engine_disks.py` / `nc-disks` — OPZIONALE: formattazione ed etichetta USB NTFS
+    'exfatprogs: exFAT USB formatting and labeling in Power -> Disks'                         # `mkfs.exfat`, `exfatlabel` in `cc_engine_disks.py` / `nc-disks` — OPZIONALE: formattazione USB exFAT
 )
 
 # ------------------------------------------------------------------------------
@@ -257,8 +266,12 @@ NC_DEPS_BOOTLOADER=(
     'nc-ui-core' # Runtime & UI — OBBLIGATORIA (usa anche `bootctl` già fornito da `systemd` base)
 )
 NC_OPTDEPS_BOOTLOADER=(
-    'limine: Limine bootloader configuration and entry management'                           # `limine` — OPZIONALE: pannello supporta anche `bootctl`/systemd-boot
+    'efibootmgr: UEFI NVRAM BootOrder, BootNext and timeout controls'                      # `efibootmgr` — OPZIONALE: card NVRAM UEFI
     'sbctl: Secure Boot status inspection in Bootloader/Security panel'                     # `sbctl` — OPZIONALE: stato chiavi UEFI
+    'nc-boot-limine: Limine bootloader studio compatibility pack'
+    'nc-boot-grub: GNU GRUB2 bootloader studio compatibility pack'
+    'nc-boot-systemd: systemd-boot bootloader studio compatibility pack'
+    'nc-boot-refind: rEFInd EFI boot manager studio compatibility pack'
 )
 
 # ------------------------------------------------------------------------------
@@ -580,4 +593,231 @@ NC_RECOVERY_SYNC_PKGS=(
 #   - fontconfig            : fc-list, fc-match (trascinata da pango/cairo)
 #   - device-mapper         : dmsetup (trascinata da lvm2/cryptsetup)
 #   - coreutils/tar/openssl : stat, df, du, sha256sum, numfmt, sync, tar, openssl
+# ==============================================================================
+
+# ==============================================================================
+# 18. MAPPATURA CROSS-DISTRO (`dnf` Fedora / `apt` Debian, Ubuntu, Linux Mint)
+# ==============================================================================
+# Single source of truth usata da `nc-ctl doctor`, installer e `dev/vm-lab/provision.py`.
+# Pacchetti assenti nei repo ufficiali di alcune distro (es. `swaync` su Debian 12,
+# `cliphist` su Debian 12 / Ubuntu 24.04, `awww` solo Arch/AUR) sono installati in
+# modalità best-effort (con fallback `swaybg` / `dunst` dove previsto).
+
+NC_FEDORA_CORE_PKGS=(
+    'python3'
+    'python3-gobject'
+    'python3-cairo'
+    'python3-pillow'
+    'gtk3'
+    'gtk-layer-shell'
+    'pango'
+    'cairo'
+    'libvterm'
+    'tmux'
+    'NetworkManager'
+    'pipewire'
+    'pipewire-pulseaudio'
+    'wireplumber'
+    'pulseaudio-utils'
+    'iproute'
+    'iputils'
+    'pciutils'
+    'curl'
+    'jq'
+    'xdg-utils'
+    'polkit'
+    'wl-clipboard'
+    'grim'
+    'slurp'
+    'playerctl'
+    'libnotify'
+    'dejavu-sans-mono-fonts'
+    'liberation-mono-fonts'
+)
+
+NC_FEDORA_OPT_PKGS=(
+    'swaybg'
+    'wlr-randr'
+    'cliphist'
+    'ydotool'
+    'nftables'
+    'cups'
+    'cups-filters'
+    'avahi-tools'
+    'ghostscript'
+    'nut-client'
+    'smartmontools'
+    'nvme-cli'
+    'lm_sensors'
+    'bluez'
+    'brightnessctl'
+    'wireguard-tools'
+    'openvpn'
+    'iw'
+    'upower'
+    'power-profiles-daemon'
+    'gnupg2'
+    'openssh-clients'
+    'bubblewrap'
+    'btop'
+    'alsa-utils'
+    'lvm2'
+    'cryptsetup'
+    'parted'
+    'gdisk'
+    'e2fsprogs'
+    'dosfstools'
+    'btrfs-progs'
+    'efibootmgr'
+    'rsync'
+    'squashfs-tools'
+    'pv'
+    'zstd'
+    'ddrescue'
+    'testdisk'
+    'ffmpeg-free'
+    'swaylock'
+    'swayidle'
+    'flatpak'
+    'zsh'
+)
+
+NC_DEBIAN_CORE_PKGS=(
+    'python3'
+    'python3-gi'
+    'python3-gi-cairo'
+    'python3-cairo'
+    'python3-pil'
+    'gir1.2-gtk-3.0'
+    'gir1.2-gtklayershell-0.1'
+    'libvterm0'
+    'tmux'
+    'network-manager'
+    'pipewire'
+    'pipewire-pulse'
+    'wireplumber'
+    'pulseaudio-utils'
+    'iproute2'
+    'iputils-ping'
+    'pciutils'
+    'curl'
+    'jq'
+    'xdg-utils'
+    'policykit-1'
+    'wl-clipboard'
+    'grim'
+    'slurp'
+    'playerctl'
+    'libnotify-bin'
+    'fonts-dejavu-core'
+    'fonts-liberation'
+)
+
+NC_DEBIAN_OPT_PKGS=(
+    'swaybg'
+    'wlr-randr'
+    'ydotool'
+    'nftables'
+    'cups'
+    'cups-filters'
+    'avahi-utils'
+    'ghostscript'
+    'nut-client'
+    'smartmontools'
+    'nvme-cli'
+    'lm-sensors'
+    'bluez'
+    'brightnessctl'
+    'wireguard-tools'
+    'openvpn'
+    'iw'
+    'upower'
+    'power-profiles-daemon'
+    'gnupg'
+    'openssh-client'
+    'bubblewrap'
+    'btop'
+    'alsa-utils'
+    'lvm2'
+    'cryptsetup'
+    'parted'
+    'gdisk'
+    'e2fsprogs'
+    'dosfstools'
+    'btrfs-progs'
+    'efibootmgr'
+    'rsync'
+    'squashfs-tools'
+    'pv'
+    'zstd'
+    'gddrescue'
+    'testdisk'
+    'ffmpeg'
+    'swaylock'
+    'swayidle'
+    'flatpak'
+    'zsh'
+    'cliphist'
+    'sway-notification-center'
+)
+
+# ------------------------------------------------------------------------------
+# 19. Pacchetti di compatibilità compositor Wayland (`groups=('ncui-compositors')`)
+# ------------------------------------------------------------------------------
+NC_DEPS_WM_NIRI=('nc-ui-core' 'niri')
+NC_DEPS_WM_SWAY=('nc-ui-core' 'sway')
+NC_DEPS_WM_HYPRLAND=('nc-ui-core' 'hyprland')
+NC_DEPS_WM_RIVER=('nc-ui-core')
+NC_OPTDEPS_WM_RIVER=(
+    'river-classic: River Wayland compositor (classic)'
+    'river: River Wayland compositor'
+    'wlr-randr: monitor resolution, scale & layout control'
+    'lswt: active window title probe for nc-bar'
+)
+NC_DEPS_WM_QTILE=('nc-ui-core' 'qtile')
+NC_OPTDEPS_WM_QTILE=('wlr-randr: monitor resolution, scale & layout control')
+NC_DEPS_WM_WAYFIRE=('nc-ui-core' 'wayfire')
+NC_OPTDEPS_WM_WAYFIRE=('wlr-randr: monitor resolution, scale & layout control')
+NC_DEPS_WM_LABWC=('nc-ui-core' 'labwc')
+NC_OPTDEPS_WM_LABWC=('wlr-randr: monitor resolution, scale & layout control')
+
+# ------------------------------------------------------------------------------
+# 20. Pacchetti di compatibilità bootloader (`groups=('ncui-bootloaders')`)
+# ------------------------------------------------------------------------------
+NC_DEPS_BOOT_LIMINE=('nc-bootloader')
+NC_OPTDEPS_BOOT_LIMINE=('limine: Limine bootloader')
+NC_DEPS_BOOT_GRUB=('nc-bootloader')
+NC_OPTDEPS_BOOT_GRUB=('grub: GNU GRUB2 bootloader')
+NC_DEPS_BOOT_SYSTEMD=('nc-bootloader')
+NC_DEPS_BOOT_REFIND=('nc-bootloader')
+NC_OPTDEPS_BOOT_REFIND=('refind: rEFInd EFI boot manager')
+
+# Dipendenze di compilazione per il wallpaper animato di default `nc-matrix` su Fedora/Debian/Ubuntu/Mint
+NC_FEDORA_MATRIX_BUILD_PKGS=(
+    'gcc'
+    'make'
+    'pkgconfig'
+    'gtk3-devel'
+    'gtk-layer-shell-devel'
+    'pango-devel'
+    'cairo-devel'
+    'libepoxy-devel'
+    'ncurses-devel'
+    'wayland-devel'
+    'mesa-libEGL-devel'
+)
+
+NC_DEBIAN_MATRIX_BUILD_PKGS=(
+    'gcc'
+    'make'
+    'pkg-config'
+    'libgtk-3-dev'
+    'libgtk-layer-shell-dev'
+    'libpango1.0-dev'
+    'libcairo2-dev'
+    'libepoxy-dev'
+    'libncurses-dev'
+    'libwayland-dev'
+    'libegl-dev'
+)
 # ==============================================================================

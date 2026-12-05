@@ -9,7 +9,7 @@ gi.require_version("Pango", "1.0")
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gtk, Pango, PangoCairo  # noqa: E402
 
-from core.config import THEME  # noqa: E402
+from core.config import THEME, get_effective_font_size_pt  # noqa: E402
 from ui.kit import get_semantic_palette, hex_to_rgba_f as _hex_rgba, rounded_rect_path as _rounded_rect  # noqa: E402
 
 VALID_HELP_DIAGRAMS = frozenset({
@@ -120,7 +120,7 @@ class _HelpDiagramWidget(Gtk.DrawingArea):
         bw = max(240.0, w - 2.0 * bx)
         pal = get_semantic_palette()
         ff = str((THEME.get("typography") or {}).get("font_family", "monospace") or "monospace")
-        base_pt = float((THEME.get("typography") or {}).get("font_size", 11) or 11)
+        base_pt = get_effective_font_size_pt()
 
         f_hdr = Pango.FontDescription()
         f_hdr.set_family(ff)

@@ -43,11 +43,26 @@ from core.compositors import create_backend
 from core.i18n import set_language
 
 
-def _run_dump_shot(out_png: str, focus_mod: str = "", lang: str = "") -> int:
+def _run_dump_shot(out_png: str, focus_mod: str = "", lang: str = "", mon_size: str = "", diag_in: float = 0.0) -> int:
     if lang in ("en", "it"):
         set_language(lang)
     cfg_mod.load_config()
     bar_cfg = load_bar_config()
+    if mon_size and "x" in mon_size.lower():
+        p0, p1 = mon_size.lower().split("x", 1)
+        if p0.strip().isdigit() and p1.strip().isdigit():
+            mw, mh = int(p0.strip()), int(p1.strip())
+            bar_cfg["_shot_width"] = mw
+            bar_cfg["_shot_height"] = mh
+            os.environ["NC_SHOT_MON_W"] = str(mw)
+            os.environ["NC_SHOT_MON_H"] = str(mh)
+            if diag_in > 5.0:
+                import math
+                hyp_px = math.hypot(mw, mh)
+                w_mm = int(round((diag_in * 25.4) * (mw / hyp_px)))
+                h_mm = int(round((diag_in * 25.4) * (mh / hyp_px)))
+                bar_cfg["_shot_mm"] = f"{w_mm}x{h_mm}"
+                os.environ["NC_SHOT_MON_MM"] = f"{w_mm}x{h_mm}"
     backend = create_backend("generic")
 
     css_prov = Gtk.CssProvider()
@@ -60,15 +75,16 @@ def _run_dump_shot(out_png: str, focus_mod: str = "", lang: str = "") -> int:
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 10,
         )
 
-    bar_w = max(960, int(bar_cfg.get("_shot_width") or 1280))
-    bar_h = max(30, int(bar_cfg.get("height") or 30))
+    bar_w = max(640, int(bar_cfg.get("_shot_width") or 1280))
     win = BarWindow(bar_cfg, backend, output_name="DP-1", offscreen=True)
+    bar_h = max(24, int(win._bar_metrics.get("height") or bar_cfg.get("height") or 30))
     win.set_default_size(bar_w, bar_h)
     win.set_size_request(bar_w, bar_h)
     win.show_all()
 
     off = Gtk.OffscreenWindow()
     off.set_name("nc-bar")
+    win._sync_density_class(off)
     child = win.get_child()
     win.remove(child)
     off.add(child)
@@ -256,6 +272,8 @@ class NcBarDaemon:
         cfg_mod.reload_config_in_place()
         cfg_mod.reload_theme_in_place()
         self._apply_css()
+        for w in self.windows:
+            w.refresh_icon_scales()
         return False
 
     def _refresh_modules(self, mod_ids: list[str]) -> bool:
@@ -309,10 +327,15 @@ def main() -> int:
     parser.add_argument("--dump-shot", default="", help="Render offscreen bar PNG and exit")
     parser.add_argument("--focus", default="", help="Focus module ID during --dump-shot")
     parser.add_argument("--lang", default="", help="Force locale during --dump-shot")
+    parser.add_argument("--mon-size", default="", help="Simulate logical monitor WxH during --dump-shot")
+    parser.add_argument("--diag-in", type=float, default=0.0, help="Simulate physical diagonal (inches) during --dump-shot")
     args = parser.parse_args()
 
     if args.dump_shot:
-        return _run_dump_shot(args.dump_shot, focus_mod=args.focus, lang=args.lang)
+        return _run_dump_shot(args.dump_shot, focus_mod=args.focus, lang=args.lang, mon_size=args.mon_size, diag_in=args.diag_in)
+
+    from core.paths import ensure_safe_cwd
+    ensure_safe_cwd()
 
     run_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     os.makedirs(run_dir, exist_ok=True)

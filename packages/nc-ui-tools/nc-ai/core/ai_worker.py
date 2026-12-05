@@ -38,6 +38,7 @@ from core.ai_config import (
     ensure_runtime_dir,
     get_available_models,
     get_effective_model_prefs,
+    get_provider_cfg,
     list_memory_files,
     list_sessions,
     list_skills,
@@ -52,7 +53,7 @@ from core.ai_config import (
     sync_provider_models,
     write_runtime_status,
 )
-from core.ai_providers import ProviderError, RateLimitError, get_provider
+from core.ai_providers import ProviderError, RateLimitError, get_provider, get_provider_optional
 from core.ai_security import (
     LoopGuard,
     clear_saved_permissions,
@@ -67,7 +68,7 @@ from core.ai_security import (
 )
 from core.ai_store import get_usage_summary_db, record_usage_db, search_messages_fts
 from core.ai_tmux import get_tmux_broker, validate_command
-from core.paths import find_bin
+from core.paths import find_bin, safe_home_cwd
 
 _COMPACT_TOKEN_CAP = 225_000
 _COMPACT_WINDOW_RATIO = 0.80
@@ -199,7 +200,7 @@ def _notify_desktop(title: str, body: str) -> None:
     else:
         return
     try:
-        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=safe_home_cwd(), start_new_session=True)
     except Exception:
         pass
 
@@ -213,6 +214,7 @@ def _refresh_bar_pill() -> None:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                cwd=safe_home_cwd(),
                 start_new_session=True,
             )
         except Exception:
@@ -534,6 +536,7 @@ class AiWorkerDaemon:
                 "cmd": "send",
                 "text": popped.get("text", ""),
                 "attachments": list(popped.get("attachments") or []),
+                "provider_id": popped.get("provider_id") or "",
                 "model": popped.get("model") or "",
                 "thinking_level": popped.get("thinking_level") or "",
                 "tools": popped.get("tools") or {},
@@ -561,13 +564,26 @@ class AiWorkerDaemon:
     ):
         """Dual-budget jittered retry + wired ProviderCooldown + multi-key 429/quota failover."""
         cfg = load_ai_cfg()
-        allow_fo = bool(cfg.get("provider", {}).get("auto_failover_429", True))
-        keys = resolve_api_keys_for_request(provider_id, allow_failover=allow_fo)
-        if not keys:
-            raise ProviderError(
-                "No API key configured. Add a Gemini API key in Control Center -> Tools & Utilities -> AI Assistant.",
-                kind="auth",
-            )
+        p_cfg = get_provider_cfg(cfg, provider_id)
+        allow_fo = bool(p_cfg.get("auto_failover_429", True))
+        prov_opt = get_provider_optional(provider_id)
+        auth_mode = str(getattr(prov_opt, "auth_mode", "api_key") or "api_key") if prov_opt else "api_key"
+        if auth_mode != "api_key":
+            opts = p_cfg.get("options") or {}
+            ep_or_tok = str(opts.get("base_url") or getattr(prov_opt, "default_base_url", "") or "").strip()
+            if auth_mode == "endpoint" and not ep_or_tok:
+                raise ProviderError(
+                    "No endpoint configured for provider. Set it in Control Center -> Tools & Utilities -> AI Assistant.",
+                    kind="auth",
+                )
+            keys = [{"id": f"prov:{provider_id}", "label": prov_opt.short_name if prov_opt else provider_id, "key": ep_or_tok}]
+        else:
+            keys = resolve_api_keys_for_request(provider_id, allow_failover=allow_fo)
+            if not keys:
+                raise ProviderError(
+                    "No API key configured. Add an API key in Control Center -> Tools & Utilities -> AI Assistant.",
+                    kind="auth",
+                )
 
         # Sort hot keys first (cooldown == 0), cooled-down keys last
         keys.sort(key=lambda k: (1 if self._cooldown.remaining(k["id"]) > 0 else 0))
@@ -1136,8 +1152,10 @@ class AiWorkerDaemon:
 
         if slash == "/compact":
             cfg = load_ai_cfg()
-            prov = get_provider(cfg["provider"]["active"])
-            model = str(req.get("model") or cfg["provider"]["default_model"])
+            pid_c = str(req.get("provider_id") or cfg["provider"]["active"])
+            prov = get_provider(pid_c)
+            prefs = get_effective_model_prefs(cfg, prov.id)
+            model = str(req.get("model") or prefs["default_model"])
             ok_c = self._compact_session(prov, cfg, model, compose_system_prompt(cfg))
             msg = {
                 "id": f"m_{secrets.token_hex(4)}",
@@ -1192,11 +1210,14 @@ class AiWorkerDaemon:
         if handled:
             return
         cfg = load_ai_cfg()
-        prov_id = str(cfg.get("provider", {}).get("active") or "gemini")
+        prov_id = str(req.get("provider_id") or cfg.get("provider", {}).get("active") or "gemini")
         prov = get_provider(prov_id)
+        p_cfg = get_provider_cfg(cfg, prov.id)
         prefs = get_effective_model_prefs(cfg, prov.id)
         model = str(req.get("model") or prefs["default_model"])
-        thinking_level = str(req.get("thinking_level") or cfg["provider"]["thinking_level"])
+        thinking_level = str(req.get("thinking_level") or p_cfg.get("thinking_level") or "medium")
+        if not prov.get_thinking_levels():
+            thinking_level = "off"
         tools = dict(req.get("tools") or {})
         mode = str(req.get("mode") or "chat")
         text = str(req.get("text") or "").strip()
@@ -1753,7 +1774,7 @@ class AiWorkerDaemon:
                 resp = {"ok": ok_d, "sessions": list_sessions(limit=40)}
             elif cmd == "compact":
                 cfg = load_ai_cfg()
-                prov = get_provider(cfg["provider"]["active"])
+                prov = get_provider(str(req.get("provider_id") or cfg["provider"]["active"]))
                 prefs = get_effective_model_prefs(cfg, prov.id)
                 model = str(req.get("model") or prefs["default_model"])
                 ok_c = self._compact_session(prov, cfg, model, compose_system_prompt(cfg))
@@ -1764,7 +1785,7 @@ class AiWorkerDaemon:
                     self._trigger_bg_model_sync(force=False)
                 resp = {"ok": True}
             elif cmd == "sync_models":
-                res_s = sync_provider_models(force=True)
+                res_s = sync_provider_models(str(req.get("provider_id") or ""), force=True)
                 if res_s.get("ok") and res_s.get("synced"):
                     self._broadcast({"event": "models_updated", "provider": res_s.get("provider", ""), "count": int(res_s.get("count") or 0)})
                 resp = res_s
@@ -1792,6 +1813,7 @@ class AiWorkerDaemon:
                                 "id": f"q_{secrets.token_hex(3)}",
                                 "text": st_txt,
                                 "attachments": atts,
+                                "provider_id": str(req.get("provider_id") or ""),
                                 "model": str(req.get("model") or ""),
                                 "thinking_level": str(req.get("thinking_level") or ""),
                                 "tools": dict(req.get("tools") or {}) if isinstance(req.get("tools"), dict) else None,
@@ -1897,6 +1919,7 @@ class AiWorkerDaemon:
                             "cmd": "send",
                             "text": popped.get("text", ""),
                             "attachments": list(popped.get("attachments") or []),
+                            "provider_id": popped.get("provider_id") or "",
                             "model": popped.get("model") or "",
                             "thinking_level": popped.get("thinking_level") or "",
                             "tools": popped.get("tools") or {},
@@ -1956,7 +1979,7 @@ class AiWorkerDaemon:
                     resp = {"ok": False, "error": "Missing audio recording"}
                 else:
                     cfg = load_ai_cfg()
-                    prov = get_provider(cfg["provider"]["active"])
+                    prov = get_provider(str(req.get("provider_id") or cfg["provider"]["active"]))
                     prefs = get_effective_model_prefs(cfg, prov.id)
                     vmodel = str(prefs.get("voice_model") or prefs.get("default_model") or "")
                     raw_wav = Path(wav_path).read_bytes()
@@ -2130,6 +2153,7 @@ def ensure_worker_running() -> bool:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            cwd=safe_home_cwd(),
             start_new_session=True,
         )
     except Exception:

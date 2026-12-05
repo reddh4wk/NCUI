@@ -1425,6 +1425,7 @@ run_rekey_engine() {
 
     local limine_conf="${chroot_mnt}/boot/limine.conf"
     [[ -f "$limine_conf" ]] || limine_conf="${chroot_mnt}/boot/limine/limine.conf"
+    [[ -f "$limine_conf" ]] || limine_conf="${chroot_mnt}/efi/limine.conf"
     if [[ -f "$limine_conf" ]]; then
         sed -i -E \
             -e "s|^interface_branding:.*|interface_branding: ${CFG_HOSTNAME:-Linux} Newborn [VG: ${new_vg}]|" \
@@ -1434,10 +1435,33 @@ run_rekey_engine() {
             "$limine_conf"
     fi
 
+    # Update systemd-boot / BLS loader entries if present
+    local sd_ent
+    shopt -s nullglob
+    for sd_ent in "${chroot_mnt}/boot/loader/entries/"*.conf "${chroot_mnt}/efi/loader/entries/"*.conf; do
+        [[ -f "$sd_ent" ]] || continue
+        sed -i -E \
+            -e "s|^machine-id[[:space:]]+.*|machine-id ${new_machine_id}|" \
+            -e "s/machine-id=[0-9a-fA-F]+/machine-id=${new_machine_id}/g" \
+            "$sd_ent" || true
+    done
+    shopt -u nullglob
+
+    # Regenerate GRUB config inside chroot if GRUB2 is present (skipping Fedora's 3-line ESP stub)
+    if [[ -f "${chroot_mnt}/boot/grub2/grub.cfg" ]] && chroot "$chroot_mnt" command -v grub2-mkconfig >/dev/null 2>&1; then
+        chroot "$chroot_mnt" grub2-mkconfig -o /boot/grub2/grub.cfg >/dev/null 2>&1 || true
+    elif [[ -f "${chroot_mnt}/boot/grub/grub.cfg" ]] && chroot "$chroot_mnt" command -v grub-mkconfig >/dev/null 2>&1; then
+        chroot "$chroot_mnt" grub-mkconfig -o /boot/grub/grub.cfg >/dev/null 2>&1 || true
+    fi
+
     local loader_path='\EFI\BOOT\BOOTX64.EFI'
-    [[ -f "${chroot_mnt}/boot/EFI/limine/limine_x64.efi" ]] && loader_path='\EFI\limine\limine_x64.efi'
-    [[ -f "${chroot_mnt}/boot/EFI/limine/BOOTX64.EFI" ]] && loader_path='\EFI\limine\BOOTX64.EFI'
-    [[ -f "${chroot_mnt}/boot/EFI/systemd/systemd-bootx64.efi" ]] && loader_path='\EFI\systemd\systemd-bootx64.efi'
+    [[ -f "${chroot_mnt}/boot/EFI/limine/limine_x64.efi" || -f "${chroot_mnt}/efi/EFI/limine/limine_x64.efi" ]] && loader_path='\EFI\limine\limine_x64.efi'
+    [[ -f "${chroot_mnt}/boot/EFI/limine/BOOTX64.EFI" || -f "${chroot_mnt}/efi/EFI/limine/BOOTX64.EFI" ]] && loader_path='\EFI\limine\BOOTX64.EFI'
+    [[ -f "${chroot_mnt}/boot/EFI/systemd/systemd-bootx64.efi" || -f "${chroot_mnt}/efi/EFI/systemd/systemd-bootx64.efi" ]] && loader_path='\EFI\systemd\systemd-bootx64.efi'
+    [[ -f "${chroot_mnt}/boot/EFI/refind/refind_x64.efi" || -f "${chroot_mnt}/efi/EFI/refind/refind_x64.efi" ]] && loader_path='\EFI\refind\refind_x64.efi'
+    [[ -f "${chroot_mnt}/boot/efi/EFI/fedora/grubx64.efi" || -f "${chroot_mnt}/boot/EFI/fedora/grubx64.efi" ]] && loader_path='\EFI\fedora\grubx64.efi'
+    [[ -f "${chroot_mnt}/boot/efi/EFI/debian/grubx64.efi" || -f "${chroot_mnt}/boot/EFI/debian/grubx64.efi" ]] && loader_path='\EFI\debian\grubx64.efi'
+    [[ -f "${chroot_mnt}/boot/EFI/grub/grubx64.efi" || -f "${chroot_mnt}/efi/EFI/grub/grubx64.efi" ]] && loader_path='\EFI\grub\grubx64.efi'
 
     log_sub "Esecuzione in $(basename "$CHROOT_SCRIPT"): policy USBGuard, compilazione UKI/initramfs e sbctl..."
     run_protected env NC_ESP_DEV="$new_esp_part" "$CHROOT_SCRIPT" -d "$new_luks_part" -g "$new_vg" -- /usr/bin/env bash -c '

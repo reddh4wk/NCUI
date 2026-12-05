@@ -42,7 +42,8 @@ class AudioPanel(BasePanel):
     def get_bar_pill(self) -> dict:
         vol, muted = get_default_sink_status()
         ic = speaker_icon(vol, muted)
-        return {"text": Txt(ic, role="focus" if not muted else "inactive"), "tooltip": "", "class": "module-nc"}
+        cls = ["module-nc", "muted"] if muted else "module-nc"
+        return {"text": ic, "tooltip": "", "class": cls}
 
     def _build_device_cards(self, devices: list[dict], is_input: bool, canvas: Canvas, target_cols: int, max_desc: int) -> list:
         prefix = "in" if is_input else "out"

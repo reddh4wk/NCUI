@@ -579,6 +579,15 @@ EOF
 # BOOT ENVIRONMENT CREATION
 # ==============================================================================
 
+sync_fs_paths() {
+    local p targets=()
+    for p in "$@"; do
+        [[ -n "$p" && -e "$p" ]] && targets+=("$p")
+    done
+    (( ${#targets[@]} > 0 )) || return 0
+    sync -f "${targets[@]}" 2>/dev/null || sync
+}
+
 create_lvm_snapshot() {
     local slot="$1" desc="$2" sys_state="$3"
     local src_uki
@@ -636,7 +645,23 @@ create_lvm_snapshot() {
     done
 
     log_info "Capturing LVM+UKI boot environment '${slot}' (source: $(basename "$src_uki"))..."
-    sync
+    local sync_targets=() lv_mp
+    for entry in "${snap_targets[@]}"; do
+        lv_orig="${entry%%:*}"
+        lv_mp=""
+        if command -v findmnt >/dev/null 2>&1; then
+            lv_mp=$(findmnt -no TARGET -S "/dev/${CFG_VG_NAME}/${lv_orig}" 2>/dev/null | head -n1 || true)
+        fi
+        if [[ -z "$lv_mp" ]]; then
+            case "$lv_orig" in
+                "$CFG_ROOT_LV") lv_mp="/" ;;
+                "$CFG_VAR_LV")  [[ -n "$CFG_VAR_LV" ]] && lv_mp="/var" ;;
+                "$CFG_HOME_LV") [[ -n "$CFG_HOME_LV" ]] && lv_mp="/home" ;;
+            esac
+        fi
+        [[ -n "$lv_mp" && -e "$lv_mp" ]] && sync_targets+=("$lv_mp")
+    done
+    sync_fs_paths "${sync_targets[@]:-/}"
 
     local created_vols=""
     for entry in "${snap_targets[@]}"; do
@@ -650,7 +675,7 @@ create_lvm_snapshot() {
     patch_fstab_in_lvm_snapshot "snap_${slot}_${CFG_ROOT_LV}" "$slot" "$has_var" "$has_home"
     patch_uki_cmdline_lvm "$src_uki" "$SLOT_UKI" "snap_${slot}_${CFG_ROOT_LV}"
     write_slot_meta_and_pkgs "$slot" "$created_vols" "$(basename "$src_uki")" "$sys_state" "$desc"
-    sync
+    sync_fs_paths "$SLOT_META" "$SLOT_PKGS"
 
     log_info "Snapshot '${slot}' ready (UKI: $(basename "$SLOT_UKI"))."
     cmd_check_health || true
@@ -673,7 +698,7 @@ create_btrfs_snapshot() {
     fi
 
     log_info "Capturing Btrfs snapshot '${slot}' -> ${sub_path}..."
-    sync
+    sync_fs_paths "/"
     btrfs subvolume snapshot / "$sub_path" >/dev/null
 
     local snap_fstab="${sub_path}/etc/fstab"
@@ -695,7 +720,7 @@ create_btrfs_snapshot() {
     fi
 
     write_slot_meta_and_pkgs "$slot" "btrfs:${sub_path}" "$uki_base" "$sys_state" "$desc"
-    sync
+    sync_fs_paths "$SLOT_META" "$SLOT_PKGS"
     log_info "Btrfs snapshot '${slot}' ready (${sub_path})."
     cmd_check_health || true
 }

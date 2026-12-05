@@ -60,18 +60,16 @@ def get_niri_outputs_data() -> dict:
     now = time.monotonic()
     if _OUTPUTS_CACHE is not None and (now - _OUTPUTS_CACHE[0]) < 1.5:
         return _OUTPUTS_CACHE[1]
-    ok, out = probe.run_cmd(["niri", "msg", "-j", "outputs"], timeout=1.5)
-    if ok and out:
-        try:
-            parsed = json.loads(out)
-            _OUTPUTS_CACHE = (now, parsed)
-            return parsed
-        except Exception:
-            pass
-    # Fallback parsing from config.kdl when niri IPC socket isn't present in headless env
+    from core.compositors import get_backend
+    backend = get_backend()
+    parsed = backend.get_outputs_rich()
+    if isinstance(parsed, dict) and parsed:
+        _OUTPUTS_CACHE = (now, parsed)
+        return parsed
+    # Fallback parsing from Niri config.kdl when IPC socket isn't present in headless env
     outs = {}
     cfg_file = _niri_config_file()
-    if os.path.exists(cfg_file):
+    if backend.name in ("niri", "generic") and os.path.exists(cfg_file):
         try:
             txt = open(cfg_file, "r", encoding="utf-8").read()
             for m in re.finditer(r'output\s+"([^"]+)"\s*\{([^}]*)\}', txt, re.DOTALL):
@@ -422,6 +420,54 @@ def _sync_after_display_geometry_change(cc_panel) -> None:
         sh.on_display_geometry_changed()
 
 
+def _apply_output_change(
+    out_name: str,
+    *,
+    mode: str | None = None,
+    scale: str | float | None = None,
+    position=None,
+    transform: str | None = None,
+    off: bool | None = None,
+) -> tuple[bool, str]:
+    """Apply live + persistent output setting through the active compositor backend."""
+    from core.compositors import get_backend
+    backend = get_backend()
+    if backend.name == "niri":
+        if off is not None:
+            cmd = ["niri", "msg", "output", out_name, "off" if off else "on"]
+        elif transform is not None:
+            cmd = ["niri", "msg", "output", out_name, "transform", str(transform)]
+        elif mode is not None:
+            cmd = ["niri", "msg", "output", out_name, "mode", str(mode)]
+        elif scale is not None:
+            cmd = ["niri", "msg", "output", out_name, "scale", str(scale)]
+        elif position == "auto":
+            cmd = ["niri", "msg", "output", out_name, "position", "auto"]
+        elif isinstance(position, tuple) and len(position) == 2:
+            cmd = ["niri", "msg", "output", out_name, "position", "set", str(position[0]), str(position[1])]
+        else:
+            return True, ""
+        ok, _o, err = probe.run_cmd_full(cmd, timeout=2.0)
+        if ok:
+            _update_niri_output_kdl(
+                out_name,
+                mode=mode,
+                scale=str(scale) if scale is not None else None,
+                position=position,
+                transform=transform,
+                off=off,
+            )
+        return ok, (err or "")
+    return backend.set_output_config(
+        out_name,
+        mode=mode,
+        scale=float(scale) if scale is not None else None,
+        pos=position,
+        transform=transform,
+        enabled=(None if off is None else (not off)),
+    )
+
+
 def _apply_dpms_timeout(mins: int) -> tuple[bool, str]:
     STATE.set("display", "dpms_timeout", mins)
     probe.run_cmd(["pkill", "-x", "swayidle"], timeout=1.0)
@@ -429,7 +475,14 @@ def _apply_dpms_timeout(mins: int) -> tuple[bool, str]:
         return True, t("cc_display.dpms_timeout_set_to_min", p0=0)
     if not shutil.which("swayidle"):
         return False, t("cc_display.swayidle_missing")
-    probe.spawn_bg(["swayidle", "-w", "timeout", str(mins * 60), "niri msg action power-off-monitors"])
+    from core.compositors import get_backend
+    off_cmd, on_cmd = get_backend().dpms_commands()
+    if not off_cmd:
+        return False, t("cc_display.swayidle_missing")
+    argv = ["swayidle", "-w", "timeout", str(mins * 60), off_cmd]
+    if on_cmd:
+        argv.extend(["resume", on_cmd])
+    probe.spawn_bg(argv)
     return True, t("cc_display.dpms_timeout_set_to_min", p0=mins)
 
 
@@ -503,10 +556,8 @@ def handle_cc_display_link(cc_panel, uri: str) -> bool:
         all_ok = bool(outs)
         last_err = ""
         for o_name in outs:
-            ok_p, _o, err_p = probe.run_cmd_full(["niri", "msg", "output", o_name, "position", "auto"], timeout=2.0)
-            if ok_p:
-                _update_niri_output_kdl(o_name, position="auto")
-            else:
+            ok_p, err_p = _apply_output_change(o_name, position="auto")
+            if not ok_p:
                 all_ok = False
                 last_err = err_p or last_err
         _invalidate_outputs_cache()
@@ -518,10 +569,9 @@ def handle_cc_display_link(cc_panel, uri: str) -> bool:
         out_n = act.split(":", 1)[1]
         if not out_n:
             return False
-        ok, _o, err = probe.run_cmd_full(["niri", "msg", "output", out_n, "position", "auto"], timeout=2.0)
+        ok, err = _apply_output_change(out_n, position="auto")
         if ok:
             _invalidate_outputs_cache()
-            _update_niri_output_kdl(out_n, position="auto")
             _set_disp_fb(True, t("cc_display.auto_positioned", p0=out_n))
         else:
             _set_disp_fb(False, err or t("cc_display.err_cmd_failed", p0=out_n))
@@ -560,10 +610,9 @@ def handle_cc_display_link(cc_panel, uri: str) -> bool:
         _, out_n, st = parts
         if st not in ("on", "off"):
             return False
-        ok, _o, err = probe.run_cmd_full(["niri", "msg", "output", out_n, st], timeout=2.0)
+        ok, err = _apply_output_change(out_n, off=(st == "off"))
         if ok:
             _invalidate_outputs_cache()
-            _update_niri_output_kdl(out_n, off=(st == "off"))
         _set_disp_fb(ok, f"{out_n} -> {st.upper()}" if ok else (err or t("cc_display.err_cmd_failed", p0=out_n)))
         if ok:
             _sync_after_display_geometry_change(cc_panel)
@@ -575,10 +624,9 @@ def handle_cc_display_link(cc_panel, uri: str) -> bool:
         _, out_n, tr_val = parts
         if tr_val not in VALID_TRANSFORMS:
             return False
-        ok, _o, err = probe.run_cmd_full(["niri", "msg", "output", out_n, "transform", tr_val], timeout=2.0)
+        ok, err = _apply_output_change(out_n, transform=tr_val)
         if ok:
             _invalidate_outputs_cache()
-            _update_niri_output_kdl(out_n, transform=tr_val)
         _set_disp_fb(ok, t("cc_display.transform_set", p0=tr_val, p1=out_n) if ok else (err or t("cc_display.err_cmd_failed", p0=out_n)))
         if ok:
             _sync_after_display_geometry_change(cc_panel)
@@ -591,10 +639,9 @@ def handle_cc_display_link(cc_panel, uri: str) -> bool:
         if not max_spec:
             _set_disp_fb(False, t("cc_display.err_cmd_failed", p0=out_n))
         else:
-            ok, _o, err = probe.run_cmd_full(["niri", "msg", "output", out_n, "mode", max_spec], timeout=2.0)
+            ok, err = _apply_output_change(out_n, mode=max_spec)
             if ok:
                 _invalidate_outputs_cache()
-                _update_niri_output_kdl(out_n, mode=max_spec)
                 _set_disp_fb(True, t("cc_display.set_native_max_mode_on", p0=out_n))
                 _sync_after_display_geometry_change(cc_panel)
                 return True
@@ -604,10 +651,9 @@ def handle_cc_display_link(cc_panel, uri: str) -> bool:
         if len(parts) != 3 or not parts[1] or not parts[2]:
             return False
         _, out_n, m_spec = parts
-        ok, _o, err = probe.run_cmd_full(["niri", "msg", "output", out_n, "mode", m_spec], timeout=2.0)
+        ok, err = _apply_output_change(out_n, mode=m_spec)
         if ok:
             _invalidate_outputs_cache()
-            _update_niri_output_kdl(out_n, mode=m_spec)
             _set_disp_fb(True, t("cc_display.applied_mode_on", p0=m_spec, p1=out_n))
             _sync_after_display_geometry_change(cc_panel)
             return True
@@ -620,10 +666,9 @@ def handle_cc_display_link(cc_panel, uri: str) -> bool:
         if not _is_valid_scale(sc_val):
             _set_disp_fb(False, t("cc_display.invalid_scale", p0=sc_val))
         else:
-            ok, _o, err = probe.run_cmd_full(["niri", "msg", "output", out_n, "scale", sc_val], timeout=2.0)
+            ok, err = _apply_output_change(out_n, scale=sc_val)
             if ok:
                 _invalidate_outputs_cache()
-                _update_niri_output_kdl(out_n, scale=sc_val)
                 _set_disp_fb(True, t("cc_display.set_scale_x_on", p0=sc_val, p1=out_n))
                 _sync_after_display_geometry_change(cc_panel)
                 return True
@@ -708,7 +753,8 @@ def handle_cc_display_link(cc_panel, uri: str) -> bool:
         ok, msg = _apply_dpms_timeout(mins)
         _set_disp_fb(ok, msg)
     elif act == "dpms_now":
-        probe.spawn_bg(["niri", "msg", "action", "power-off-monitors"])
+        from core.compositors import get_backend
+        get_backend().power_off_monitors()
         return True
     elif act.startswith("backlight:"):
         try:
@@ -745,10 +791,9 @@ def handle_cc_display_prompt(cc_panel, action_id: str, text: str) -> bool:
         if not _is_valid_scale(val):
             _set_disp_fb(False, t("cc_display.invalid_scale", p0=val))
             return True
-        ok, _o, err = probe.run_cmd_full(["niri", "msg", "output", out_n, "scale", val], timeout=2.0)
+        ok, err = _apply_output_change(out_n, scale=val)
         if ok:
             _invalidate_outputs_cache()
-            _update_niri_output_kdl(out_n, scale=val)
             _set_disp_fb(True, t("cc_display.set_scale_x_on", p0=val, p1=out_n))
             _sync_after_display_geometry_change(cc_panel)
         else:
@@ -760,15 +805,9 @@ def handle_cc_display_prompt(cc_panel, action_id: str, text: str) -> bool:
         if parsed_pos is None:
             _set_disp_fb(False, t("cc_display.invalid_pos", p0=val))
             return True
-        cmd = (
-            ["niri", "msg", "output", out_n, "position", "auto"]
-            if parsed_pos == "auto"
-            else ["niri", "msg", "output", out_n, "position", "set", str(parsed_pos[0]), str(parsed_pos[1])]
-        )
-        ok, _o, err = probe.run_cmd_full(cmd, timeout=2.0)
+        ok, err = _apply_output_change(out_n, position=parsed_pos)
         if ok:
             _invalidate_outputs_cache()
-            _update_niri_output_kdl(out_n, position=parsed_pos)
             _set_disp_fb(True, t("cc_display.position_on", p0=val, p1=out_n))
         else:
             _set_disp_fb(False, err or t("cc_display.err_cmd_failed", p0=out_n))

@@ -190,6 +190,10 @@ short = "Pulisce la query di ricerca nel selettore inline dei font monospace."
 title = "Imposta Dimensione Font (pt)"
 short = "Modifica la dimensione base del font monospace (`9pt`–`14pt`) in `theme.toml` scalando proporzionalmente l'intera griglia UI."
 
+["cc_pers:ui_scale:*"]
+title = "Imposta Scala Adattiva Schermo"
+short = "Seleziona l'adattamento automatico `Auto` (Wayland/PPI) o un fattore cella fisso (`85%`–`130%`) preservando le colonne dei pannelli."
+
 ["cc_pers:winrad:*"]
 title = "Imposta Raggio Bordi Finestra"
 short = "Imposta l'arrotondamento degli angoli (`0px`–`24px`) delle finestre Layer-Shell e dei popup NC-UI."

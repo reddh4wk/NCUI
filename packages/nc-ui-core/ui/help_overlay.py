@@ -13,7 +13,7 @@ gi.require_version("Pango", "1.0")
 gi.require_version("PangoCairo", "1.0")
 from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 
-from core.config import THEME, _norm_notif_style, get_hover_help_opacity, get_surface_bg_rgb  # noqa: E402
+from core.config import THEME, _norm_notif_style, get_effective_font_size_pt, get_hover_help_opacity, get_surface_bg_rgb  # noqa: E402
 from core.i18n import t  # noqa: E402
 from ui.kit import get_semantic_palette, hex_to_rgba_f as _hex_rgba, rounded_rect_path as _raw_rounded_rect  # noqa: E402
 
@@ -114,12 +114,9 @@ class _OverlayCardBase(Gtk.EventBox):
         typo = THEME.get("typography") or {}
         ff = str(typo.get("font_family", "Courier") or "Courier")
         fw = str(typo.get("font_weight", "bold") or "bold").strip().lower()
-        try:
-            fs = float(typo.get("font_size", 11) or 11)
-        except Exception:
-            fs = 11.0
+        fs = get_effective_font_size_pt()
         return Pango.FontDescription.from_string(
-            f"{ff}, Font Awesome 6 Free, Font Awesome 6 Brands, Symbols Nerd Font, monospace {fw} {fs:g}"
+            f"{ff}, DejaVu Sans Mono, Liberation Mono, monospace, Symbols Nerd Font {fw} {fs:g}"
         )
 
     @staticmethod

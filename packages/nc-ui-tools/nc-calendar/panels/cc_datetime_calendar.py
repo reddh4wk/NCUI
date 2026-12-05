@@ -51,7 +51,7 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
     m_box.add_row(" ")
     if not init_ok:
         msg = t("cc_calendar.select_an_operating_mode_below_to")
-        m_box.add_row(f"  {Txt(f'\uf071 {msg}', role='attention')}")
+        m_box.add_row(f"  {Txt(f' {msg}', role='attention')}")
 
     m_box.add_kv(
         t("cc_calendar.operating_mode"),
@@ -93,7 +93,7 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
         nxt_dt = format_date_it(nxt["date"])
         nxt_tm = nxt["start_time"][:5] if nxt.get("start_time") else t("calendar.all_day_short")
         nxt_mk = (
-            f"{Txt(f'{nxt_dt} \u00b7 {nxt_tm}', role='vitality')}"
+            f"{Txt(f'{nxt_dt} · {nxt_tm}', role='vitality')}"
             f"  {Txt(canvas.truncate_plain(nxt['title'], 28), role='focus')}"
         )
     else:
@@ -120,7 +120,7 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
     left_hdr_l = canvas.pad_cell(Txt(t("cc_calendar.horizon_7d_hdr"), role="schema"), max(10, l_in - len(sum_7d)))
     left_7d = [
         f" {left_hdr_l}{Txt(sum_7d, role='schema')} ",
-        f" {Txt('\u2500' * l_in, role='structure')} ",
+        f" {Txt('─' * l_in, role='structure')} ",
     ]
     bar_w = 12 if l_in >= 42 else 10
     r_stat_w = l_in - 11 - (bar_w + 2)
@@ -141,7 +141,7 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
     r_hdr_l = canvas.pad_cell(Txt(t("cc_calendar.upcoming_hdr"), role="schema"), max(10, r_in - len(cnt_up)))
     right_up = [
         f" {r_hdr_l}{Txt(cnt_up, role='schema')} ",
-        f" {Txt('\u2500' * r_in, role='structure')} ",
+        f" {Txt('─' * r_in, role='structure')} ",
     ]
     if not up_list:
         right_up.append(f" {canvas.pad_cell(Txt(t('cc_calendar.no_upcoming_events'), role='inactive'), r_in)} ")
@@ -236,7 +236,7 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
             aligns=["left", "left", "left", "right", "right"],
         )
         for fname, ferr in errs:
-            g_box.add_row(f"  {Txt(f'\uf071 {fname}: {ferr}', role='fault')}")
+            g_box.add_row(f"  {Txt(f' {fname}: {ferr}', role='fault')}")
     else:
         g_box.add_section(t("cc_calendar.supported_providers_sec"))
         sec_tag = Txt(t("cc_calendar.prov_sec_meta"), role="schema")

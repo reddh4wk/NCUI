@@ -5,6 +5,7 @@ import re
 import time
 from core import probe
 from core.completion import catalog_window_app_ids, rank_candidates
+from core.compositors import get_backend
 from core.config import CONFIG, _update_toml_key_in_section
 from core.i18n import t
 from core.state import STATE
@@ -24,7 +25,7 @@ def _build_floating_standard(cc_panel, canvas: Canvas) -> list:
     cards = _feedback_cards()
 
     hdr = Box(
-        t("cc_apps.niri_floating_window_rules_nc_util"),
+        t("cc_apps.wm_floating_rules_title", p0=get_backend().display_name),
         icon="\uf2d2",
         highlighted=False,
     )

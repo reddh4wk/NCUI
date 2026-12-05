@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-import os
+import ast
 import copy
 import json
+import math
+import os
 import re
 import shutil
 import socket
@@ -18,6 +20,7 @@ from core.paths import (
     bootstrap_sys_path,
     find_bin,
     find_package_file,
+    iter_plugin_dirs,
 )
 
 bootstrap_sys_path(__file__)
@@ -97,17 +100,14 @@ def set_bar_backend(backend: str) -> str:
 
 def get_bar_center_mode() -> str:
     """Return center alignment mode: `'calendar'` (calendar dead-center) or `'block'`."""
-    from core.state import STATE
-    st_val = STATE.get("bar", "center_mode", None)
-    raw = st_val if st_val is not None else (CONFIG.get("bar") or {}).get("center_mode", "calendar")
+    _ensure_config_fresh()
+    raw = (CONFIG.get("bar") or {}).get("center_mode", "calendar")
     return "block" if str(raw or "").strip().lower() == "block" else "calendar"
 
 
 def set_bar_center_mode(mode: str) -> str:
     """Persist bar center alignment mode (`'calendar'` or `'block'`)."""
-    from core.state import STATE
     clean = "block" if str(mode or "").strip().lower() == "block" else "calendar"
-    STATE.set("bar", "center_mode", clean)
     CONFIG.setdefault("bar", {})["center_mode"] = clean
     _update_toml_key_in_section("bar", "center_mode", f'"{clean}"')
     return clean
@@ -115,9 +115,8 @@ def set_bar_center_mode(mode: str) -> str:
 
 def get_bar_workspace_count() -> int:
     """Return configured virtual desktop selector count clamped to `1..10` (default `2`)."""
-    from core.state import STATE
-    st_val = STATE.get("bar", "workspace_count", None)
-    raw = st_val if st_val is not None else (CONFIG.get("bar") or {}).get("workspace_count", 2)
+    _ensure_config_fresh()
+    raw = (CONFIG.get("bar") or {}).get("workspace_count", 2)
     try:
         return max(1, min(10, int(raw)))
     except Exception:
@@ -126,12 +125,10 @@ def get_bar_workspace_count() -> int:
 
 def set_bar_workspace_count(count: int) -> int:
     """Persist virtual desktop selector count (`1..10`)."""
-    from core.state import STATE
     try:
         clamped = max(1, min(10, int(count)))
     except Exception:
         clamped = 2
-    STATE.set("bar", "workspace_count", clamped)
     CONFIG.setdefault("bar", {})["workspace_count"] = clamped
     _update_toml_key_in_section("bar", "workspace_count", str(clamped))
     return clamped
@@ -139,17 +136,14 @@ def set_bar_workspace_count(count: int) -> int:
 
 def get_bar_workspace_style() -> str:
     """Return workspace selector style: `'multi'` (1 per desktop) or `'single'` (LMB/RMB)."""
-    from core.state import STATE
-    st_val = STATE.get("bar", "workspace_style", None)
-    raw = st_val if st_val is not None else (CONFIG.get("bar") or {}).get("workspace_style", "multi")
+    _ensure_config_fresh()
+    raw = (CONFIG.get("bar") or {}).get("workspace_style", "multi")
     return "single" if str(raw or "").strip().lower() == "single" else "multi"
 
 
 def set_bar_workspace_style(style: str) -> str:
     """Persist workspace selector style (`'multi'` or `'single'`)."""
-    from core.state import STATE
     clean = "single" if str(style or "").strip().lower() == "single" else "multi"
-    STATE.set("bar", "workspace_style", clean)
     CONFIG.setdefault("bar", {})["workspace_style"] = clean
     _update_toml_key_in_section("bar", "workspace_style", f'"{clean}"')
     return clean
@@ -175,18 +169,13 @@ def set_primary_display(output_name: str) -> str:
 
 
 def get_bar_style_opt(key: str, default=None):
-    """Read a persisted bar aesthetic option from state, falling back to `CONFIG['bar']`."""
-    from core.state import STATE
-    st_val = STATE.get("bar", key, None)
-    if st_val is not None:
-        return st_val
+    """Read a persisted bar aesthetic option directly from `CONFIG['bar']` (`config.toml`)."""
+    _ensure_config_fresh()
     return (CONFIG.get("bar") or {}).get(key, default)
 
 
 def set_bar_style_opt(key: str, value):
-    """Persist a bar aesthetic option to `STATE`, `CONFIG['bar']`, and `config.toml`."""
-    from core.state import STATE
-    STATE.set("bar", key, value)
+    """Persist a bar aesthetic option to `CONFIG['bar']` and `config.toml`."""
     CONFIG.setdefault("bar", {})[key] = value
     if isinstance(value, bool):
         raw_toml = "true" if value else "false"
@@ -239,6 +228,28 @@ def set_bar_pill_opacity_pct(pct: int) -> int:
     return int(set_bar_style_opt("bar_pill_opacity", max(0, min(100, int(pct)))))
 
 
+def get_bar_hover_brightness_pct() -> int:
+    try:
+        return max(0, min(100, int(get_bar_style_opt("bar_hover_brightness", 35))))
+    except Exception:
+        return 35
+
+
+def set_bar_hover_brightness_pct(pct: int) -> int:
+    return int(set_bar_style_opt("bar_hover_brightness", max(0, min(100, int(pct)))))
+
+
+def get_bar_hover_tint_pct() -> int:
+    try:
+        return max(0, min(100, int(get_bar_style_opt("bar_hover_tint", 35))))
+    except Exception:
+        return 35
+
+
+def set_bar_hover_tint_pct(pct: int) -> int:
+    return int(set_bar_style_opt("bar_hover_tint", max(0, min(100, int(pct)))))
+
+
 def get_bar_window_bg_opacity_pct() -> int:
     try:
         return max(0, min(100, int(get_bar_style_opt("window_bg_opacity", 0))))
@@ -280,6 +291,28 @@ def set_bar_font_size_px(px: int) -> int:
     return int(set_bar_style_opt("font_size_px", max(10, min(18, int(px)))))
 
 
+def get_bar_icon_size_pct() -> int:
+    try:
+        return max(70, min(160, int(get_bar_style_opt("icon_size_pct", 100))))
+    except Exception:
+        return 100
+
+
+def set_bar_icon_size_pct(pct: int) -> int:
+    return int(set_bar_style_opt("icon_size_pct", max(70, min(160, int(pct)))))
+
+
+def get_bar_popup_icon_size_pct() -> int:
+    try:
+        return max(70, min(160, int(get_bar_style_opt("popup_icon_size_pct", 100))))
+    except Exception:
+        return 100
+
+
+def set_bar_popup_icon_size_pct(pct: int) -> int:
+    return int(set_bar_style_opt("popup_icon_size_pct", max(70, min(160, int(pct)))))
+
+
 def get_bar_focus_ring_style() -> str:
     raw = str(get_bar_style_opt("focus_ring_style", "glow") or "").strip().lower()
     return raw if raw in ("glow", "border", "solid") else "glow"
@@ -310,16 +343,18 @@ def set_bar_workspace_icon_style(val: str) -> str:
 
 _WS_BLOCK_BEGIN = "// ncui-workspaces:begin"
 _WS_BLOCK_END = "// ncui-workspaces:end"
+_WS_BINDS_BEGIN = "// ncui-workspaces-binds:begin"
+_WS_BINDS_END = "// ncui-workspaces-binds:end"
 
 
-def render_niri_workspaces_block(existing_config_kdl: str, count: int) -> str:
-    """Build delimited `workspace` & `Mod+1..0` KDL block skipping user overrides."""
+def render_niri_workspace_parts(existing_config_kdl: str, count: int) -> tuple[list[str], list[str]]:
+    """Return `(workspace_decl_lines, bind_lines)` skipping user overrides in `existing_config_kdl`."""
     n = max(1, min(10, int(count)))
     src = str(existing_config_kdl or "")
-    lines = [_WS_BLOCK_BEGIN]
+    decls: list[str] = []
     for i in range(1, n + 1):
         if not re.search(rf'(?m)^\s*workspace\s+"{i}"\b', src):
-            lines.append(f'workspace "{i}"')
+            decls.append(f'workspace "{i}"')
     binds: list[str] = []
     for i in range(1, n + 1):
         key = str(i % 10)
@@ -327,12 +362,47 @@ def render_niri_workspaces_block(existing_config_kdl: str, count: int) -> str:
         has_act = bool(re.search(rf'\bfocus-workspace\s+(?:{i}|"{i}")\b', src))
         if not has_combo and not has_act:
             binds.append(f"    Mod+{key} {{ focus-workspace {i}; }}")
-    if binds:
+    return decls, binds
+
+
+def render_niri_workspaces_block(existing_config_kdl: str, count: int, include_binds: bool = False) -> str:
+    """Build delimited `workspace` KDL block (single-`binds` safe for Niri 26.04+)."""
+    decls, binds = render_niri_workspace_parts(existing_config_kdl, count)
+    lines = [_WS_BLOCK_BEGIN, *decls]
+    if include_binds and binds:
         lines.append("binds {")
+        lines.append(f"    {_WS_BINDS_BEGIN}")
         lines.extend(binds)
+        lines.append(f"    {_WS_BINDS_END}")
         lines.append("}")
     lines.append(_WS_BLOCK_END)
     return "\n".join(lines)
+
+
+def _merge_niri_ws_into_ncui(ncui_txt: str, cfg_txt: str, ws_cnt: int) -> str:
+    """Update workspace declarations & single-`binds` workspace entries inside `ncui.kdl`."""
+    decls, binds = render_niri_workspace_parts(cfg_txt, ws_cnt)
+    ws_decl_blk = "\n".join([_WS_BLOCK_BEGIN, *decls, _WS_BLOCK_END])
+    blk_re = re.compile(rf"(?ms)^{re.escape(_WS_BLOCK_BEGIN)}\b.*?^{re.escape(_WS_BLOCK_END)}[ \t]*\n?")
+    # Strip legacy top-level workspace block (which may have contained a duplicate `binds { ... }`)
+    if blk_re.search(ncui_txt):
+        out = blk_re.sub(ws_decl_blk + "\n", ncui_txt, count=1)
+    else:
+        out = ncui_txt.rstrip() + "\n\n" + ws_decl_blk + "\n"
+
+    binds_inner = "\n".join([f"    {_WS_BINDS_BEGIN}", *binds, f"    {_WS_BINDS_END}"]) if binds else ""
+    b_re = re.compile(rf"(?ms)^[ \t]*{re.escape(_WS_BINDS_BEGIN)}\b.*?^[ \t]*{re.escape(_WS_BINDS_END)}[ \t]*\n?")
+    if b_re.search(out):
+        out = b_re.sub((binds_inner + "\n") if binds_inner else "", out, count=1)
+    elif binds_inner:
+        m_binds = re.search(r"(?ms)^binds\s*\{(.*?)^\}", out)
+        if m_binds:
+            ins_at = m_binds.end(1)
+            prefix = "" if out[:ins_at].endswith("\n") else "\n"
+            out = out[:ins_at] + prefix + binds_inner + "\n" + out[ins_at:]
+        else:
+            out = out.rstrip() + "\n\nbinds {\n" + binds_inner + "\n}\n"
+    return out
 
 
 def sync_niri_workspaces_config(count: int | None = None, niri_dir_override: str | None = None) -> bool:
@@ -365,12 +435,7 @@ def sync_niri_workspaces_config(count: int | None = None, niri_dir_override: str
     else:
         ncui_txt = "// managed-by: nc-ui\n// Generated by 'nc-ctl setup'. Safe to regenerate with '--force'.\n"
 
-    block = render_niri_workspaces_block(cfg_txt, ws_cnt)
-    blk_re = re.compile(rf"(?ms)^{re.escape(_WS_BLOCK_BEGIN)}\b.*?^{re.escape(_WS_BLOCK_END)}[ \t]*\n?")
-    if blk_re.search(ncui_txt):
-        new_txt = blk_re.sub(block + "\n", ncui_txt, count=1)
-    else:
-        new_txt = ncui_txt.rstrip() + "\n\n" + block + "\n"
+    new_txt = _merge_niri_ws_into_ncui(ncui_txt, cfg_txt, ws_cnt)
 
     if new_txt == ncui_txt and ncui_existed:
         return True
@@ -403,6 +468,86 @@ def sync_niri_workspaces_config(count: int | None = None, niri_dir_override: str
             pass
 
 
+def _discover_installed_default_bar_plugins() -> list[dict]:
+    """Scan installed plugin_*.py files via AST for PLUGIN_META entries declaring `default_zone`."""
+    found: dict[str, dict] = {}
+    for d in iter_plugin_dirs():
+        if not os.path.isdir(d):
+            continue
+        try:
+            fnames = sorted(os.listdir(d))
+        except OSError:
+            continue
+        for fname in fnames:
+            if not (fname.startswith("plugin_") and fname.endswith(".py")):
+                continue
+            fpath = os.path.join(d, fname)
+            if not os.path.isfile(fpath):
+                continue
+            try:
+                tree = ast.parse(open(fpath, "r", encoding="utf-8").read(), filename=fpath)
+            except Exception:
+                continue
+            for node in tree.body:
+                if isinstance(node, ast.Assign) and any(
+                    isinstance(tgt, ast.Name) and tgt.id == "PLUGIN_META" for tgt in node.targets
+                ):
+                    try:
+                        meta = ast.literal_eval(node.value)
+                    except Exception:
+                        meta = None
+                    if isinstance(meta, dict) and meta.get("default_zone") and meta.get("module_id"):
+                        mod_id = str(meta["module_id"]).strip()
+                        if mod_id not in found:
+                            found[mod_id] = meta
+                    break
+    return list(found.values())
+
+
+def seed_bar_config_from_template(tpl_path: str, dst_path: str) -> bool:
+    """Seed `config.jsonc` from core bar template + ONLY installed optional packages' bar plugins."""
+    try:
+        with open(tpl_path, "r", encoding="utf-8") as f:
+            data = json.loads(strip_jsonc_comments(f.read()))
+        if not isinstance(data, dict):
+            return False
+    except Exception:
+        return False
+
+    plugins = _discover_installed_default_bar_plugins()
+    # Two passes so chained `default_after` anchors (e.g. notifications after calendar) resolve cleanly
+    pending = list(plugins)
+    for _pass in range(2):
+        next_pending = []
+        for meta in pending:
+            mod_id = str(meta.get("module_id") or "").strip()
+            zone = str(meta.get("default_zone") or "").strip()
+            after = str(meta.get("default_after") or "").strip()
+            bdef = meta.get("bar")
+            if not mod_id or zone not in ("modules-left", "modules-center", "modules-right"):
+                continue
+            arr = data.setdefault(zone, [])
+            if not isinstance(arr, list):
+                continue
+            if mod_id not in arr:
+                if after and after in arr:
+                    arr.insert(arr.index(after) + 1, mod_id)
+                elif after and _pass == 0:
+                    next_pending.append(meta)
+                    continue
+                else:
+                    arr.append(mod_id)
+            if isinstance(bdef, dict) and mod_id not in data:
+                data[mod_id] = dict(bdef)
+        pending = next_pending
+
+    os.makedirs(os.path.dirname(dst_path), exist_ok=True)
+    with open(dst_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=4, ensure_ascii=False)
+        f.write("\n")
+    return True
+
+
 def ensure_bar_config_seeded() -> str:
     """Ensure native `~/.config/ncui/bar/{config.jsonc,style.css}` exist and return the dir."""
     bar_dir = get_bar_config_dir()
@@ -415,15 +560,21 @@ def ensure_bar_config_seeded() -> str:
     if wb is not None and wb.has_waybar_user_config() and not os.path.exists(cfg_dst):
         wb.import_from_waybar(bar_dir)
 
-    for fname, dst in (("config.jsonc", cfg_dst), ("style.css", css_dst)):
-        if not os.path.isfile(dst):
-            tpl = find_package_file("config", "bar", fname)
-            if tpl and os.path.isfile(tpl):
-                try:
-                    os.makedirs(bar_dir, exist_ok=True)
-                    shutil.copy2(tpl, dst)
-                except OSError:
-                    pass
+    if not os.path.isfile(cfg_dst):
+        tpl = find_package_file("config", "bar", "config.jsonc")
+        if tpl and os.path.isfile(tpl):
+            try:
+                seed_bar_config_from_template(tpl, cfg_dst)
+            except OSError:
+                pass
+    if not os.path.isfile(css_dst):
+        tpl = find_package_file("config", "bar", "style.css")
+        if tpl and os.path.isfile(tpl):
+            try:
+                os.makedirs(bar_dir, exist_ok=True)
+                shutil.copy2(tpl, css_dst)
+            except OSError:
+                pass
     return bar_dir
 
 
@@ -510,6 +661,27 @@ def schedule_live_bar_css(force_palette: bool = False, sync_radius: bool = False
         )
     else:
         apply_bar_palette(force_palette=force_palette, sync_radius=sync_radius)
+
+
+def notify_nc_ai_theme_reload() -> None:
+    """Notify a running `nc-ai` UI process to reload `theme.toml` live (non-blocking)."""
+    if os.environ.get("NC_UI_OFFSCREEN") == "1":
+        return
+    rt_base = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    sock_p = os.path.join(rt_base, "ncui-ai", "ui.sock")
+    if not os.path.exists(sock_p):
+        return
+
+    def _send() -> None:
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(0.25)
+                s.connect(sock_p)
+                s.sendall(b'{"action":"reload_theme"}\n')
+        except OSError:
+            pass
+
+    threading.Thread(target=_send, daemon=True).start()
 
 
 def _update_niri_bar_spawn(path: str, target_bin: str, validate: bool = False) -> None:
@@ -822,6 +994,7 @@ DEFAULT_CONFIG = {
     },
     "control_center": {
         "width_px": 960,
+        "ui_scale": "auto",
         "side": "right",
         "push_niri": False,
         "panel_style": "standard",
@@ -841,10 +1014,14 @@ DEFAULT_CONFIG = {
         "pill_style": "pill",
         "bar_bg_opacity": 80,
         "bar_pill_opacity": 62,
+        "bar_hover_brightness": 35,
+        "bar_hover_tint": 35,
         "window_bg_opacity": 0,
         "media_bg_opacity": 0,
         "font_sync_ui": True,
         "font_size_px": 13,
+        "icon_size_pct": 100,
+        "popup_icon_size_pct": 100,
         "focus_ring_style": "glow",
         "animations": True,
         "workspace_icon_style": "dots",
@@ -1167,9 +1344,31 @@ def load_theme() -> dict:
     return sanitize_theme_dict(merged)
 
 
+_CONFIG_FILE_SIG: tuple[str, int, int] | None = None
+
+
+def _stat_config_sig(path: str) -> tuple[str, int, int]:
+    try:
+        st = os.stat(path)
+        return (path, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (path, 0, 0)
+
+
+def _ensure_config_fresh() -> None:
+    """Auto-reload `CONFIG` in-place when `config.toml` changed on disk."""
+    if _CONFIG_FILE_SIG is None:
+        return
+    if _stat_config_sig(_config_path()) != _CONFIG_FILE_SIG:
+        reload_config_in_place()
+
+
 def load_config() -> dict:
+    global _CONFIG_FILE_SIG
+    cfg_p = _config_path()
     repo_cfg = find_package_file("config", "ncui", "config.toml")
-    user_raw = _load_toml(_config_path())
+    user_raw = _load_toml(cfg_p)
+    _CONFIG_FILE_SIG = _stat_config_sig(cfg_p)
     merged = _deep_merge(DEFAULT_CONFIG, _load_toml(repo_cfg) if repo_cfg else {})
     merged = _deep_merge(merged, user_raw)
     u_bar = user_raw.get("bar") if isinstance(user_raw.get("bar"), dict) else {}
@@ -1183,9 +1382,222 @@ def load_config() -> dict:
     return merged
 
 
-def get_bar_look() -> dict:
+UI_SCALE_MODES = ("auto", "85", "90", "100", "115", "130", "145")
+_ACTIVE_DISPLAY_METRICS = {"w": 1920, "h": 1080, "w_mm": 0, "h_mm": 0, "initialized": False}
+
+
+def compute_auto_ui_scale(
+    logical_w: int,
+    logical_h: int,
+    width_mm: int = 0,
+    height_mm: int = 0,
+) -> float:
+    """Compute Wayland-aware cell scale preserving NC-UI column proportions across 720p..4K."""
+    w = max(320, int(logical_w or 1920))
+    h = max(240, int(logical_h or 1080))
+
+    if h <= 740 or w <= 1000:
+        return 0.875
+    if h <= 800 or w <= 1150:
+        return 0.915
+    if h <= 920 or w <= 1380:
+        return 0.955
+
+    diag_in = 0.0
+    lppi = 0.0
+    if width_mm >= 180 and height_mm >= 120:
+        diag_in = math.hypot(float(width_mm), float(height_mm)) / 25.4
+        eff_lppi = math.hypot(float(w), float(h)) / max(1.0, diag_in)
+        if 45.0 <= eff_lppi <= 360.0:
+            lppi = eff_lppi
+
+    if h <= 1520 and (lppi == 0.0 or lppi < 135.0):
+        return 1.0
+
+    max_vp_scale = max(1.0, (float(h) / 1080.0) ** 0.55)
+    if lppi >= 135.0:
+        ppi_scale = (lppi / 108.0) ** 0.78
+        return round(max(1.0, min(1.55, ppi_scale, max_vp_scale)), 3)
+
+    vh_scale = (float(h) / 1080.0) ** 0.30
+    if diag_in >= 44.0:
+        vh_scale = max(vh_scale, min(1.30, 1.0 + (diag_in - 32.0) * 0.013))
+    return round(max(1.0, min(1.35, vh_scale, max_vp_scale)), 3)
+
+
+def get_ui_scale_mode() -> str:
+    from core.state import STATE
+    st_val = STATE.get("control_center", "ui_scale", None)
+    raw = st_val if st_val is not None else (CONFIG.get("control_center") or {}).get("ui_scale", "auto")
+    s = str(raw or "auto").strip().lower().rstrip("%")
+    if s in ("off", "manual", "1:1"):
+        s = "100"
+    return s if s in UI_SCALE_MODES else "auto"
+
+
+def set_ui_scale_mode(mode: str) -> str:
+    from core.state import STATE
+    s = str(mode or "auto").strip().lower().rstrip("%")
+    if s in ("off", "manual", "1:1"):
+        s = "100"
+    if s not in UI_SCALE_MODES:
+        s = "auto"
+    STATE.set("control_center", "ui_scale", s)
+    CONFIG.setdefault("control_center", {})["ui_scale"] = s
+    _update_toml_key_in_section("control_center", "ui_scale", f'"{s}"')
+    notify_nc_ai_theme_reload()
+    return s
+
+
+def update_active_display_metrics(
+    mon_w: int,
+    mon_h: int,
+    width_mm: int = 0,
+    height_mm: int = 0,
+) -> float:
+    _ACTIVE_DISPLAY_METRICS["w"] = max(320, int(mon_w or 1920))
+    _ACTIVE_DISPLAY_METRICS["h"] = max(240, int(mon_h or 1080))
+    _ACTIVE_DISPLAY_METRICS["w_mm"] = max(0, int(width_mm or 0))
+    _ACTIVE_DISPLAY_METRICS["h_mm"] = max(0, int(height_mm or 0))
+    _ACTIVE_DISPLAY_METRICS["initialized"] = True
+    return get_effective_ui_scale()
+
+
+def get_active_display_metrics() -> dict:
+    return dict(_ACTIVE_DISPLAY_METRICS)
+
+
+def get_effective_ui_scale(
+    mon_w: int | None = None,
+    mon_h: int | None = None,
+    width_mm: int | None = None,
+    height_mm: int | None = None,
+) -> float:
+    mode = get_ui_scale_mode()
+    if mode != "auto":
+        try:
+            return max(0.75, min(1.75, float(int(mode)) / 100.0))
+        except Exception:
+            return 1.0
+    w = _ACTIVE_DISPLAY_METRICS["w"] if mon_w is None else int(mon_w)
+    h = _ACTIVE_DISPLAY_METRICS["h"] if mon_h is None else int(mon_h)
+    wm = _ACTIVE_DISPLAY_METRICS["w_mm"] if width_mm is None else int(width_mm)
+    hm = _ACTIVE_DISPLAY_METRICS["h_mm"] if height_mm is None else int(height_mm)
+    return compute_auto_ui_scale(w, h, wm, hm)
+
+
+def get_effective_font_size_pt(scale: float | None = None) -> float:
+    try:
+        raw_fs = float((THEME.get("typography") or {}).get("font_size", 12) or 12)
+    except Exception:
+        raw_fs = 12.0
+    sc = get_effective_ui_scale() if scale is None else float(scale)
+    if abs(sc - 1.0) < 0.01:
+        return raw_fs
+    return round(max(8.5, min(20.0, raw_fs * sc)) * 2.0) / 2.0
+
+
+def get_effective_layout_margins(scale: float | None = None) -> tuple[int, int]:
+    in_pad, out_mar = get_layout_margins()
+    sc = get_effective_ui_scale() if scale is None else float(scale)
+    if abs(sc - 1.0) < 0.01:
+        return in_pad, out_mar
+    in_mul = 0.72 if sc < 0.90 else (0.82 if sc < 0.94 else sc)
+    eff_in = max(4, min(64, int(round(in_pad * in_mul))))
+    eff_out = 0 if out_mar == 0 else max(2, min(64, int(round(out_mar * sc))))
+    return eff_in, eff_out
+
+
+def get_effective_card_spacing(scale: float | None = None) -> int:
+    try:
+        raw_sp = max(0, min(24, int((THEME.get("geometry") or {}).get("card_spacing", 6))))
+    except Exception:
+        raw_sp = 6
+    sc = get_effective_ui_scale() if scale is None else float(scale)
+    if abs(sc - 1.0) < 0.01 or raw_sp == 0:
+        return raw_sp
+    mul = 0.68 if sc < 0.92 else sc
+    return max(2, min(24, int(round(raw_sp * mul))))
+
+
+def get_effective_row_gap(scale: float | None = None) -> int:
+    rg = get_row_gap()
+    sc = get_effective_ui_scale() if scale is None else float(scale)
+    if abs(sc - 1.0) < 0.01 or rg == 0:
+        return rg
+    if sc < 0.92:
+        return max(0, rg - 1)
+    return max(0, min(8, int(round(rg * sc))))
+
+
+def get_effective_bar_metrics(
+    mon_w: int | None = None,
+    mon_h: int | None = None,
+    width_mm: int | None = None,
+    height_mm: int | None = None,
+    base_height: int = 36,
+    base_spacing: int = 2,
+) -> dict:
+    w = _ACTIVE_DISPLAY_METRICS["w"] if mon_w is None else max(320, int(mon_w))
+    h = _ACTIVE_DISPLAY_METRICS["h"] if mon_h is None else max(240, int(mon_h))
+    sc = get_effective_ui_scale(w, h, width_mm, height_mm)
+    bh = max(20, min(64, int(base_height or 36)))
+    sp = max(0, min(24, int(base_spacing if base_spacing is not None else 2)))
+    font_px = get_bar_font_size_px()
+    _, eff_out_mar = get_effective_layout_margins(sc)
+
+    if w < 1100 or sc <= 0.88:
+        density = "bar-tight"
+        eff_h = max(24, int(round(bh * min(sc, 0.84))))
+        eff_sp = min(sp, 1)
+        eff_font = max(10, int(round(font_px * min(sc, 0.85))))
+        css_box_extra = 16.0
+    elif w < 1420 or sc <= 0.94:
+        density = "bar-compact"
+        eff_h = max(26, int(round(bh * min(sc, 0.90))))
+        eff_sp = min(sp, 2)
+        eff_font = max(11, int(round(font_px * min(sc, 0.92))))
+        css_box_extra = 24.0
+    elif sc >= 1.30:
+        density = "bar-uhd-hi"
+        eff_h = min(64, int(round(bh * sc)))
+        eff_sp = max(sp, int(round(sp * sc)))
+        eff_font = min(24, int(round(font_px * sc)))
+        css_box_extra = 48.0
+    elif sc >= 1.14:
+        density = "bar-uhd"
+        eff_h = min(60, int(round(bh * sc)))
+        eff_sp = max(sp, int(round(sp * sc)))
+        eff_font = min(22, int(round(font_px * sc)))
+        css_box_extra = 44.0
+    else:
+        density = ""
+        eff_h = bh if abs(sc - 1.0) < 0.03 else max(24, min(64, int(round(bh * sc))))
+        eff_sp = sp
+        eff_font = font_px if abs(sc - 1.0) < 0.03 else max(10, min(22, int(round(font_px * sc))))
+        css_box_extra = 40.0
+
+    return {
+        "scale": sc,
+        "density": density,
+        "height": eff_h,
+        "spacing": eff_sp,
+        "font_px": eff_font,
+        "outer_margin": 0 if get_bar_layout_style() == "docked" else eff_out_mar,
+        "css_box_extra": css_box_extra,
+    }
+
+
+def get_bar_look(
+    mon_w: int | None = None,
+    mon_h: int | None = None,
+    width_mm: int | None = None,
+    height_mm: int | None = None,
+) -> dict:
     res = {"top": 34, "bg": None, "rad": None}
     h = 30
+    mt = 0
+    has_mt = False
     bar_conf = resolve_bar_file("config.jsonc")
     if bar_conf and os.path.exists(bar_conf):
         try:
@@ -1195,10 +1607,16 @@ def get_bar_look() -> dict:
                 if m_h:
                     h = int(m_h.group(1))
                 m_mt = re.search(r'"margin-top"\s*:\s*(\d+)', c)
-                mt = int(m_mt.group(1)) if m_mt else 0
-                res["top"] = h + mt
+                if m_mt:
+                    mt = int(m_mt.group(1))
+                    has_mt = True
         except Exception:
             pass
+
+    bm = get_effective_bar_metrics(mon_w, mon_h, width_mm, height_mm, base_height=h)
+    eff_h = int(bm["height"])
+    eff_mt = 0 if get_bar_layout_style() == "docked" else (int(bm["outer_margin"]) if has_mt and mt > 0 else mt)
+    res["top"] = eff_h + eff_mt
 
     bar_css = resolve_bar_file("style.css")
     if bar_css and os.path.exists(bar_css):
@@ -1213,7 +1631,7 @@ def get_bar_look() -> dict:
                         res["bg"] = m_bg.group(1).strip()
                     m_rad = re.search(r"border-radius\s*:\s*(\d+)", blk)
                     if m_rad:
-                        res["rad"] = min(int(m_rad.group(1)), h // 2)
+                        res["rad"] = min(int(m_rad.group(1)), eff_h // 2)
         except Exception:
             pass
     return res
@@ -1314,6 +1732,7 @@ def set_layout_margins(
             except Exception:
                 pass
 
+    notify_nc_ai_theme_reload()
     return new_inner, new_outer
 
 
@@ -1330,11 +1749,13 @@ VALID_CAPTURE_ACTIONS = ("clipboard", "satty", "save", "clipboard_satty")
 def _update_toml_key_in_section(
     section: str, key: str, raw_toml_val: str, target_files: tuple = None, create_fallback: bool = True
 ) -> None:
+    global _CONFIG_FILE_SIG
+    cfg_primary = _config_path()
     if target_files is None:
-        target_files = (_config_path(),)
+        target_files = (cfg_primary,)
     sec_hdr_re = re.compile(rf"^\[{re.escape(section)}\]\s*$", flags=re.MULTILINE)
     key_in_sec_re = re.compile(
-        rf"(^\[{re.escape(section)}\]\s*\n(?:(?!^\[)[^\n]*\n)*?^\s*{re.escape(key)}\s*=\s*)(?:\"[^\n\"]*\"|\[[^\n\]]*\]|[^\n#]+)",
+        rf"(^\[{re.escape(section)}\]\s*\n(?:(?!^\[)[^\n]*\n)*?^\s*{re.escape(key)}\s*=\s*)(?:\"[^\n\"]*\"|\[[^\n\]]*\]|[^\n#]+?)([ \t]*(?:#.*)?$)",
         flags=re.MULTILINE,
     )
     updated_any = False
@@ -1345,7 +1766,13 @@ def _update_toml_key_in_section(
                 content = f.read()
             if sec_hdr_re.search(content):
                 if key_in_sec_re.search(content):
-                    new_c = key_in_sec_re.sub(lambda m: m.group(1) + raw_toml_val, content, count=1)
+                    def _sub_kv(m):
+                        tail = m.group(2)
+                        if tail.startswith("#"):
+                            tail = " " + tail
+                        return m.group(1) + raw_toml_val + tail
+
+                    new_c = key_in_sec_re.sub(_sub_kv, content, count=1)
                 else:
                     new_c = sec_hdr_re.sub(lambda _m: f"[{section}]\n{key} = {raw_toml_val}", content, count=1)
             else:
@@ -1357,13 +1784,15 @@ def _update_toml_key_in_section(
             pass
 
     if not updated_any and create_fallback:
-        fallback_path = target_files[0] if target_files else _config_path()
+        fallback_path = target_files[0] if target_files else cfg_primary
         try:
             os.makedirs(os.path.dirname(fallback_path), exist_ok=True)
             with open(fallback_path, "w", encoding="utf-8") as f:
                 f.write(f"[{section}]\n{key} = {raw_toml_val}\n")
         except Exception:
             pass
+    if cfg_primary in target_files:
+        _CONFIG_FILE_SIG = _stat_config_sig(cfg_primary)
 
 
 def get_hide_unavailable_settings() -> bool:
@@ -1612,10 +2041,10 @@ def set_network_show_bar_speed(enabled: bool) -> bool:
 
 
 def get_bar_width_pcts() -> tuple[int, int]:
-    from core.state import STATE
+    _ensure_config_fresh()
     b_cfg = CONFIG.get("bar", {})
-    win_pct = STATE.get("bar", "window_width_pct", STATE.get("waybar_plugins", "window_width_pct", STATE.get("waybar_widgets", "window_width_pct", b_cfg.get("window_width_pct", 40))))
-    med_pct = STATE.get("bar", "media_width_pct", STATE.get("waybar_plugins", "media_width_pct", STATE.get("waybar_widgets", "media_width_pct", b_cfg.get("media_width_pct", 60))))
+    win_pct = b_cfg.get("window_width_pct", 40)
+    med_pct = b_cfg.get("media_width_pct", 60)
     try:
         win_i = max(5, min(100, int(win_pct)))
     except Exception:
@@ -1628,7 +2057,6 @@ def get_bar_width_pcts() -> tuple[int, int]:
 
 
 def set_bar_width_pct(target: str, pct: int, both_active_on_bar: bool = True) -> tuple[int, int]:
-    from core.state import STATE
     win_i, med_i = get_bar_width_pcts()
     clamped = max(5, min(100, int(pct)))
     if target == "window":
@@ -1640,8 +2068,6 @@ def set_bar_width_pct(target: str, pct: int, both_active_on_bar: bool = True) ->
         if both_active_on_bar and (win_i + med_i > 100):
             win_i = max(5, 100 - med_i)
 
-    STATE.set("bar", "window_width_pct", win_i)
-    STATE.set("bar", "media_width_pct", med_i)
     CONFIG.setdefault("bar", {})["window_width_pct"] = win_i
     CONFIG.setdefault("bar", {})["media_width_pct"] = med_i
     _update_toml_key_in_section("bar", "window_width_pct", str(win_i))
@@ -1650,44 +2076,55 @@ def set_bar_width_pct(target: str, pct: int, both_active_on_bar: bool = True) ->
 
 
 def get_screen_lock_cmd() -> str:
-    from core.state import STATE
-    st_val = STATE.get("bar", "lock_cmd", None)
-    if st_val is None:
-        st_val = STATE.get("waybar_plugins", "lock_cmd", None)
-    if st_val is None:
-        st_val = STATE.get("waybar_widgets", "lock_cmd", None)
-    if st_val is not None:
-        return str(st_val).strip()
-    return str(CONFIG.get("bar", {}).get("lock_cmd", "")).strip()
+    _ensure_config_fresh()
+    return str((CONFIG.get("bar") or {}).get("lock_cmd", "")).strip()
 
 
 def set_screen_lock_cmd(cmd_str: str) -> str:
-    from core.state import STATE
     clean = str(cmd_str or "").strip()
-    STATE.set("bar", "lock_cmd", clean)
     CONFIG.setdefault("bar", {})["lock_cmd"] = clean
     escaped = clean.replace("\\", "\\\\").replace('"', '\\"')
     _update_toml_key_in_section("bar", "lock_cmd", f'"{escaped}"')
     return clean
 
 
-def estimate_bar_free_chars_budget() -> dict:
-    mon_w = 1920
+def _detect_bar_monitor_width() -> int:
+    for env_k in ("NC_BAR_MON_W", "NC_SHOT_MON_W"):
+        ev = os.environ.get(env_k, "").strip()
+        if ev.isdigit() and int(ev) >= 320:
+            return int(ev)
+    if _ACTIVE_DISPLAY_METRICS.get("initialized") and int(_ACTIVE_DISPLAY_METRICS.get("w", 0)) >= 320:
+        return int(_ACTIVE_DISPLAY_METRICS["w"])
     try:
-        res = subprocess.run(
-            ["niri", "msg", "-j", "focused-output"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=0.4,
-            check=False,
-        )
-        if res.returncode == 0 and res.stdout:
-            data = json.loads(res.stdout.decode("utf-8", errors="replace"))
-            lw = (data.get("logical") or {}).get("width")
-            if lw and int(lw) > 320:
-                mon_w = int(lw)
+        import gi
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gdk
+        disp = Gdk.Display.get_default()
+        if disp is not None and disp.get_n_monitors() > 0:
+            mon = disp.get_primary_monitor() or disp.get_monitor(0)
+            if mon is not None:
+                gw = int(mon.get_geometry().width)
+                if gw >= 320:
+                    return gw
     except Exception:
         pass
+    try:
+        from core.compositors import create_backend
+        bk = create_backend()
+        outs = bk.get_outputs() or {}
+        foc = bk.get_focused_output()
+        info = outs.get(foc) if foc and foc in outs else (next(iter(outs.values())) if outs else None)
+        if isinstance(info, dict):
+            lw = int((info.get("logical") or {}).get("width") or 0)
+            if lw >= 320:
+                return lw
+    except Exception:
+        pass
+    return 1920
+
+
+def estimate_bar_free_chars_budget(mon_w: int | None = None) -> dict:
+    eff_mon_w = max(320, int(mon_w)) if (mon_w is not None and int(mon_w) >= 320) else _detect_bar_monitor_width()
 
     bar_conf = resolve_bar_file("config.jsonc")
     active_mods = []
@@ -1711,12 +2148,21 @@ def estimate_bar_free_chars_budget() -> dict:
             "custom/netcycle", "custom/cpu", "custom/ram", "custom/gpu", "custom/notifications",
         ]
 
+    from core.disk_sync import get_disk_sync_bar_mode, get_disk_sync_btn_width
     from core.state import STATE
-    fixed_px = 40
+    bm = get_effective_bar_metrics(mon_w=eff_mon_w)
+    dens = bm["density"]
+    pill_scale = 0.56 if dens == "bar-tight" else (0.76 if dens == "bar-compact" else float(bm["scale"]))
+    fixed_px = int(round(24 * pill_scale))
     show_spd = get_network_show_bar_speed()
     prn_mode = STATE.get("bar", "printers_bar_mode", STATE.get("waybar", "printers_bar_mode", "auto"))
+    ds_mode = get_disk_sync_bar_mode()
     mod_px_estimates = {
         "niri/workspaces": 135,
+        "hyprland/workspaces": 135,
+        "sway/workspaces": 135,
+        "i3/workspaces": 135,
+        "river/tags": 135,
         "custom/settings": 52,
         "custom/calendar": 240,
         "custom/desktop": 52,
@@ -1729,6 +2175,7 @@ def estimate_bar_free_chars_budget() -> dict:
         "custom/gpu": 88,
         "custom/notifications": 54,
         "custom/printers": 76 if prn_mode == "always" else 0,
+        "custom/disk_sync": (get_disk_sync_btn_width() + 8) if ds_mode == "always" else 0,
         "custom/ups": 115,
         "custom/kb_layout": 68,
         "custom/telegram": 52,
@@ -1737,17 +2184,20 @@ def estimate_bar_free_chars_budget() -> dict:
         "custom/nc-spacer-r": 0,
         "tray": 0,
     }
+    win_mods = {"niri/window", "hyprland/window", "sway/window", "i3/window", "river/window"}
     for m in active_mods:
-        if m in ("niri/window", "custom/media"):
-            fixed_px += 40
+        if m in win_mods or m == "custom/media":
+            fixed_px += int(bm["css_box_extra"])
         else:
-            fixed_px += mod_px_estimates.get(m, 64)
+            fixed_px += int(round(mod_px_estimates.get(m, 64) * pill_scale))
 
-    free_px = max(240, int((mon_w - fixed_px) * 0.88))
-    char_px = 8.0
-    total_free_chars = max(30, int(round(free_px / char_px)))
+    min_free_px = 96 if eff_mon_w < 1100 else (160 if eff_mon_w < 1420 else 240)
+    free_px = max(min_free_px, int((eff_mon_w - fixed_px) * 0.88))
+    char_px = max(5.5, float(bm["font_px"]) * 0.62)
+    min_chars = 14 if eff_mon_w < 1100 else (22 if eff_mon_w < 1420 else 30)
+    total_free_chars = max(min_chars, int(round(free_px / char_px)))
 
-    has_window = ("niri/window" in active_mods)
+    has_window = any(m in win_mods for m in active_mods)
     has_media = ("custom/media" in active_mods)
     win_pct, med_pct = get_bar_width_pcts()
 
@@ -1759,11 +2209,12 @@ def estimate_bar_free_chars_budget() -> dict:
         eff_win_pct = win_pct
         eff_med_pct = med_pct
 
-    win_chars = max(10, int(round(total_free_chars * (eff_win_pct / 100.0))))
-    med_chars = max(10, int(round(total_free_chars * (eff_med_pct / 100.0))))
+    floor_c = 8 if eff_mon_w < 1100 else 10
+    win_chars = max(floor_c, int(round(total_free_chars * (eff_win_pct / 100.0))))
+    med_chars = max(floor_c, int(round(total_free_chars * (eff_med_pct / 100.0))))
 
     return {
-        "mon_w": mon_w,
+        "mon_w": eff_mon_w,
         "free_px": free_px,
         "total_free_chars": total_free_chars,
         "has_window": has_window,
@@ -2133,11 +2584,11 @@ def _set_theme_opacity_pct(key: str, opacity_pct: int, save_key: str, lo_pct: in
     op = round(clamped / 100.0, 2)
     THEME.setdefault("colors", {})[key] = op
     targets = _theme_toml_targets()
-    probe.enqueue_latest(
-        save_key,
-        lambda v=op, k=key, tgts=targets: _update_toml_key_in_section("colors", k, f"{v:.2f}", target_files=tgts, create_fallback=True),
-        debounce_ms=150,
-    )
+    def _persist(v=op, k=key, tgts=targets) -> None:
+        _update_toml_key_in_section("colors", k, f"{v:.2f}", target_files=tgts, create_fallback=True)
+        notify_nc_ai_theme_reload()
+
+    probe.enqueue_latest(save_key, _persist, debounce_ms=150)
     return clamped
 
 
@@ -2158,6 +2609,7 @@ def set_ui_transparency_pct(opacity_pct: int, sync_bar: bool = False) -> int:
     def _persist(a=alpha, rgba=new_rgba, tgts=targets) -> None:
         _update_toml_key_in_section("colors", "window_opacity", f"{a:.2f}", target_files=tgts, create_fallback=True)
         _update_toml_key_in_section("colors", "window_bg", f'"{rgba}"', target_files=tgts, create_fallback=True)
+        notify_nc_ai_theme_reload()
 
     probe.enqueue_latest("theme_window_op_save", _persist, debounce_ms=150)
 
@@ -2194,6 +2646,7 @@ def set_surface_bg(hex_color: str, sync_bar: bool = False) -> str:
     targets = _theme_toml_targets()
     _update_toml_key_in_section("colors", "surface_bg", f'"{norm_hex}"', target_files=targets, create_fallback=True)
     _update_toml_key_in_section("colors", "window_bg", f'"{new_rgba}"', target_files=targets, create_fallback=True)
+    notify_nc_ai_theme_reload()
 
     if sync_bar is True:
         apply_bar_transparency(sync_opacity=get_bar_sync_opacity(), sync_color=True)
@@ -2251,9 +2704,13 @@ def is_inner_rounded_box_style(box_style: str = None) -> bool:
 def get_effective_window_radius() -> int:
     default_rad = 16 if is_rounded_box_style() else 0
     try:
-        return max(0, min(32, int((THEME.get("geometry") or {}).get("window_border_radius", default_rad))))
+        raw_rad = max(0, min(32, int((THEME.get("geometry") or {}).get("window_border_radius", default_rad))))
     except Exception:
-        return default_rad
+        raw_rad = default_rad
+    sc = get_effective_ui_scale()
+    if raw_rad == 0 or abs(sc - 1.0) < 0.01:
+        return raw_rad
+    return max(2, min(44, int(round(raw_rad * sc))))
 
 
 def get_concentric_inner_radius(inner_pad: int | None = None) -> float:
@@ -2261,7 +2718,7 @@ def get_concentric_inner_radius(inner_pad: int | None = None) -> float:
     r_out = float(get_effective_window_radius())
     if r_out <= 0.5:
         return 0.0
-    pad = float(get_layout_margins()[0] if inner_pad is None else inner_pad)
+    pad = float(get_effective_layout_margins()[0] if inner_pad is None else inner_pad)
     bw = float((THEME.get("geometry") or {}).get("window_border_width", 1))
     return max(0.0, r_out - bw - pad)
 

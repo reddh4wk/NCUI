@@ -471,7 +471,7 @@ def _build_by_type(cc_panel, canvas: Canvas, st: dict, mime_to_exts: dict, kv_w:
     exts_full = ", ".join(mime_to_exts.get(sm, [])[:6]) or sext
     cbox.add_kv(t("cc_apps.kv_mime_exts"), f"{Txt(sm, role='val')}  {Txt(exts_full, role='schema')}", key_width=kv_w)
     cur_val_m = (
-        f"{Txt(sd_name, role='focus')}  {Txt(f'({sd_id}) \u00b7 {src_labels.get(ssrc, ssrc)}', role='schema')}"
+        f"{Txt(sd_name, role='focus')}  {Txt(f'({sd_id}) · {src_labels.get(ssrc, ssrc)}', role='schema')}"
         if sd_id
         else Txt(t("common.unset"), role="inactive")
     )

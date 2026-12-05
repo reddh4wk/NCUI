@@ -1417,17 +1417,17 @@ class Panel(BasePanel):
         eth_ifaces = [i for i in ifaces if i["kind"] == "eth"]
         wifi_ifaces = [i for i in ifaces if i["kind"] == "wifi"]
 
-        eth_role = "focus" if any(i["up"] for i in eth_ifaces) else "inactive"
-        wifi_role = "focus" if any(i["up"] for i in wifi_ifaces) else "inactive"
-        bt_role = "focus" if bt["powered"] else "inactive"
+        def _sub_glyph(g: str, active: bool) -> str:
+            return g if active else f"<span alpha='42%'>{g}</span>"
 
-        font = THEME["typography"]["font_family"]
-        sep = f"<span font_family='{font}'>  </span>"
-        icons_part = (
-            f"{Txt('\uf6ff', role=eth_role)}{sep}"
-            f"{Txt('\uf1eb', role=wifi_role)}{sep}"
-            f"{Txt('\uf294', role=bt_role)}"
-        )
+        eth_up = any(i["up"] for i in eth_ifaces)
+        wifi_up = any(i["up"] for i in wifi_ifaces)
+        bt_up = bool(bt["powered"])
+        icons_part = "  ".join((
+            _sub_glyph("\uf6ff", eth_up),
+            _sub_glyph("\uf1eb", wifi_up),
+            _sub_glyph("\uf294", bt_up),
+        ))
 
         if not show_speed:
             return {
@@ -1438,7 +1438,7 @@ class Panel(BasePanel):
 
         vpn_ifaces = [i for i in ifaces if i["kind"] == "vpn" and i["up"]]
         if vpn_ifaces:
-            icons_part += f" {Txt('\uf132', role='focus')}"
+            icons_part += " \uf132"
 
         mon_iface, unit_mode = self._resolve_mon_and_unit(ifaces, prefer_ip=True)
 
@@ -1451,16 +1451,15 @@ class Panel(BasePanel):
             rx_val, tx_val = sp["rx"], sp["tx"]
             disp_iface = mon_iface
 
-        rx_str = format_speed(rx_val, unit_mode)
-        tx_str = format_speed(tx_val, unit_mode)
-
-        rx_ic_role = "focus" if rx_val > 64.0 else "inactive"
-        tx_ic_role = "focus" if tx_val > 64.0 else "inactive"
+        rx_str = Canvas.escape(format_speed(rx_val, unit_mode))
+        tx_str = Canvas.escape(format_speed(tx_val, unit_mode))
+        rx_ic = _sub_glyph("\uf063", rx_val > 64.0)
+        tx_ic = _sub_glyph("\uf062", tx_val > 64.0)
         text = (
-            f"{icons_part}   "
-            f"<span font_family='{font}'>{Txt(rx_str, role='focus')}</span> {Txt('\uf063', role=rx_ic_role)}  "
-            f"<span font_family='{font}'>{Txt(tx_str, role='focus')}</span> {Txt('\uf062', role=tx_ic_role)}  "
-            f"<span font_family='{font}'>{Txt(disp_iface, role='schema')}</span>"
+            f"{icons_part}  "
+            f"{rx_str} {rx_ic}  "
+            f"{tx_str} {tx_ic}  "
+            f"<span alpha='68%'>{Canvas.escape(disp_iface)}</span>"
         )
         return {"text": text, "tooltip": "", "class": "module-nc"}
 
@@ -1551,7 +1550,7 @@ class Panel(BasePanel):
             )
             rx_s = format_speed(iface["rx_rate"], unit_mode)
             tx_s = format_speed(iface["tx_rate"], unit_mode)
-            box.add_row(f"  {Txt('\uf063', role='ok_soft')} {rx_s}   {Txt('\uf062', role='schema')} {tx_s}")
+            box.add_row(f"  {Txt('', role='ok_soft')} {rx_s}   {Txt('', role='schema')} {tx_s}")
 
         if down_ifaces:
             box.add_section(t("cc_network.inactive_interfaces"))
@@ -1588,7 +1587,7 @@ class Panel(BasePanel):
         else:
             for dev in bt["paired"][:4]:
                 bat_v = dev.get("battery")
-                bat = f" {Txt('\uf240 ' + str(bat_v) + '%', role='ok_soft')}" if bat_v is not None else ""
+                bat = f" {Txt(' ' + str(bat_v) + '%', role='ok_soft')}" if bat_v is not None else ""
                 name_short = canvas.truncate_plain(dev["name"], 18)
                 st_role = "vitality" if dev["connected"] else "schema"
                 left = f"  {dev['icon']} {Txt(name_short, role=st_role)}{bat}"

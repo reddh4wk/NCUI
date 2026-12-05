@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#define WITHOUT_FREERDP_3x_DEPRECATED 1
 #include <freerdp/freerdp.h>
 #include <stdarg.h>
 #include <stdbool.h>

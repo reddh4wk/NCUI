@@ -283,7 +283,7 @@ def _build_mapping_cards(cc_panel, canvas: Canvas, dev: dict | None, prof_hw: di
             else Txt(t("cc_input_controllers.mp_no_rule_hint"), role="inactive")
         )
         rule_acts = (
-            f"{InlineField('cc_ctrl_app', 'cc_ctrl:mp_inline_app', value=rule_txt, empty_label=t('cc_input_controllers.mp_set_rule_btn'), placeholder='steam_app_..', width=18, icon='\u270e', tone='neutral', selected=bool(rule_txt))} "
+            f"{InlineField('cc_ctrl_app', 'cc_ctrl:mp_inline_app', value=rule_txt, empty_label=t('cc_input_controllers.mp_set_rule_btn'), placeholder='steam_app_..', width=18, icon='✎', tone='neutral', selected=bool(rule_txt))} "
             f"{ActionBtn(t('cc_input_controllers.mp_pick_win_btn'), 'cc_ctrl:mp_pick_win', tone='neutral')}"
         )
         comp_box.add_kv(t("cc_input_controllers.mp_target_win_lbl"), rule_disp, right_markup=rule_acts)

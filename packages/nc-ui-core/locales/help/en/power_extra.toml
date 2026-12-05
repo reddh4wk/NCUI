@@ -106,3 +106,78 @@ short = "Triggers a test desktop notification via `notify-send` to verify UPS cr
 ["ups:refresh"]
 title = "Refresh UPS Telemetry Now"
 short = "Invalidates the cached `upsc` readout and triggers an immediate fresh query in the UPS bar popup."
+
+# ==============================================================================
+# STORAGE & DISKS (`panels/cc_disks_*.py`)
+# ==============================================================================
+["cc_sys:usb_fmt_ptable:*"]
+title = "Select Partition Table Layout"
+short = "Chooses GPT (recommended for UEFI and modern drives >2 TB) or MBR/DOS (for legacy BIOS compatibility) when formatting USB drives."
+
+["cc_sys:usb_fmt_wipe:*"]
+title = "Select Pre-Format Wipe Mode"
+short = "Quick clears signatures with `wipefs`; Zero Headers erases the first 16 MiB before partitioning."
+
+["cc_sys:disk_smart_test:*"]
+title = "Run S.M.A.R.T. Self-Test"
+short = "Starts or aborts an internal `smartctl` Short (~2m) or Extended hardware self-test on the selected drive."
+
+["cc_sys:disk_sched:*"]
+title = "Switch Kernel I/O Scheduler"
+short = "Writes the active Linux blk-mq scheduler (`none`, `mq-deadline`, `kyber`, or `bfq`) to `/sys/block/<disk>/queue/scheduler`."
+
+["cc_sys:disks_trim_all"]
+title = "TRIM All Mounted SSDs"
+short = "Runs `fstrim -av` across all mounted discard-capable filesystems to reclaim unused flash blocks."
+
+["cc_sys:disk_bench:*"]
+title = "Run Sequential Read Benchmark"
+short = "Measures non-destructive direct-I/O read throughput (`dd if=/dev/... of=/dev/null iflag=direct`) on the selected drive."
+
+["cc_sys:disk_pt_backup:*"]
+title = "Backup Partition Table"
+short = "Saves an exact `sfdisk -d` partition dump into `~/.local/share/ncui/disk-backups/` before making risky changes."
+
+["cc_sys:vol_luks_dump:*"]
+title = "Inspect LUKS2 Header"
+short = "Runs read-only `cryptsetup luksDump` to inspect LUKS version, cipher, keyslots, and TPM2 token status."
+
+["cc_sys:vol_fsck_repair:*"]
+title = "Repair Unmounted Filesystem"
+short = "Opens a confirmation terminal to run filesystem-specific repair (`e2fsck`, `fsck.vfat`, `ntfsfix`, `btrfs check`, or `xfs_repair`)."
+
+["cc_sys:disk_recovery_tool:*"]
+title = "Launch Data Recovery Tool"
+short = "Starts `testdisk`, `photorec`, or `ddrescue` in an interactive embedded terminal targeting the selected block device."
+
+["cc_sys:disk_gparted:*"]
+title = "Open in GParted"
+short = "Launches GParted elevated on the active desktop session targeting the selected block device."
+
+["cc_rec:run:ddrescue_p1"]
+title = "ddrescue Pass 1 — Fast Resumable Clone"
+short = "Copies healthy sectors to an `.img` + `.map` pair using `-n -d`, skipping damaged areas so the rescue completes quickly without stressing failing media."
+
+["cc_rec:run:ddrescue_p2"]
+title = "ddrescue Pass 2 — Reverse Deep Scrape"
+short = "Resumes the existing `.map` with `-r 3 -R` (reverse reads) to retry remaining damaged or skipped sectors safely."
+
+["cc_rec:run:photorec"]
+title = "Run Preconfigured PhotoRec Scan"
+short = "Runs scripted PhotoRec recovery with only the selected file-type profile enabled and writes outputs into the workspace folder on a separate drive."
+
+["cc_rec:out_prompt"]
+title = "Configure Forensics Output Folder"
+short = "Sets where cloned `.img` files, `.map` logs, and carved files are saved; automatically blocked if it resides on the same physical disk as the source."
+
+["cc_rec:loop_attach:*"]
+title = "Expose .img Partitions Read-Only"
+short = "Runs `losetup --read-only --partscan` so partitions inside a whole-disk `.img` appear as `/dev/loopXpY` for `btrfs restore`, `ntfsundelete`, or file browsing."
+
+["cc_rec:run:ntfsundelete_recover"]
+title = "Recover Deleted NTFS Files"
+short = "Extracts recoverable files matching the active profile pattern (`>= 80%` cluster integrity) into `ntfs_out/` with user ownership restored."
+
+["cc_sys:disk_badblocks:*"]
+title = "Non-Destructive Surface Scan (`badblocks`)"
+short = "Runs read-only `badblocks -sv -b 4096` on unmounted healthy drives and saves the sector log to `~/.local/share/ncui/`. Avoid on failing recovery drives."

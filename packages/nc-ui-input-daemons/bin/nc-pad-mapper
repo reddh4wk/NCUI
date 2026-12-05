@@ -919,6 +919,11 @@ class PadMapperDaemon:
 
 
 def main() -> int:
+    try:
+        from core.paths import ensure_safe_cwd
+        ensure_safe_cwd()
+    except Exception:
+        pass
     ap = argparse.ArgumentParser(description="NC-UI Controller Compatibility Layer Daemon")
     ap.add_argument("--device", default="", help="Preferred /dev/input/eventX or controller id")
     args = ap.parse_args()

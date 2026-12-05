@@ -42,10 +42,15 @@ except (ValueError, ImportError):
     GtkLayerShell = None
 
 from core.config import (
+    CONFIG,
     THEME,
+    get_effective_font_size_pt,
+    get_effective_ui_scale,
     get_sys_notif_opacity,
     get_sys_notif_style,
+    load_config,
     load_theme,
+    update_active_display_metrics,
 )
 from core.i18n import t
 from panels.cc_engine_notifications import (
@@ -61,8 +66,23 @@ from ui.kit import get_semantic_palette
 _MAX_VISIBLE = 4
 
 
-def _reload_live_notif_theme() -> None:
+def _reload_live_notif_theme() -> int:
     THEME.update(load_theme())
+    CONFIG.update(load_config())
+    mon_w = 1920
+    try:
+        disp = Gdk.Display.get_default()
+        if disp is not None and disp.get_n_monitors() > 0:
+            mon = disp.get_primary_monitor() or disp.get_monitor(0)
+            if mon is not None:
+                g = mon.get_geometry()
+                mon_w = max(320, int(g.width))
+                w_mm = int(mon.get_width_mm() or 0) if hasattr(mon, "get_width_mm") else 0
+                h_mm = int(mon.get_height_mm() or 0) if hasattr(mon, "get_height_mm") else 0
+                update_active_display_metrics(mon_w, max(240, int(g.height)), w_mm, h_mm)
+    except Exception:
+        pass
+    return mon_w
 
 
 def _resolve_transition(pos: str, effect: str) -> tuple[Gtk.RevealerTransitionType, int, bool]:
@@ -85,7 +105,7 @@ def _resolve_transition(pos: str, effect: str) -> tuple[Gtk.RevealerTransitionTy
 
 def build_popup_card(notif: dict, uid: str, clickable: bool = False, on_link=None) -> StyledNotifCard:
     """Build a composable Cairo notification card respecting active sys_notif_style, opacity & severity."""
-    _reload_live_notif_theme()
+    mon_w = _reload_live_notif_theme()
     pal = get_semantic_palette()
 
     app_name = str(notif.get("app") or notif.get("app_name") or "NC-UI").strip() or "NC-UI"
@@ -134,7 +154,7 @@ def build_popup_card(notif: dict, uid: str, clickable: bool = False, on_link=Non
         body_click_uri=f"popup:open:{uid}" if clickable else "",
         header_prefix=hdr_pref,
         opacity=eff_op,
-        max_width_px=460,
+        max_width_px=min(max(240, mon_w - 24), int(round(460 * get_effective_ui_scale()))),
         on_link=on_link,
     )
 
@@ -331,7 +351,7 @@ class NotifyPopupHost(Gtk.Window):
             border: none;
             box-shadow: none;
             font-family: '{typo["font_family"]}', 'Font Awesome 6 Free', 'Font Awesome 6 Brands', 'Symbols Nerd Font', monospace;
-            font-size: {typo["font_size"]}pt;
+            font-size: {get_effective_font_size_pt():g}pt;
             font-weight: {typo["font_weight"]};
             font-feature-settings: "liga=0, clig=0, dlig=0, hlig=0";
         }}
@@ -469,6 +489,8 @@ class NotifyPopupHost(Gtk.Window):
 
 
 def main() -> int:
+    from core.paths import ensure_safe_cwd
+    ensure_safe_cwd()
     signal.signal(signal.SIGINT, lambda *_: Gtk.main_quit())
     signal.signal(signal.SIGTERM, lambda *_: Gtk.main_quit())
 

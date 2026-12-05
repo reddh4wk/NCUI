@@ -333,8 +333,14 @@ class ProviderSpec:
     name: str = "Base"
     short_name: str = "AI"
     env_vars: tuple[str, ...] = ()
+    auth_mode: str = "api_key"  # "api_key" | "endpoint" | "none"
+    thinking_levels: tuple[str, ...] = ("off", "low", "medium", "high")
+    native_tools: tuple[dict[str, Any], ...] = ()
+    specialized_slots: tuple[dict[str, Any], ...] = ()
+    extra_settings: tuple[dict[str, Any], ...] = ()
     capabilities: dict[str, bool] = {
         "thinking": False,
+        "web_search": False,
         "google_search": False,
         "url_context": False,
         "code_execution": False,
@@ -344,6 +350,37 @@ class ProviderSpec:
         "files": False,
         "tool_calling": False,
     }
+
+    def has_cap(self, cap: str) -> bool:
+        c = self.capabilities or {}
+        if c.get(cap):
+            return True
+        if cap == "web_search":
+            return bool(c.get("google_search", False))
+        if cap == "google_search":
+            return bool(c.get("web_search", False))
+        return False
+
+    def get_native_tools(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for item in self.native_tools or ():
+            cap = str(item.get("cap") or "").strip()
+            if not cap or self.has_cap(cap):
+                out.append(dict(item))
+        return out
+
+    def get_specialized_slots(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for item in self.specialized_slots or ():
+            cap = str(item.get("cap") or "").strip()
+            if not cap or self.has_cap(cap):
+                out.append(dict(item))
+        return out
+
+    def get_thinking_levels(self) -> tuple[str, ...]:
+        if not self.has_cap("thinking"):
+            return ()
+        return tuple(self.thinking_levels or ())
 
     def fallback_models(self) -> list[dict[str, Any]]:
         return []

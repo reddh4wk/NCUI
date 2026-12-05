@@ -260,6 +260,9 @@ class Panel(BasePanel):
         if os.environ.get("NC_UI_OFFSCREEN") != "1":
             probe.run_async(lambda: sync_image_watcher(is_image_capture_enabled()))
 
+    def get_bar_pill(self) -> dict:
+        return {"text": self.icon, "tooltip": "", "class": "module-nc"}
+
     def _compute_clip_sig(self) -> tuple | None:
         if not probe.has_bin("cliphist"):
             return None
@@ -364,7 +367,7 @@ class Panel(BasePanel):
         if not raw_lines:
             if not pins:
                 hdr_box.add_section()
-                hdr_box.add_row(f"  {Txt(t("clipboard.empty"), role='inactive')}")
+                hdr_box.add_row(f"  {Txt(t('clipboard.empty'), role='inactive')}")
                 hdr_box.add_row(" ")
             return cards
 

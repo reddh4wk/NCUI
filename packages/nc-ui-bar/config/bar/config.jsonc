@@ -15,13 +15,11 @@
     ],
     "modules-center": [
         "custom/media",
-        "custom/settings",
-        "custom/calendar",
-        "custom/notifications"
+        "custom/settings"
     ],
     "modules-right": [
         "custom/telegram",
-        "custom/printers",
+        "custom/disk_sync",
         "custom/kb_layout",
         "custom/desktop",
         "custom/cliphist",
@@ -31,7 +29,6 @@
         "custom/cpu",
         "custom/ram",
         "custom/gpu",
-        "custom/ups",
         "custom/session"
     ],
     "niri/workspaces": {
@@ -48,17 +45,10 @@
         "tooltip": false
     },
     "custom/settings": {
+        "class": "module-nc",
         "format": "\uf013",
         "tooltip": true,
         "on-click": "nc-ctl settings"
-    },
-    "custom/calendar": {
-        "class": "module-nc",
-        "panel": "calendar",
-        "interval": 1,
-        "tooltip": true,
-        "on-click": "nc-ctl popup calendar",
-        "on-click-right": "nc-ctl settings datetime calendar"
     },
     "custom/desktop": {
         "class": "module-nc",
@@ -69,11 +59,13 @@
         "on-click-right": "nc-ctl settings display monitors"
     },
     "custom/cliphist": {
+        "class": "module-nc",
         "format": "\uf0ea",
         "on-click": "nc-ctl popup clipboard",
         "tooltip": true
     },
     "custom/screenshot": {
+        "class": "module-nc",
         "format": "\uf030",
         "tooltip": true,
         "on-click": "nc-ctl popup capture",
@@ -123,23 +115,14 @@
         "on-click": "nc-ctl popup gpu",
         "on-click-right": "nc-ctl settings power gpu"
     },
-    "custom/ups": {
+    "custom/disk_sync": {
         "class": "module-nc",
-        "panel": "ups",
-        "interval": 5,
+        "panel": "disk_sync",
+        "interval": 1,
         "hide-empty-text": true,
         "tooltip": true,
-        "on-click": "nc-ctl popup ups",
-        "on-click-right": "nc-ctl settings power ups"
-    },
-    "custom/printers": {
-        "class": "module-nc",
-        "panel": "printers",
-        "interval": 3,
-        "hide-empty-text": true,
-        "tooltip": true,
-        "on-click": "nc-ctl popup printers",
-        "on-click-right": "nc-ctl settings printers queue"
+        "on-click": "nc-ctl popup disk_sync",
+        "on-click-right": "nc-ctl settings disks partitions"
     },
     "custom/kb_layout": {
         "class": "module-nc",
@@ -149,13 +132,6 @@
         "on-click": "nc-ctl popup kb_layout",
         "on-click-right": "nc-ctl action kb_layout cycle"
     },
-    "custom/notifications": {
-        "class": "module-nc",
-        "panel": "notifications",
-        "interval": 5,
-        "tooltip": true,
-        "on-click": "nc-ctl popup notifications"
-    },
     "custom/telegram": {
         "class": "module-nc",
         "exec": "nc-telegram-status",
@@ -163,7 +139,7 @@
         "interval": 2,
         "hide-empty-text": true,
         "tooltip": true,
-        "on-click": "sh -c 'id=$(niri msg -j windows 2>/dev/null | jq -r \".[] | select((.app_id // \\\"\\\") | test(\\\"telegram\\\"; \\\"i\\\")) | .id\" | head -n1); if [ -n \"$id\" ]; then niri msg action focus-window --id \"$id\"; else nohup sh -c \"Telegram || telegram-desktop\" >/dev/null 2>&1 & fi'",
+        "on-click": "sh -c 'if [ -n \"$NIRI_SOCKET\" ]; then id=$(niri msg -j windows 2>/dev/null | jq -r \".[] | select((.app_id // \\\"\\\") | test(\\\"telegram\\\"; \\\"i\\\")) | .id\" | head -n1); [ -n \"$id\" ] && exec niri msg action focus-window --id \"$id\"; elif [ -n \"$SWAYSOCK\" ]; then swaymsg \"[app_id=.*telegram.*] focus\" >/dev/null 2>&1 && exit 0; elif [ -n \"$HYPRLAND_INSTANCE_SIGNATURE\" ]; then hyprctl dispatch focuswindow \"class:.*[Tt]elegram.*\" >/dev/null 2>&1 && exit 0; fi; nohup sh -c \"Telegram || telegram-desktop\" >/dev/null 2>&1 &'",
         "on-click-right": "pkill -f '(^|/)[Tt]elegram(-desktop)?([[:space:]]|$)' >/dev/null 2>&1 || true"
     },
     "tray": {
@@ -179,6 +155,7 @@
         "tooltip": false
     },
     "custom/session": {
+        "class": "module-nc",
         "format": "\uf011",
         "tooltip": true,
         "on-click": "nc-ctl popup session",

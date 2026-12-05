@@ -9,6 +9,29 @@ from ui.canvas import Canvas
 from ui.kit import ActionBtn, Box, FoldIconBtn, SelectPill, Txt
 from ui.markup import wrap_pango_markup
 from panels.base import BasePanel
+
+PLUGIN_META = {
+    "module_id": "custom/notifications",
+    "panel_id": "notifications",
+    "icon": "\uf0f3",
+    "label": {
+        "en": "Notifications",
+        "it": "Notifiche",
+    },
+    "desc": {
+        "en": "Notification history popup, Do Not Disturb indicator and per-app click actions",
+        "it": "Cronologia notifiche, indicatore Non Disturbare e azioni click per app",
+    },
+    "default_zone": "modules-center",
+    "default_after": "custom/calendar",
+    "bar": {
+        "class": "module-nc",
+        "panel": "notifications",
+        "interval": 5,
+        "tooltip": True,
+        "on-click": "nc-ctl popup notifications",
+    },
+}
 from panels.cc_engine_notifications import (
     _get_app_icon,
     clear_all_notifs,
@@ -50,10 +73,10 @@ class Panel(BasePanel):
         active = get_active_notifs()
         count = len(active)
         icon = "\uf0f3" if count > 0 else "\uf1f6"
-        css_cls = "nc-glow" if count > 0 else "module-nc"
+        css_cls = ["module-nc", "nc-glow"] if count > 0 else ["module-nc", "nc-dim"]
         tip = t("notifications.tooltip_active", count=count) if count > 0 else t("notifications.tooltip_empty")
         return {
-            "text": Txt(icon, role="focus" if count > 0 else "inactive"),
+            "text": icon,
             "tooltip": tip,
             "class": css_cls,
         }

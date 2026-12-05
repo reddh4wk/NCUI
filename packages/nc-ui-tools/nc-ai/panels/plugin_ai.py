@@ -13,12 +13,14 @@ from core.ai_config import (
     WINDOW_MODES,
     get_bar_icon_glyph,
     get_effective_model_prefs,
+    get_provider_cfg,
+    is_provider_ready,
     load_ai_cfg,
     read_runtime_status,
-    resolve_api_keys_for_request,
     save_ai_cfg,
     short_model_name,
 )
+from core.ai_providers import get_provider_optional
 from core.ai_tmux import get_tmux_broker
 from core.config import refresh_bar_modules
 from core.i18n import t
@@ -54,7 +56,7 @@ PLUGIN_META = {
         "tooltip": False,
         "on-click": "nc-ctl ai toggle",
         "on-click-right": "nc-ctl ai tmux",
-        "on-click-middle": "nc-ctl settings tools ai",
+        "on-click-middle": "nc-ctl settings windows ai",
     },
 }
 
@@ -109,7 +111,8 @@ class Panel(BasePanel):
         cur_ic = str(ui_cfg.get("bar_icon") or "sparkles")
         gstyle = str(ui_cfg.get("bar_glow") or "smart")
         wm = str(ui_cfg.get("window_mode") or "column")
-        has_key = bool(resolve_api_keys_for_request(cfg["provider"]["active"]))
+        prov = get_provider_optional(cfg["provider"]["active"])
+        has_key = is_provider_ready(cfg, prov)
 
         badge = StateBadge(has_key, t("cc_ai.opt_badge_on"), t("cc_ai.opt_badge_off"), on_tone="ok")
         box = Box(t("cc_ai.opt_card_title"), icon=get_bar_icon_glyph(cfg), actions=[badge], highlighted=False)
@@ -160,7 +163,9 @@ class Panel(BasePanel):
         cfg = load_ai_cfg()
         ic = get_bar_icon_glyph(cfg)
         st = read_runtime_status()
-        has_key = bool(resolve_api_keys_for_request(cfg["provider"]["active"]))
+        active_pid = str(cfg["provider"]["active"] or "")
+        prov = get_provider_optional(active_pid)
+        has_key = is_provider_ready(cfg, prov)
         lanes = get_tmux_broker().list_lanes()
 
         badge = (
@@ -170,14 +175,15 @@ class Panel(BasePanel):
         )
         box = Box(t("cc_ai.title"), icon=ic, actions=[badge], highlighted=False)
         box.add_row(" ")
-        tlvl = str(cfg["provider"]["thinking_level"])
-        def_m = get_effective_model_prefs(cfg).get("default_model") or ""
+        p_cfg = get_provider_cfg(cfg, active_pid)
+        tlvl = str(p_cfg.get("thinking_level") or "medium")
+        def_m = get_effective_model_prefs(cfg, active_pid).get("default_model") or ""
+        model_disp = short_model_name(def_m, cfg, provider_id=active_pid)
+        if prov and prov.has_cap("thinking"):
+            model_disp = f"{model_disp} · {t(f'cc_ai.think_{tlvl}')}"
         box.add_kv(
             t("cc_ai.kv_default_model"),
-            Txt(
-                f"{short_model_name(def_m, cfg)} · {t(f'cc_ai.think_{tlvl}')}",
-                role="focus_val",
-            ),
+            Txt(model_disp, role="focus_val"),
             key_width=14,
         )
         box.add_kv(
@@ -210,7 +216,7 @@ class Panel(BasePanel):
         elif uri == "ai:toggle_tmux" and nc_ai:
             probe.spawn_bg([nc_ai, "tmux"])
         elif uri == "ai:open_cc" and nc_ctl:
-            probe.spawn_bg([nc_ctl, "settings", "tools", "ai"])
+            probe.spawn_bg([nc_ctl, "settings", "windows", "ai"])
 
     def on_bar_action(self, action: str, args: list | None = None) -> None:
         nc_ai = find_bin("nc-ai")

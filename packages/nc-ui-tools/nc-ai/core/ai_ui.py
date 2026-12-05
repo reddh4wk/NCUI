@@ -44,21 +44,30 @@ from core.ai_config import (  # noqa: E402
     ensure_runtime_dir,
     get_bar_icon_glyph,
     get_effective_model_prefs,
+    get_provider_cfg,
+    get_provider_tool_default,
     load_ai_cfg,
     save_ai_cfg,
     short_model_name,
 )
-from core.ai_providers import get_provider_optional  # noqa: E402
+from core.ai_providers import discover_providers, get_provider_optional  # noqa: E402
 from core.ai_tmux import get_tmux_broker  # noqa: E402
 from core.ai_worker import ensure_worker_running, worker_request  # noqa: E402
 from core.config import (  # noqa: E402
     THEME,
     get_box_opacity,
+    get_concentric_inner_radius,
+    get_config_dir,
+    get_effective_font_size_pt,
+    get_effective_layout_margins,
+    get_effective_ui_scale,
     get_effective_window_bg,
     get_effective_window_radius,
     get_layout_margins,
     get_surface_bg_rgb,
     get_tiled_push_niri,
+    reload_theme_in_place,
+    update_active_display_metrics,
 )
 from core.i18n import get_active_language, t  # noqa: E402
 from core.paths import find_bin  # noqa: E402
@@ -133,6 +142,13 @@ def _title_wrap(text: str) -> str:
     return f"{l_br}{text}{r_br}"
 
 
+def _button_brackets() -> tuple[str, str]:
+    bb = _ascii_cfg().get("button_brackets") or ["[", "]"]
+    if len(bb) >= 2:
+        return str(bb[0]), str(bb[1])
+    return "[", "]"
+
+
 def _pill_dots() -> tuple[str, str]:
     pd = _ascii_cfg().get("pill_dots") or ["◆", "◇"]
     return (str(pd[0]), str(pd[1])) if len(pd) >= 2 else ("◆", "◇")
@@ -152,6 +168,148 @@ def _br(label: str) -> str:
     if s.startswith("[") and s.endswith("]"):
         return s
     return f"[{s}]"
+
+
+_AI_ALNUM_RE = re.compile(r"[A-Za-z0-9\u00C0-\u024F]")
+_AI_PUA_LEAD_RE = re.compile(r"^([\ue000-\uf8ff\U000f0000-\U0010ffff])\s+(.+)$")
+
+
+class _AiOpticalLabel(Gtk.Label):
+    """Gtk.Label subclass that centers glyphs optically by cap-height (text) or ink rect (icons/symbols)."""
+
+    _cap_cache: dict[tuple[str, int], float] = {}
+
+    def __init__(self, text: str = "", *, markup: str = "", xalign: float = 0.5) -> None:
+        super().__init__()
+        self.set_single_line_mode(True)
+        self.set_xalign(xalign)
+        self.set_valign(Gtk.Align.FILL)
+        if markup:
+            self.set_markup(markup)
+        elif text:
+            self.set_text(text)
+
+    @classmethod
+    def _cap_half_height(cls, pango_ctx: Pango.Context, font_desc: Pango.FontDescription) -> float:
+        key = (font_desc.to_string(), int(pango_ctx.get_serial()))
+        cached = cls._cap_cache.get(key)
+        if cached is not None:
+            return cached
+        ref = Pango.Layout.new(pango_ctx)
+        ref.set_font_description(font_desc)
+        ref.set_text("H0", -1)
+        ink, _log = ref.get_extents()
+        base = ref.get_baseline() / Pango.SCALE
+        if ink.height > 0:
+            cap_mid = base - (ink.y + ink.height / 2.0) / Pango.SCALE
+        else:
+            cap_mid = base * 0.5
+        cls._cap_cache[key] = cap_mid
+        return cap_mid
+
+    def do_draw(self, cr) -> bool:
+        alloc = self.get_allocation()
+        w, h = alloc.width, alloc.height
+        if w <= 0 or h <= 0:
+            return False
+        layout = self.get_layout()
+        if layout is None:
+            return False
+        ctx = self.get_style_context()
+
+        parent = self.get_parent()
+        if isinstance(parent, Gtk.Button):
+            target_mid = h / 2.0
+        elif isinstance(parent, Gtk.Box) and isinstance(parent.get_parent(), Gtk.Button):
+            p_alloc = parent.get_allocation()
+            target_mid = (p_alloc.height / 2.0) - (alloc.y - p_alloc.y)
+        else:
+            target_mid = h / 2.0
+
+        ink, log = layout.get_extents()
+        plain = layout.get_text() or ""
+        if _AI_ALNUM_RE.search(plain):
+            base = layout.get_baseline() / Pango.SCALE
+            optical_mid = base - self._cap_half_height(layout.get_context(), self._resolved_font_desc(layout))
+        elif ink.height > 0:
+            optical_mid = (ink.y + ink.height / 2.0) / Pango.SCALE
+        else:
+            optical_mid = (log.y + log.height / 2.0) / Pango.SCALE
+
+        ly = math.floor(target_mid - optical_mid + 0.5)
+        if abs(self.get_xalign() - 0.5) < 0.05 and ink.width > 0 and "\n" not in plain:
+            lx = math.floor((w - ink.width / Pango.SCALE) / 2.0 - (ink.x / Pango.SCALE) + 0.5)
+        else:
+            ox, _oy = self.get_layout_offsets()
+            lx = ox - alloc.x
+        Gtk.render_layout(ctx, cr, lx, ly, layout)
+        return True
+
+    @staticmethod
+    def _resolved_font_desc(layout: Pango.Layout) -> Pango.FontDescription:
+        return layout.get_font_description() or layout.get_context().get_font_description()
+
+
+def _set_ai_btn_content(btn: Gtk.Button, raw_label: str, *, bracketed: bool = True) -> None:
+    """Replace button child with optically aligned `_AiOpticalLabel` segments & `structure` brackets."""
+    for ch in list(btn.get_children()):
+        btn.remove(ch)
+    s = str(raw_label or "").strip()
+    if s.startswith("[") and s.endswith("]") and len(s) >= 2:
+        s = s[1:-1].strip()
+    if not s:
+        return
+
+    b_l, b_r = _button_brackets() if bracketed else ("", "")
+    has_brk = bool(b_l or b_r)
+
+    def _mk_brk(txt: str) -> _AiOpticalLabel:
+        lb = _AiOpticalLabel(txt)
+        lb.get_style_context().add_class("nc-ai-bracket")
+        return lb
+
+    hb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+    hb.set_halign(Gtk.Align.CENTER)
+    hb.set_valign(Gtk.Align.FILL)
+    if has_brk and b_l:
+        hb.pack_start(_mk_brk(b_l), False, False, 0)
+
+    m_lead = _AI_PUA_LEAD_RE.match(s)
+    if m_lead:
+        ic = _AiOpticalLabel(m_lead.group(1))
+        ic.set_margin_end(5)
+        if has_brk and b_l:
+            ic.set_margin_start(1)
+        hb.pack_start(ic, False, False, 0)
+        tx = _AiOpticalLabel(m_lead.group(2), xalign=0.0)
+        hb.pack_start(tx, False, False, 0)
+    elif has_brk and len(s) == 1 and ord(s) >= 0xE000:
+        ic = _AiOpticalLabel(s)
+        ic.set_margin_start(1)
+        ic.set_margin_end(1)
+        hb.pack_start(ic, False, False, 0)
+    else:
+        tx = _AiOpticalLabel(s, xalign=0.5)
+        hb.pack_start(tx, False, False, 0)
+
+    if has_brk and b_r:
+        rb = _mk_brk(b_r)
+        if m_lead:
+            rb.set_margin_start(1)
+        hb.pack_start(rb, False, False, 0)
+
+    btn.add(hb)
+    hb.show_all()
+
+
+def _make_ai_btn(label: str, cb, extra_cls: str = "", *, bracketed: bool = True) -> Gtk.Button:
+    b = Gtk.Button()
+    b.get_style_context().add_class("nc-ai-btn")
+    if extra_cls:
+        b.get_style_context().add_class(extra_cls)
+    _set_ai_btn_content(b, label, bracketed=bracketed)
+    b.connect("clicked", cb)
+    return b
 
 
 def _parse_rgba(color_str: str, alpha_override: float | None = None) -> tuple[float, float, float, float]:
@@ -261,20 +419,22 @@ class _AiRuleBar(Gtk.Box):
 
 
 class _AiCairoBox(Gtk.Box):
-    """NC-UI Cairo framed card (respects box_style + optional inline top-border header row or left accent bar)."""
+    """NC-UI Cairo framed card with live `THEME` palette/surface/opacity/radius resolution."""
 
     def __init__(
         self,
         *,
         border_color_key: str = "structure",
-        bg_rgba: tuple[float, float, float, float] | None = None,
+        surface: str = "none",
+        bg_alpha_scale: float = 1.0,
         header_row: Gtk.Box | None = None,
         left_accent_only: bool = False,
         spacing: int = 4,
     ) -> None:
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=spacing)
         self._border_color_key = border_color_key
-        self._bg_rgba = bg_rgba
+        self._surface = surface
+        self._bg_alpha_scale = float(bg_alpha_scale)
         self._header_row = header_row
         self._left_accent_only = left_accent_only
         self.set_app_paintable(True)
@@ -285,6 +445,24 @@ class _AiCairoBox(Gtk.Box):
             self._border_color_key = key
             self.queue_draw()
 
+    def _resolve_bg_rgba(self, pal: dict[str, str]) -> tuple[float, float, float, float] | None:
+        if self._surface == "none":
+            return None
+        if self._surface == "box":
+            sr, sg, sb = get_surface_bg_rgb()
+            a = max(0.35, min(0.92, float(get_box_opacity()) * self._bg_alpha_scale))
+            return sr / 255.0, sg / 255.0, sb / 255.0, a
+        if self._surface == "intent_tint":
+            r, g, b, _ = _parse_rgba(pal["intent"])
+            return r, g, b, 0.06 * self._bg_alpha_scale
+        if self._surface == "attention_tint":
+            r, g, b, _ = _parse_rgba(pal["attention"])
+            return r, g, b, 0.07 * self._bg_alpha_scale
+        if self._surface == "fault_tint":
+            r, g, b, _ = _parse_rgba(pal["fault"])
+            return r, g, b, 0.10 * self._bg_alpha_scale
+        return None
+
     def _on_draw(self, _w: Gtk.Widget, cr: cairo.Context) -> bool:
         w = float(self.get_allocated_width())
         h = float(self.get_allocated_height())
@@ -293,13 +471,14 @@ class _AiCairoBox(Gtk.Box):
         pal = get_semantic_palette()
         br, bg_c, bb, ba = _parse_rgba(pal.get(self._border_color_key, pal["structure"]))
         bs = _box_style()
-        rad = 4.5 if bs in ("rounded", "dashed") else 0.0
+        rad = min(6.0, float(get_concentric_inner_radius())) if bs in ("rounded", "dashed") else 0.0
+        bg_rgba = self._resolve_bg_rgba(pal)
 
         if self._left_accent_only:
             cr.save()
-            if self._bg_rgba and self._bg_rgba[3] > 0.001:
-                cr.set_source_rgba(*self._bg_rgba)
-                _trace_rect(cr, 0.0, 0.0, w, h, min(3.0, rad))
+            if bg_rgba and bg_rgba[3] > 0.001:
+                cr.set_source_rgba(*bg_rgba)
+                _trace_rect(cr, 0.0, 0.0, w, h, min(4.0, rad))
                 cr.fill()
             cr.set_source_rgba(br, bg_c, bb, 0.92)
             cr.rectangle(0.0, 2.0, 2.5, max(2.0, h - 4.0))
@@ -327,8 +506,8 @@ class _AiCairoBox(Gtk.Box):
         bh = max(2.0, y_bot - y_top)
 
         cr.save()
-        if self._bg_rgba and self._bg_rgba[3] > 0.001:
-            cr.set_source_rgba(*self._bg_rgba)
+        if bg_rgba and bg_rgba[3] > 0.001:
+            cr.set_source_rgba(*bg_rgba)
             _trace_rect(cr, x0, y_top, bw, bh, rad)
             cr.fill()
 
@@ -372,25 +551,35 @@ def _build_ai_css() -> str:
     geom = THEME.get("geometry") or {}
     cols = THEME.get("colors") or {}
     ff = _font_family()
-    fpt = typo.get("font_size", 10)
+    fpt = get_effective_font_size_pt()
+    fw = str(typo.get("font_weight") or "bold").strip() or "normal"
     win_bg = get_effective_window_bg()
     rad = int(round(get_effective_window_radius()))
     bw = int(geom.get("window_border_width", 1))
     bc = str(cols.get("window_border") or p["structure"])
     sr, sg, sb = get_surface_bg_rgb()
     box_a = max(0.70, min(0.98, float(get_box_opacity())))
-    pop_bg = f"rgba({sr},{sg},{sb},{max(0.95, box_a):.3f})"
+    pop_bg = f"rgba({sr},{sg},{sb},{max(0.96, box_a):.3f})"
     bs = _box_style()
-    inner_rad = 4 if bs in ("rounded", "dashed") else 0
+    inner_rad = max(0, int(round(get_concentric_inner_radius()))) if bs in ("rounded", "dashed") else 0
 
     return f"""
     window.nc-ai-win {{
         background-color: transparent;
         font-family: '{ff}', 'Font Awesome 6 Free', 'Font Awesome 6 Brands', 'Symbols Nerd Font', monospace;
         font-size: {fpt}pt;
-        font-weight: normal;
+        font-weight: {fw};
         font-feature-settings: "liga=0, clig=0, dlig=0, hlig=0";
         color: {p['focus_val']};
+    }}
+    window.nc-ai-win, window.nc-ai-win *,
+    window.nc-ai-win button, window.nc-ai-win button:hover,
+    window.nc-ai-win button:active, window.nc-ai-win button:focus,
+    window.nc-ai-win button:backdrop, window.nc-ai-win button:disabled,
+    window.nc-ai-win label {{
+        text-shadow: none;
+        -gtk-icon-shadow: none;
+        outline: none;
     }}
     .nc-ai-frame, .nc-ai-wing-frame {{
         background-color: {win_bg};
@@ -404,36 +593,47 @@ def _build_ai_css() -> str:
     }}
     .nc-ai-title {{
         color: {p['focus']};
-        font-weight: normal;
     }}
     .nc-ai-muted {{
         color: {p['schema']};
         font-size: 0.92em;
     }}
-    /* Golden Standard Channel 2: zero resting border & zero resting fill on buttons */
+    /* Golden Standard Channel 1-3: resting brackets=structure, zero resting fill on ActionBtn */
     .nc-ai-btn, .nc-ai-btn label {{
         background-image: none;
         background-color: transparent;
         border: none;
         border-radius: {inner_rad}px;
-        padding: 2px 4px;
+        padding: 4px 6px;
         color: {p['schema']};
-        font-weight: normal;
-        min-height: 0;
+        font-weight: {fw};
+        min-height: 24px;
         min-width: 0;
         box-shadow: none;
+        text-shadow: none;
+        -gtk-icon-shadow: none;
     }}
     .nc-ai-btn label {{
         padding: 0;
+        min-height: 0;
         color: inherit;
+    }}
+    .nc-ai-btn label.nc-ai-bracket {{
+        color: {p['structure']};
     }}
     .nc-ai-btn:hover {{
         color: {p['focus']};
-        background-color: rgba(255,255,255,0.07);
+        background-color: {p['structure_bg']};
+    }}
+    .nc-ai-btn:hover label.nc-ai-bracket {{
+        color: {p['focus']};
     }}
     .nc-ai-btn-active {{
         color: {p['intent']};
         background-color: {p['intent_bg']};
+    }}
+    .nc-ai-btn-active label.nc-ai-bracket {{
+        color: {p['intent']};
     }}
     .nc-ai-btn-apply {{
         color: {p['vitality']};
@@ -467,20 +667,27 @@ def _build_ai_css() -> str:
     }}
     .nc-ai-entry:focus {{
         border-color: {p['intent']};
+        background-color: {p['intent_bg']};
     }}
     .nc-ai-chip {{
         background-image: none;
         background-color: {p['intent_bg']};
         border: none;
         border-radius: {inner_rad}px;
-        padding: 1px 6px;
+        padding: 3px 8px;
         color: {p['intent']};
         font-size: 0.90em;
-        min-height: 0;
+        min-height: 22px;
         box-shadow: none;
+        text-shadow: none;
+        -gtk-icon-shadow: none;
     }}
     .nc-ai-chip:hover {{
         color: {p['focus']};
+    }}
+    .nc-ai-chip-att {{
+        background-color: {p['structure_bg']};
+        color: {p['focus_val']};
     }}
     .nc-ai-composer-text, .nc-ai-composer-text text {{
         background-color: transparent;
@@ -488,38 +695,53 @@ def _build_ai_css() -> str:
         caret-color: {p['intent']};
         font-family: '{ff}', 'Symbols Nerd Font', monospace;
     }}
+    /* Golden Law §3.2: Send ActionBtn has zero resting fill; live Stop/Mic-Live hold state fill */
     .nc-ai-icon-send {{
-        color: {p['intent']};
-        background-color: {p['intent_bg']};
+        color: {p['vitality']};
+        background-color: transparent;
+    }}
+    .nc-ai-icon-send:hover {{
+        color: {p['vitality']};
+        background-color: {p['vitality_bg']};
     }}
     .nc-ai-icon-mic-live {{
         color: {p['fault']};
         background-color: {p['fault_bg']};
     }}
+    .nc-ai-icon-mic-live:hover {{
+        color: {p['fault']};
+        background-color: {_hex_to_css_rgba(p['fault'], 0.24)};
+    }}
     .nc-ai-icon-stop {{
         color: {p['interrupt']};
         background-color: {p['interrupt_bg']};
     }}
-    /* Floating Popovers (+ menu, Model+Thinking selector, Chats list) */
+    .nc-ai-icon-stop:hover {{
+        color: {p['interrupt']};
+        background-color: {_hex_to_css_rgba(p['interrupt'], 0.24)};
+    }}
+    /* Floating Popovers (Overlay treatment §5.2: focus border, opaque >= 0.96, concentric radius) */
     .nc-ai-popover {{
         background-color: {pop_bg};
-        border: 1px solid {p['focus']};
+        border: {bw}px solid {p['focus']};
         border-radius: {inner_rad}px;
         padding: 6px;
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.72);
     }}
     .nc-ai-menu-item {{
         background-image: none;
         background-color: transparent;
         border: none;
         border-radius: {inner_rad}px;
-        padding: 4px 8px;
+        padding: 6px 10px;
         color: {p['focus_val']};
-        min-height: 0;
+        min-height: 28px;
         box-shadow: none;
+        text-shadow: none;
+        -gtk-icon-shadow: none;
     }}
     .nc-ai-menu-item:hover {{
-        background-color: rgba(255,255,255,0.07);
+        background-color: {p['structure_bg']};
         color: {p['focus']};
     }}
     .nc-ai-menu-item-on {{
@@ -547,7 +769,7 @@ def _build_ai_css() -> str:
         border: none;
     }}
     scrollbar slider, scrollbar.overlay-indicator slider {{
-        background-color: rgba(255, 255, 255, 0.20);
+        background-color: {_hex_to_css_rgba(p['schema'], 0.35)};
         border-radius: 4px;
         min-width: 4px;
         min-height: 24px;
@@ -573,19 +795,28 @@ def _copy_clipboard(text: str) -> None:
     cb.set_text(text, -1)
 
 
+_CLIP_IMAGE_MIMES: tuple[tuple[str, str], ...] = (
+    ("image/png", ".png"),
+    ("image/jpeg", ".jpg"),
+    ("image/webp", ".webp"),
+)
+
+
 def _read_wayland_clipboard() -> dict[str, Any] | None:
-    """Read image/png or text from Wayland clipboard (`wl-paste`)."""
+    """Read image (`png`/`jpeg`/`webp`) or text from Wayland clipboard (`wl-paste`)."""
     if shutil.which("wl-paste"):
         ok_t, types_raw = probe.run_cmd(["wl-paste", "--list-types"], timeout=1.5)
         types = set((types_raw or "").splitlines()) if ok_t else set()
-        if "image/png" in types:
+        for mime, ext in _CLIP_IMAGE_MIMES:
+            if mime not in types:
+                continue
             try:
-                raw = subprocess.check_output(["wl-paste", "--type", "image/png"], timeout=2.5)
+                raw = subprocess.check_output(["wl-paste", "--type", mime], timeout=2.5)
                 if raw:
                     ensure_runtime_dir()
-                    p = RUNTIME_DIR / f"clip_{secrets.token_hex(4)}.png"
+                    p = RUNTIME_DIR / f"clip_{secrets.token_hex(4)}{ext}"
                     p.write_bytes(raw)
-                    return {"kind": "file", "path": str(p), "name": p.name, "mime": "image/png"}
+                    return {"kind": "file", "path": str(p), "name": p.name, "mime": mime}
             except Exception:
                 pass
         ok_txt, txt = probe.run_cmd(["wl-paste", "--no-newline"], timeout=1.5)
@@ -707,12 +938,7 @@ class TmuxRackWidget(Gtk.Box):
 
     @staticmethod
     def _mk_btn(label: str, cb, extra_cls: str = "") -> Gtk.Button:
-        b = Gtk.Button(label=_br(label))
-        b.get_style_context().add_class("nc-ai-btn")
-        if extra_cls:
-            b.get_style_context().add_class(extra_cls)
-        b.connect("clicked", cb)
-        return b
+        return _make_ai_btn(label, cb, extra_cls)
 
     def _toggle_layout(self, *_a) -> None:
         cfg = load_ai_cfg()
@@ -745,7 +971,7 @@ class TmuxRackWidget(Gtk.Box):
         cfg = load_ai_cfg()
         td = cfg["tmux_drawer"]
         layout_mode = str(td.get("layout") or "split")
-        self._btn_layout.set_label(_br("\uf0db" if layout_mode == "split" else "\uf0c9"))
+        _set_ai_btn_content(self._btn_layout, "\uf0db" if layout_mode == "split" else "\uf0c9")
         self._btn_layout.set_tooltip_text(t("cc_ai.tlay_split") if layout_mode == "split" else t("cc_ai.tlay_tabs"))
 
         if self._offscreen_mock:
@@ -807,8 +1033,7 @@ class TmuxRackWidget(Gtk.Box):
         font_pt = float(td.get("font_size_pt", 9.0))
         broker = get_tmux_broker()
 
-        sr, sg, sb = get_surface_bg_rgb()
-        lane_bg = (sr / 255.0, sg / 255.0, sb / 255.0, max(0.55, min(0.92, float(get_box_opacity()) * 0.85)))
+        sr, sg, sb = get_surface_bg_rgb()  # kept only if referenced; cards read surface live
         dot_on, dot_off = _pill_dots()
         for ln in visible_lanes:
             lid = ln["id"]
@@ -838,7 +1063,7 @@ class TmuxRackWidget(Gtk.Box):
             lh.pack_start(b_stp, False, False, 0)
             lh.pack_start(b_kil, False, False, 0)
 
-            card = _AiCairoBox(border_color_key="structure", bg_rgba=lane_bg, header_row=lh, spacing=4)
+            card = _AiCairoBox(border_color_key="structure", surface="box", bg_alpha_scale=0.85, header_row=lh, spacing=4)
             card.pack_start(lh, False, False, 0)
 
             if self._offscreen_mock:
@@ -1058,16 +1283,15 @@ class AiChatWindow(Gtk.Window):
             self._cfg["ui"]["window_mode"] = force_mode
             save_ai_cfg(self._cfg)
 
-        prefs = get_effective_model_prefs(self._cfg)
+        self._theme_mtime = self._read_theme_mtime()
+        prefs_prov = get_provider_optional(str(self._cfg["provider"].get("active") or ""))
+        self._provider_id = prefs_prov.id if prefs_prov else str(self._cfg["provider"].get("active") or "gemini")
+        p_cfg = get_provider_cfg(self._cfg, self._provider_id)
+        prefs = get_effective_model_prefs(self._cfg, self._provider_id)
         self._model = str(prefs.get("default_model") or "")
-        self._thinking_level = str(self._cfg["provider"]["thinking_level"])
-        self._active_mode = "chat"  # chat | image | deep_research
-        self._tools = {
-            "google_search": bool(self._cfg["tools"].get("default_google_search", False)),
-            "url_context": bool(self._cfg["tools"].get("default_url_context", True)),
-            "code_execution": bool(self._cfg["tools"].get("default_code_exec", False)),
-            "guided_learning": bool(self._cfg["tools"].get("default_guided_learning", False)),
-        }
+        self._thinking_level = str(p_cfg.get("thinking_level") or "medium")
+        self._active_mode = "chat"
+        self._tools = self._init_tools_for_provider(prefs_prov)
         self._attachments: list[dict[str, Any]] = []
         self._streaming = False
         self._queued_msgs: list[dict[str, Any]] = []
@@ -1260,12 +1484,7 @@ class AiChatWindow(Gtk.Window):
             self._root_hbox.pack_start(self._split_handle, False, False, 0)
 
     def _mk_btn(self, label: str, cb, extra_cls: str = "") -> Gtk.Button:
-        b = Gtk.Button(label=_br(label))
-        b.get_style_context().add_class("nc-ai-btn")
-        if extra_cls:
-            b.get_style_context().add_class(extra_cls)
-        b.connect("clicked", cb)
-        return b
+        return _make_ai_btn(label, cb, extra_cls)
 
     def _build_header(self) -> None:
         hdr = _AiRuleBar(spacing=4)
@@ -1327,9 +1546,7 @@ class AiChatWindow(Gtk.Window):
         wrap.pack_start(self._queue_holder, False, False, 0)
 
         # NC-UI Cairo TUI 2-Row Composer (Row 1: full-width TextView, Row 2: [+] ... [Model · Level ⌄] [🎤/↑])
-        sr, sg, sb = get_surface_bg_rgb()
-        comp_bg = (sr / 255.0, sg / 255.0, sb / 255.0, max(0.55, min(0.90, float(get_box_opacity()) * 0.88)))
-        self._composer_frame = _AiCairoBox(border_color_key="structure", bg_rgba=comp_bg, spacing=2)
+        self._composer_frame = _AiCairoBox(border_color_key="structure", surface="box", bg_alpha_scale=0.88, spacing=2)
         self._last_composer_h = 0
         self._composer_needs_scroll = False
         self._composer_sync_queued = False
@@ -1389,13 +1606,14 @@ class AiChatWindow(Gtk.Window):
 
         self._pill_box.pack_start(_make_spacer(), True, True, 0)
 
-        # Combined NC-UI bracket `[Model Level ⌄]` trigger
+        # Combined NC-UI bracket `[Model · Level ⌄]` trigger
         self._btn_model = Gtk.Button()
         self._btn_model.get_style_context().add_class("nc-ai-btn")
         self._btn_model.set_valign(Gtk.Align.CENTER)
-        self._model_lbl = Gtk.Label()
-        self._model_lbl.set_use_markup(True)
-        self._btn_model.add(self._model_lbl)
+        self._model_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        self._model_box.set_halign(Gtk.Align.CENTER)
+        self._model_box.set_valign(Gtk.Align.FILL)
+        self._btn_model.add(self._model_box)
         self._btn_model.connect("clicked", lambda *_: self._toggle_popover("model"))
         self._pill_box.pack_start(self._btn_model, False, False, 0)
 
@@ -1421,7 +1639,7 @@ class AiChatWindow(Gtk.Window):
         for ch in list(self._pop_holder.get_children()):
             self._pop_holder.remove(ch)
         self._pop_holder.hide()
-        self._btn_plus.set_label(_br("+"))
+        _set_ai_btn_content(self._btn_plus, "+")
 
     def _toggle_popover(self, kind: str) -> None:
         if self._open_popover == kind:
@@ -1430,7 +1648,7 @@ class AiChatWindow(Gtk.Window):
         self._close_popover()
         self._open_popover = kind
         if kind == "plus":
-            self._btn_plus.set_label(_br("×"))
+            _set_ai_btn_content(self._btn_plus, "×")
             self._build_plus_popover()
         elif kind == "model":
             self._build_model_popover()
@@ -1443,19 +1661,94 @@ class AiChatWindow(Gtk.Window):
         if active:
             b.get_style_context().add_class("nc-ai-menu-item-on")
         hb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        ic = Gtk.Label(label=icon)
-        ic.set_width_chars(2)
-        lb = Gtk.Label(label=text)
-        lb.set_xalign(0.0)
+        hb.set_valign(Gtk.Align.FILL)
+        ic = _AiOpticalLabel(icon, xalign=0.5)
+        ic.set_size_request(18, -1)
+        lb = _AiOpticalLabel(text, xalign=0.0)
         hb.pack_start(ic, False, False, 0)
         hb.pack_start(lb, True, True, 0)
         if active:
             dot_on, _ = _pill_dots()
-            chk = Gtk.Label(label=dot_on)
+            chk = _AiOpticalLabel(dot_on, xalign=0.5)
+            chk.set_size_request(14, -1)
+            chk.set_margin_start(6)
             hb.pack_end(chk, False, False, 0)
         b.add(hb)
         b.connect("clicked", lambda *_: cb())
         return b
+
+    def _active_provider(self):
+        return get_provider_optional(self._provider_id)
+
+    def _init_tools_for_provider(self, prov) -> dict[str, bool]:
+        tools_map: dict[str, bool] = {
+            "guided_learning": bool(self._cfg.get("tools", {}).get("default_guided_learning", False)),
+        }
+        if prov is not None:
+            for item in prov.get_native_tools():
+                if item.get("kind") == "toggle":
+                    tid = str(item.get("id") or "")
+                    if tid:
+                        tools_map[tid] = get_provider_tool_default(self._cfg, prov, tid)
+        return tools_map
+
+    def _switch_chat_provider(self, pid: str) -> None:
+        provs = discover_providers()
+        if pid not in provs or pid == self._provider_id:
+            return
+        self._provider_id = pid
+        self._cfg = load_ai_cfg()
+        self._cfg["provider"]["active"] = pid
+        save_ai_cfg(self._cfg)
+        prov = provs[pid]
+        p_cfg = get_provider_cfg(self._cfg, pid)
+        prefs = get_effective_model_prefs(self._cfg, pid)
+        self._model = str(prefs.get("default_model") or "")
+        self._thinking_level = str(p_cfg.get("thinking_level") or "medium")
+        self._active_mode = "chat"
+        self._tools = self._init_tools_for_provider(prov)
+        self._refresh_chips()
+        if not (self._session.get("messages") or []):
+            self._rebuild_messages()
+        self._close_popover()
+        self._toggle_popover("model")
+
+    @staticmethod
+    def _read_theme_mtime() -> float:
+        tp = os.path.join(get_config_dir(), "theme.toml")
+        try:
+            return os.path.getmtime(tp)
+        except OSError:
+            return 0.0
+
+    def reload_theme_live(self) -> None:
+        reload_theme_in_place()
+        self._theme_mtime = self._read_theme_mtime()
+        get_semantic_palette()
+        _install_css()
+        sp = max(8, int((THEME.get("geometry") or {}).get("card_spacing", 6)) * 2)
+        self._msg_vbox.set_spacing(sp)
+        _set_ai_btn_content(self._btn_chats, "\uf0c9")
+        _set_ai_btn_content(self._btn_new, "+")
+        _set_ai_btn_content(self._btn_cc, "\uf013")
+        _set_ai_btn_content(self._btn_close, "\uf00d")
+        _set_ai_btn_content(self._btn_plus, "+")
+        self._rebuild_messages()
+        self._refresh_queue_card()
+        self._refresh_chips()
+        self._refresh_composer_controls()
+        if self._open_popover:
+            cur_pop = self._open_popover
+            self._close_popover()
+            self._toggle_popover(cur_pop)
+        self._wing_widget.refresh_lanes(self._lanes)
+        self._bar_drawer.rack.refresh_lanes(self._lanes)
+        if self.get_visible():
+            self._apply_window_geometry(for_show=True)
+            self.queue_draw()
+        if self._bar_drawer.get_visible():
+            self._bar_drawer._apply_geometry()
+            self._bar_drawer.queue_draw()
 
     def _build_plus_popover(self) -> None:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -1463,20 +1756,41 @@ class AiChatWindow(Gtk.Window):
         box.set_size_request(255, -1)
 
         box.pack_start(self._mk_menu_row("\uf0c6", t("cc_ai.chat_menu_upload"), self._act_upload_file), False, False, 0)
-        box.pack_start(self._mk_menu_row("\uf0ea", t("cc_ai.chat_menu_clipboard"), self._act_paste_clipboard), False, False, 0)
-        box.pack_start(self._mk_menu_row("\uf030", t("cc_ai.chat_menu_screenshot"), self._act_capture_region), False, False, 0)
         box.pack_start(self._mk_menu_row("\uf0f1", t("cc_ai.chat_menu_sysbrief"), self._act_attach_sysbrief), False, False, 0)
 
         sep = Gtk.Box()
         sep.get_style_context().add_class("nc-ai-sep")
         box.pack_start(sep, False, False, 2)
 
-        box.pack_start(self._mk_menu_row("\uf002", t("cc_ai.chat_menu_search"), lambda: self._toggle_tool("google_search"), active=self._tools["google_search"]), False, False, 0)
-        box.pack_start(self._mk_menu_row("\uf0c1", t("cc_ai.chat_menu_url"), lambda: self._toggle_tool("url_context"), active=self._tools["url_context"]), False, False, 0)
-        box.pack_start(self._mk_menu_row("\uf121", t("cc_ai.chat_menu_code"), lambda: self._toggle_tool("code_execution"), active=self._tools["code_execution"]), False, False, 0)
-        box.pack_start(self._mk_menu_row("\uf03e", t("cc_ai.chat_menu_image"), lambda: self._toggle_special_mode("image"), active=(self._active_mode == "image")), False, False, 0)
-        box.pack_start(self._mk_menu_row("\uf5d2", t("cc_ai.chat_menu_research"), lambda: self._toggle_special_mode("deep_research"), active=(self._active_mode == "deep_research")), False, False, 0)
-        box.pack_start(self._mk_menu_row("\uf02d", t("cc_ai.chat_menu_guided"), lambda: self._toggle_tool("guided_learning"), active=self._tools["guided_learning"]), False, False, 0)
+        prov = self._active_provider()
+        if prov is not None:
+            for item in prov.get_native_tools():
+                tid = str(item.get("id") or "")
+                if not tid:
+                    continue
+                mk = str(item.get("menu_label_key") or item.get("label_key") or "")
+                lbl = t(mk) if mk else str(item.get("label") or tid)
+                ic = str(item.get("icon") or "\uf013")
+                if item.get("kind") == "mode":
+                    box.pack_start(
+                        self._mk_menu_row(ic, lbl, lambda m=tid: self._toggle_special_mode(m), active=(self._active_mode == tid)),
+                        False,
+                        False,
+                        0,
+                    )
+                else:
+                    box.pack_start(
+                        self._mk_menu_row(ic, lbl, lambda k=tid: self._toggle_tool(k), active=bool(self._tools.get(tid, False))),
+                        False,
+                        False,
+                        0,
+                    )
+        box.pack_start(
+            self._mk_menu_row("\uf02d", t("cc_ai.chat_menu_guided"), lambda: self._toggle_tool("guided_learning"), active=bool(self._tools.get("guided_learning", False))),
+            False,
+            False,
+            0,
+        )
 
         self._pop_holder.set_halign(Gtk.Align.START)
         self._pop_holder.set_valign(Gtk.Align.END)
@@ -1491,20 +1805,45 @@ class AiChatWindow(Gtk.Window):
     def _build_model_popover(self) -> None:
         self._cfg = load_ai_cfg()
         if not self._offscreen_mode:
-            threading.Thread(target=lambda: worker_request({"cmd": "ensure_models_fresh"}, timeout=2.0, auto_start=False), daemon=True).start()
+            threading.Thread(
+                target=lambda: worker_request({"cmd": "ensure_models_fresh", "provider_id": self._provider_id}, timeout=2.0, auto_start=False),
+                daemon=True,
+            ).start()
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         box.get_style_context().add_class("nc-ai-popover")
-        box.set_size_request(255, -1)
+        box.set_size_request(265, -1)
 
-        prefs = get_effective_model_prefs(self._cfg)
+        provs = discover_providers()
+        prov = provs.get(self._provider_id) or self._active_provider()
+        if prov is not None:
+            self._provider_id = prov.id
+
+        if len(provs) > 1:
+            dot_on, dot_off = _pill_dots()
+            prow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            prow.set_border_width(2)
+            for pid, pspec in provs.items():
+                sel = (pid == self._provider_id)
+                pb = self._mk_btn(
+                    f"{dot_on if sel else dot_off} {pspec.short_name}",
+                    lambda _w, x=pid: self._switch_chat_provider(x),
+                    "nc-ai-btn-active" if sel else "",
+                )
+                prow.pack_start(pb, True, True, 0)
+            box.pack_start(prow, False, False, 0)
+            psep = Gtk.Box()
+            psep.get_style_context().add_class("nc-ai-sep")
+            box.pack_start(psep, False, False, 2)
+
+        prefs = get_effective_model_prefs(self._cfg, self._provider_id)
         pinned = list(prefs.get("pinned_models") or [])
         if self._model and self._model not in pinned:
             pinned.insert(0, self._model)
         for mid in pinned:
             box.pack_start(
                 self._mk_menu_row(
-                    "\U000f0674",
-                    f"{short_model_name(mid, self._cfg)}  ({mid})",
+                    get_bar_icon_glyph(self._cfg),
+                    f"{short_model_name(mid, self._cfg, provider_id=self._provider_id)}  ({mid})",
                     lambda m=mid: self._pick_model(m),
                     active=(mid == self._model),
                 ),
@@ -1513,20 +1852,22 @@ class AiChatWindow(Gtk.Window):
                 0,
             )
 
-        sep = Gtk.Box()
-        sep.get_style_context().add_class("nc-ai-sep")
-        box.pack_start(sep, False, False, 3)
+        t_levels = prov.get_thinking_levels() if prov is not None else ()
+        if t_levels:
+            sep = Gtk.Box()
+            sep.get_style_context().add_class("nc-ai-sep")
+            box.pack_start(sep, False, False, 3)
 
-        lvl_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        lvl_row.set_border_width(4)
-        for lv in THINKING_LEVELS:
-            b = self._mk_btn(
-                t(f"cc_ai.think_{lv}"),
-                lambda _w, x=lv: self._pick_thinking(x),
-                "nc-ai-btn-active" if lv == self._thinking_level else "",
-            )
-            lvl_row.pack_start(b, True, True, 0)
-        box.pack_start(lvl_row, False, False, 0)
+            lvl_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            lvl_row.set_border_width(4)
+            for lv in t_levels:
+                b = self._mk_btn(
+                    t(f"cc_ai.think_{lv}"),
+                    lambda _w, x=lv: self._pick_thinking(x),
+                    "nc-ai-btn-active" if lv == self._thinking_level else "",
+                )
+                lvl_row.pack_start(b, True, True, 0)
+            box.pack_start(lvl_row, False, False, 0)
 
         self._pop_holder.set_halign(Gtk.Align.END)
         self._pop_holder.set_valign(Gtk.Align.END)
@@ -1609,37 +1950,31 @@ class AiChatWindow(Gtk.Window):
                 self._refresh_chips()
         dlg.destroy()
 
-    def _act_paste_clipboard(self) -> None:
-        self._close_popover()
-        item = _read_wayland_clipboard()
-        if item:
-            self._attachments.append(item)
-            self._refresh_chips()
-
-    def _act_capture_region(self) -> None:
-        self._close_popover()
-        if not (shutil.which("grim") and shutil.which("slurp")):
-            return
-
-        def _bg() -> None:
-            ok_s, geom = probe.run_cmd(["slurp"], timeout=30.0)
-            if not ok_s or not geom.strip():
-                return
-            ensure_runtime_dir()
-            out_p = RUNTIME_DIR / f"shot_{secrets.token_hex(4)}.png"
-            ok_g, _ = probe.run_cmd(["grim", "-g", geom.strip(), str(out_p)], timeout=10.0)
-            if ok_g and out_p.is_file():
-                GLib.idle_add(lambda: (self._attachments.append({"kind": "file", "path": str(out_p), "name": out_p.name, "mime": "image/png"}), self._refresh_chips(), False)[2])
-
-        threading.Thread(target=_bg, daemon=True).start()
-
     def _act_attach_sysbrief(self) -> None:
         self._close_popover()
 
         def _bg() -> None:
             res = worker_request({"cmd": "system_brief"}, timeout=16.0)
-            if res.get("ok") and res.get("text"):
-                GLib.idle_add(lambda: (self._attachments.append({"kind": "text_snippet", "name": "System Brief", "text": res["text"]}), self._refresh_chips(), False)[2])
+            brief_txt = str(res.get("text") or "").strip() if res.get("ok") else ""
+            if not brief_txt:
+                try:
+                    from core.ai_worker import _collect_safe_python_brief
+                    brief_txt = str(_collect_safe_python_brief() or "").strip()
+                except Exception:
+                    brief_txt = ""
+            if not brief_txt:
+                return
+
+            def _apply() -> bool:
+                self._attachments = [
+                    a for a in self._attachments
+                    if not (a.get("kind") == "text_snippet" and a.get("name") == "System Brief")
+                ]
+                self._attachments.append({"kind": "text_snippet", "name": "System Brief", "text": brief_txt})
+                self._refresh_chips()
+                return False
+
+            GLib.idle_add(_apply)
 
         threading.Thread(target=_bg, daemon=True).start()
 
@@ -1647,39 +1982,71 @@ class AiChatWindow(Gtk.Window):
         for ch in list(self._chips_box.get_children()):
             self._chips_box.remove(ch)
 
-        def _add_chip(label: str, on_rm) -> None:
-            b = Gtk.Button(label=f"{label}  ×")
+        def _add_chip(label: str, on_rm, tooltip: str = "", cls: str = "nc-ai-chip") -> None:
+            b = Gtk.Button()
             b.get_style_context().add_class("nc-ai-chip")
+            if cls != "nc-ai-chip":
+                b.get_style_context().add_class(cls)
+            hb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+            hb.set_valign(Gtk.Align.FILL)
+            m_lead = _AI_PUA_LEAD_RE.match(label)
+            if m_lead:
+                hb.pack_start(_AiOpticalLabel(m_lead.group(1)), False, False, 0)
+                hb.pack_start(_AiOpticalLabel(m_lead.group(2), xalign=0.0), False, False, 0)
+            else:
+                hb.pack_start(_AiOpticalLabel(label, xalign=0.0), False, False, 0)
+            hb.pack_start(_AiOpticalLabel("×"), False, False, 0)
+            b.add(hb)
+            if tooltip:
+                b.set_tooltip_text(tooltip)
             b.connect("clicked", lambda *_: on_rm())
             self._chips_box.add(b)
 
         if self._rec_proc is not None:
-            lbl = Gtk.Label(label=f"● {t('cc_ai.chat_listening')}")
+            lbl = _AiOpticalLabel(f"● {t('cc_ai.chat_listening')}", xalign=0.5)
             lbl.get_style_context().add_class("nc-ai-chip")
             self._chips_box.add(lbl)
         elif self._transcribing:
-            lbl = Gtk.Label(label=f"◌ {t('cc_ai.chat_transcribing')}")
+            lbl = _AiOpticalLabel(f"◌ {t('cc_ai.chat_transcribing')}", xalign=0.5)
             lbl.get_style_context().add_class("nc-ai-chip")
             self._chips_box.add(lbl)
 
-        if self._active_mode == "image":
-            _add_chip(f"\uf03e {t('cc_ai.chat_menu_image')}", lambda: self._toggle_special_mode("image"))
-        elif self._active_mode == "deep_research":
-            _add_chip(f"\uf5d2 {t('cc_ai.chat_menu_research')}", lambda: self._toggle_special_mode("deep_research"))
-        if self._tools.get("google_search"):
-            _add_chip(f"\uf002 {t('cc_ai.tool_search')}", lambda: self._toggle_tool("google_search"))
-        if self._tools.get("code_execution"):
-            _add_chip(f"\uf121 {t('cc_ai.tool_code')}", lambda: self._toggle_tool("code_execution"))
+        prov = self._active_provider()
+        if prov is not None:
+            for item in prov.get_native_tools():
+                tid = str(item.get("id") or "")
+                ic = str(item.get("icon") or "\uf013")
+                lk = str(item.get("label_key") or item.get("menu_label_key") or "")
+                lbl = t(lk) if lk else str(item.get("label") or tid)
+                if item.get("kind") == "mode":
+                    if self._active_mode == tid:
+                        _add_chip(f"{ic} {lbl}", lambda m=tid: self._toggle_special_mode(m))
+                elif tid != "url_context" and self._tools.get(tid):
+                    _add_chip(f"{ic} {lbl}", lambda k=tid: self._toggle_tool(k))
         if self._tools.get("guided_learning"):
             _add_chip(f"\uf02d {t('cc_ai.tool_guided')}", lambda: self._toggle_tool("guided_learning"))
 
         for idx, att in enumerate(list(self._attachments)):
-            _add_chip(f"\uf0c6 {att.get('name', 'file')}", lambda i=idx: self._remove_attachment(i))
+            tip = (
+                str(att.get("text") or "")[:280].strip()
+                if att.get("kind") == "text_snippet"
+                else str(att.get("path") or "")
+            )
+            _add_chip(
+                f"\uf0c6 {att.get('name', 'file')}",
+                lambda i=idx: self._remove_attachment(i),
+                tooltip=tip,
+                cls="nc-ai-chip-att",
+            )
 
-        has_any = len(self._chips_box.get_children()) > 0
-        self._chips_box.set_visible(has_any)
-        if has_any:
-            self._chips_box.show_all()
+        children = self._chips_box.get_children()
+        if children:
+            for ch in children:
+                ch.show_all()
+            self._chips_box.show()
+        else:
+            self._chips_box.hide()
+        self._refresh_composer_controls()
 
     def _remove_attachment(self, idx: int) -> None:
         if 0 <= idx < len(self._attachments):
@@ -1747,10 +2114,11 @@ class AiChatWindow(Gtk.Window):
                 self._send_current_prompt()
                 return True
         if (ev.state & Gdk.ModifierType.CONTROL_MASK) and ev.keyval in (Gdk.KEY_v, Gdk.KEY_V):
-            # Smart-paste image if clipboard holds image/png
+            # Smart-paste image if clipboard holds PNG/JPEG/WebP
             if shutil.which("wl-paste"):
                 ok_t, types_raw = probe.run_cmd(["wl-paste", "--list-types"], timeout=0.6)
-                if ok_t and "image/png" in (types_raw or "").splitlines():
+                clip_types = set((types_raw or "").splitlines()) if ok_t else set()
+                if any(mime in clip_types for mime, _ext in _CLIP_IMAGE_MIMES):
                     item = _read_wayland_clipboard()
                     if item:
                         self._attachments.append(item)
@@ -1760,13 +2128,26 @@ class AiChatWindow(Gtk.Window):
 
     def _refresh_composer_controls(self) -> None:
         pal = get_semantic_palette()
-        short_m = html.escape(short_model_name(self._model, self._cfg))
-        lvl_s = html.escape(t(f"cc_ai.think_{self._thinking_level}"))
-        self._model_lbl.set_markup(
-            f"<span color='{pal['schema']}'>[</span>"
-            f"<span color='{pal['focus']}'>{short_m}</span> "
-            f"<span color='{pal['schema']}'>· {lvl_s} \uf078]</span>"
-        )
+        prov = self._active_provider()
+        short_m = html.escape(short_model_name(self._model, self._cfg, provider_id=self._provider_id))
+        b_l, b_r = _button_brackets()
+        for ch in list(self._model_box.get_children()):
+            self._model_box.remove(ch)
+        segs: list[str] = []
+        if b_l:
+            segs.append(f"<span color='{pal['structure']}'>{html.escape(b_l)}</span>")
+        segs.append(f"<span color='{pal['focus']}'>{short_m}</span>")
+        if prov is not None and prov.has_cap("thinking"):
+            lvl_s = html.escape(t(f"cc_ai.think_{self._thinking_level}"))
+            segs.append(f"<span color='{pal['schema']}'> · {lvl_s} </span>")
+        else:
+            segs.append(f"<span color='{pal['schema']}'> </span>")
+        segs.append(f"<span color='{pal['schema']}'>\uf078</span>")
+        if b_r:
+            segs.append(f"<span color='{pal['structure']}'>{html.escape(b_r)}</span>")
+        for seg_m in segs:
+            self._model_box.pack_start(_AiOpticalLabel(markup=seg_m, xalign=0.5), False, False, 0)
+        self._model_box.show_all()
 
         # Update far-right button (Stop | Live Mic | Send | Mic)
         ctx = self._btn_right.get_style_context()
@@ -1774,27 +2155,28 @@ class AiChatWindow(Gtk.Window):
             ctx.remove_class(cls)
 
         has_text = bool(self._get_composer_text().strip() or self._attachments)
-        voice_en = bool(self._cfg["tools"].get("voice_enabled", True)) and bool(shutil.which("pw-record"))
+        prov_stt = bool(prov and prov.has_cap("voice_stt"))
+        voice_en = prov_stt and bool(self._cfg["tools"].get("voice_enabled", True)) and bool(shutil.which("pw-record"))
 
         if self._streaming:
-            self._btn_right.set_label(_br("\uf04d"))
+            _set_ai_btn_content(self._btn_right, "\uf04d")
             ctx.add_class("nc-ai-icon-stop")
         elif self._rec_proc is not None:
-            self._btn_right.set_label(_br("\uf04d"))
+            _set_ai_btn_content(self._btn_right, "\uf04d")
             ctx.add_class("nc-ai-icon-mic-live")
         elif has_text or not voice_en:
-            self._btn_right.set_label(_br("\uf062"))
+            _set_ai_btn_content(self._btn_right, "\uf062")
             if has_text:
                 ctx.add_class("nc-ai-icon-send")
         else:
-            self._btn_right.set_label(_br("\uf130"))
+            _set_ai_btn_content(self._btn_right, "\uf130")
 
         # Update header mode button & tmux counter
         wm = self._cfg["ui"].get("window_mode", "column")
-        self._btn_mode.set_label(_br(f"\uf2d2 {t('cc_ai.chat_popup')}" if wm == "column" else f"\uf0db {t('cc_ai.chat_dock')}"))
+        _set_ai_btn_content(self._btn_mode, f"\uf2d2 {t('cc_ai.chat_popup')}" if wm == "column" else f"\uf0db {t('cc_ai.chat_dock')}")
         busy = sum(1 for ln in self._lanes if ln.get("busy"))
         dot_on, _ = _pill_dots()
-        self._btn_tmux.set_label(_br(f"\uf120 {len(self._lanes)}" + (f" {dot_on}" if busy else "")))
+        _set_ai_btn_content(self._btn_tmux, f"\uf120 {len(self._lanes)}" + (f" {dot_on}" if busy else ""))
         t_ctx = self._btn_tmux.get_style_context()
         t_ctx.remove_class("nc-ai-btn-active")
         t_ctx.remove_class("nc-ai-btn-warn")
@@ -1816,9 +2198,6 @@ class AiChatWindow(Gtk.Window):
             self._editing_queue_id = ""
 
         pal = get_semantic_palette()
-        sr, sg, sb = get_surface_bg_rgb()
-        q_bg = (sr / 255.0, sg / 255.0, sb / 255.0, max(0.55, min(0.88, float(get_box_opacity()) * 0.85)))
-
         is_held = bool(self._editing_queue_id)
         qh = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         qh.set_margin_start(10)
@@ -1837,17 +2216,27 @@ class AiChatWindow(Gtk.Window):
 
         tog_btn = Gtk.Button()
         tog_btn.get_style_context().add_class("nc-ai-btn")
-        tog_lbl = Gtk.Label()
-        tog_lbl.set_markup(
-            f"<span color='{pal['schema']}'>[</span>"
-            f"<span color='{pal['attention']}'>{html.escape(_collapse_glyph(self._queue_expanded))}</span>"
-            f"<span color='{pal['schema']}'>]</span>"
+        b_l, b_r = _button_brackets()
+        tog_lbl = _AiOpticalLabel(
+            markup=(
+                f"<span color='{pal['structure']}'>{html.escape(b_l)}</span>"
+                f"<span color='{pal['attention']}'>{html.escape(_collapse_glyph(self._queue_expanded))}</span> "
+                f"<span color='{pal['schema']}'>{html.escape(t('ui.collapse') if self._queue_expanded else t('ui.expand'))}</span>"
+                f"<span color='{pal['structure']}'>{html.escape(b_r)}</span>"
+            ),
+            xalign=0.5,
         )
         tog_btn.add(tog_lbl)
         tog_btn.connect("clicked", lambda *_: (setattr(self, "_queue_expanded", not self._queue_expanded), self._refresh_queue_card()))
         qh.pack_start(tog_btn, False, False, 0)
 
-        card = _AiCairoBox(border_color_key=("attention" if is_held else "structure"), bg_rgba=q_bg, header_row=qh, spacing=4)
+        card = _AiCairoBox(
+            border_color_key=("attention" if is_held else "structure"),
+            surface="box",
+            bg_alpha_scale=0.85,
+            header_row=qh,
+            spacing=4,
+        )
         card.pack_start(qh, False, False, 0)
 
         if self._queue_expanded:
@@ -2094,7 +2483,7 @@ class AiChatWindow(Gtk.Window):
 
         def _bg_stt() -> None:
             res = worker_request(
-                {"cmd": "transcribe_voice", "wav_path": str(wav), "lang_hint": get_active_language()},
+                {"cmd": "transcribe_voice", "provider_id": self._provider_id, "wav_path": str(wav), "lang_hint": get_active_language()},
                 timeout=45.0,
             )
             try:
@@ -2135,6 +2524,7 @@ class AiChatWindow(Gtk.Window):
             q_payload = {
                 "cmd": "queue_add",
                 "text": txt,
+                "provider_id": self._provider_id,
                 "model": self._model,
                 "thinking_level": self._thinking_level,
                 "tools": dict(self._tools),
@@ -2147,6 +2537,7 @@ class AiChatWindow(Gtk.Window):
         payload = {
             "cmd": "send",
             "text": txt,
+            "provider_id": self._provider_id,
             "model": self._model,
             "thinking_level": self._thinking_level,
             "tools": dict(self._tools),
@@ -2171,7 +2562,7 @@ class AiChatWindow(Gtk.Window):
     def _open_cc_ai(self) -> None:
         nc_ctl = find_bin("nc-ctl")
         if nc_ctl:
-            probe.spawn_bg([nc_ctl, "settings", "tools", "ai"])
+            probe.spawn_bg([nc_ctl, "settings", "windows", "ai"])
 
     def _tiled_push_enabled(self, *, fresh: bool = False) -> bool:
         if fresh:
@@ -2343,6 +2734,9 @@ class AiChatWindow(Gtk.Window):
         mon, _, _, out_name = _resolve_focused_output_info()
         if out_name:
             self._last_output_name = out_name
+        if self._read_theme_mtime() != self._theme_mtime:
+            reload_theme_in_place()
+            self._theme_mtime = self._read_theme_mtime()
         _install_css()
         self._cfg = load_ai_cfg()
         push_en = self._tiled_push_enabled(fresh=True)
@@ -2403,25 +2797,31 @@ class AiChatWindow(Gtk.Window):
         ui = self._cfg["ui"]
         td = self._cfg["tmux_drawer"]
         mon, mon_w, mon_h, out_name = _resolve_focused_output_info()
+        w_mm = int(mon.get_width_mm() or 0) if (mon is not None and hasattr(mon, "get_width_mm")) else 0
+        h_mm = int(mon.get_height_mm() or 0) if (mon is not None and hasattr(mon, "get_height_mm")) else 0
+        if os.environ.get("NC_UI_OFFSCREEN") != "1":
+            update_active_display_metrics(mon_w, mon_h, w_mm, h_mm)
+        sc = get_effective_ui_scale()
         if out_name and not self.get_visible():
             self._last_output_name = out_name
-        _, outer_m = get_layout_margins()
+        _, outer_m = get_effective_layout_margins()
         wm = str(ui.get("window_mode") or "column")
         side = str(ui.get("column_side") or "right").strip().lower()
         if side not in ("left", "right"):
             side = "right"
         is_vis = self.get_visible() if for_show is None else bool(for_show)
 
-        max_total_w = max(380, mon_w - (2 * outer_m) - 120)
-        raw_chat_w = int(ui["column_width_px"] if wm == "column" else ui["popup_width_px"])
-        chat_w = max(360, min(raw_chat_w, max_total_w))
+        side_reserve = 64 if mon_w < 1100 else 120
+        max_total_w = max(340, mon_w - (2 * outer_m) - side_reserve)
+        raw_chat_w = int(round(float(ui["column_width_px"] if wm == "column" else ui["popup_width_px"]) * sc))
+        chat_w = max(340, min(raw_chat_w, max_total_w))
 
         if wm != "column":
             self._wing_visible = False
 
         if self._wing_visible:
-            max_wing_w = max(420, max_total_w - chat_w - 12)
-            wing_w = max(420, min(int(td.get("width_px", 660)), max_wing_w))
+            max_wing_w = max(380, max_total_w - chat_w - 12)
+            wing_w = max(380, min(int(round(float(td.get("width_px", 660)) * sc)), max_wing_w))
             self._wing_widget.set_size_request(wing_w, -1)
             self._show_wing_widgets()
             self._chat_handle.show()
@@ -2440,7 +2840,8 @@ class AiChatWindow(Gtk.Window):
         self._chat_overlay.set_size_request(chat_w, -1)
 
         is_offscreen = (os.environ.get("NC_UI_OFFSCREEN") == "1")
-        pop_h = max(320, min(int(ui.get("popup_height_px", 680)), max(320, mon_h - (2 * outer_m) - 52)))
+        scaled_pop_h = int(round(float(ui.get("popup_height_px", 680)) * sc))
+        pop_h = max(300, min(scaled_pop_h, max(300, mon_h - (2 * outer_m) - 44)))
         if HAS_LAYER_SHELL and not is_offscreen:
             if wm == "column":
                 self.set_size_request(total_w, -1)
@@ -2566,10 +2967,10 @@ class AiChatWindow(Gtk.Window):
         return False
 
     def _render_user_card(self, m: dict[str, Any], pal: dict[str, str]) -> Gtk.Widget:
-        ir, ig, ib, _ = _parse_rgba(pal["intent"])
         box = _AiCairoBox(
             border_color_key="intent",
-            bg_rgba=(ir, ig, ib, 0.06),
+            surface="intent_tint",
+            bg_alpha_scale=1.0,
             left_accent_only=True,
             spacing=3,
         )
@@ -2628,12 +3029,15 @@ class AiChatWindow(Gtk.Window):
             glyph = _collapse_glyph(is_exp)
             tbtn = Gtk.Button()
             tbtn.get_style_context().add_class("nc-ai-btn")
-            tlbl = Gtk.Label()
-            tlbl.set_xalign(0.0)
-            tlbl.set_markup(
-                f"<span color='{pal['schema']}'>[</span>"
-                f"<span color='{pal['attention']}'>{html.escape(glyph)}</span> "
-                f"<span color='{pal['schema']}'>{html.escape(t('cc_ai.chat_thought_hdr'))}{html.escape(dur)}]</span>"
+            b_l, b_r = _button_brackets()
+            tlbl = _AiOpticalLabel(
+                markup=(
+                    f"<span color='{pal['structure']}'>{html.escape(b_l)}</span>"
+                    f"<span color='{pal['attention']}'>{html.escape(glyph)}</span> "
+                    f"<span color='{pal['schema']}'>{html.escape(t('cc_ai.chat_thought_hdr'))}{html.escape(dur)}</span>"
+                    f"<span color='{pal['structure']}'>{html.escape(b_r)}</span>"
+                ),
+                xalign=0.0,
             )
             tbtn.add(tlbl)
             tbtn.connect("clicked", lambda _w, x=mid, cur=is_exp: (self._thought_expanded.__setitem__(x, not cur), self._rebuild_messages()))
@@ -2643,8 +3047,13 @@ class AiChatWindow(Gtk.Window):
                 th.set_margin_end(10)
                 th.pack_start(tbtn, False, False, 0)
                 th.pack_start(_make_spacer(), True, True, 0)
-                ar, ag, ab, _ = _parse_rgba(pal["attention"])
-                tbox = _AiCairoBox(border_color_key="structure", bg_rgba=(ar, ag, ab, 0.035), header_row=th, spacing=4)
+                tbox = _AiCairoBox(
+                    border_color_key="structure",
+                    surface="attention_tint",
+                    bg_alpha_scale=0.5,
+                    header_row=th,
+                    spacing=4,
+                )
                 tbox.pack_start(th, False, False, 0)
                 tbody = Gtk.Label(label=thought)
                 tbody.set_xalign(0.0)
@@ -2735,7 +3144,6 @@ class AiChatWindow(Gtk.Window):
         return False
 
     def _render_code_card(self, lang: str, code: str) -> Gtk.Widget:
-        sr, sg, sb = get_surface_bg_rgb()
         ch = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         ch.set_margin_start(10)
         ch.set_margin_end(10)
@@ -2749,7 +3157,8 @@ class AiChatWindow(Gtk.Window):
 
         cbox = _AiCairoBox(
             border_color_key="structure",
-            bg_rgba=(sr / 255.0, sg / 255.0, sb / 255.0, max(0.55, min(0.88, float(get_box_opacity()) * 0.85))),
+            surface="box",
+            bg_alpha_scale=0.85,
             header_row=ch,
             spacing=4,
         )
@@ -2768,7 +3177,6 @@ class AiChatWindow(Gtk.Window):
         return cbox
 
     def _render_image_card(self, path: str) -> Gtk.Widget:
-        sr, sg, sb = get_surface_bg_rgb()
         act_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         act_row.set_margin_start(10)
         act_row.set_margin_end(10)
@@ -2782,7 +3190,8 @@ class AiChatWindow(Gtk.Window):
 
         ibox = _AiCairoBox(
             border_color_key="structure",
-            bg_rgba=(sr / 255.0, sg / 255.0, sb / 255.0, max(0.55, min(0.88, float(get_box_opacity()) * 0.82))),
+            surface="box",
+            bg_alpha_scale=0.82,
             header_row=act_row,
             spacing=6,
         )
@@ -2807,7 +3216,6 @@ class AiChatWindow(Gtk.Window):
                 pass
 
     def _render_tool_result_card(self, m: dict[str, Any], pal: dict[str, str]) -> Gtk.Widget:
-        sr, sg, sb = get_surface_bg_rgb()
         dot_on, _ = _pill_dots()
         th = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         th.set_margin_start(10)
@@ -2821,7 +3229,8 @@ class AiChatWindow(Gtk.Window):
 
         box = _AiCairoBox(
             border_color_key="structure",
-            bg_rgba=(sr / 255.0, sg / 255.0, sb / 255.0, max(0.45, min(0.82, float(get_box_opacity()) * 0.72))),
+            surface="box",
+            bg_alpha_scale=0.72,
             header_row=th,
             spacing=3,
         )
@@ -2846,7 +3255,6 @@ class AiChatWindow(Gtk.Window):
         return box
 
     def _render_confirm_card(self, req: dict[str, Any], pal: dict[str, str]) -> Gtk.Widget:
-        ar, ag, ab, _ = _parse_rgba(pal["attention"])
         ch = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         ch.set_margin_start(10)
         ch.set_margin_end(10)
@@ -2867,7 +3275,8 @@ class AiChatWindow(Gtk.Window):
 
         box = _AiCairoBox(
             border_color_key="attention",
-            bg_rgba=(ar, ag, ab, 0.08),
+            surface="attention_tint",
+            bg_alpha_scale=1.15,
             header_row=ch,
             spacing=6,
         )
@@ -2949,8 +3358,7 @@ class AiChatWindow(Gtk.Window):
         ).start()
 
     def _render_error_card(self, m: dict[str, Any], pal: dict[str, str]) -> Gtk.Widget:
-        fr, fg, fb, _ = _parse_rgba(pal["fault"])
-        box = _AiCairoBox(border_color_key="fault", bg_rgba=(fr, fg, fb, 0.10), spacing=4)
+        box = _AiCairoBox(border_color_key="fault", surface="fault_tint", bg_alpha_scale=1.0, spacing=4)
         lbl = Gtk.Label()
         lbl.set_xalign(0.0)
         lbl.set_line_wrap(True)
@@ -3286,10 +3694,22 @@ def launch_or_ipc(
                 win._schedule_niri_realign(opened=False, refocus_ai=True)
         if act == "close":
             win.hide_chat(hide_bar_drawer=True)
+        elif act == "reload_theme":
+            win.reload_theme_live()
         elif act == "reload_layout":
+            reload_theme_in_place()
+            win._theme_mtime = win._read_theme_mtime()
             _install_css()
             was_push = win._is_niri_push_active()
             win._cfg = load_ai_cfg()
+            new_pid = str(win._cfg["provider"].get("active") or "")
+            if new_pid and new_pid != win._provider_id:
+                win._provider_id = new_pid
+                p_cfg = get_provider_cfg(win._cfg, new_pid)
+                prefs = get_effective_model_prefs(win._cfg, new_pid)
+                win._model = str(prefs.get("default_model") or "")
+                win._thinking_level = str(p_cfg.get("thinking_level") or "medium")
+                win._tools = win._init_tools_for_provider(win._active_provider())
             push_en = win._tiled_push_enabled(fresh=True)
             if win.get_visible():
                 wm = str(win._cfg["ui"].get("window_mode") or "column")
@@ -3300,12 +3720,15 @@ def launch_or_ipc(
                 win._pack_horizontal_layout()
                 win._apply_window_geometry(for_show=True)
                 win._rebuild_messages()
+                win._refresh_chips()
                 win._refresh_composer_controls()
                 win._schedule_composer_height()
                 if was_push and not is_push:
                     win._schedule_niri_realign(opened=False, refocus_ai=False)
+            win._wing_widget.refresh_lanes(win._lanes)
             if win._bar_drawer.get_visible():
                 win._bar_drawer._apply_geometry()
+                win._bar_drawer.rack.refresh_lanes(win._lanes)
         elif act == "tmux":
             win.toggle_tmux_drawer(anchor_x=ax)
         elif act == "ask":

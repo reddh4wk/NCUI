@@ -5,6 +5,31 @@ from core.i18n import t
 from ui.canvas import Canvas
 from ui.kit import ActionBtn, Badge, Box, StateBadge, Txt, feedback_cards
 from panels.base import BasePanel
+
+PLUGIN_META = {
+    "module_id": "custom/printers",
+    "panel_id": "printers",
+    "icon": "\uf02f",
+    "label": {
+        "en": "Printers",
+        "it": "Stampanti",
+    },
+    "desc": {
+        "en": "Auto-hiding CUPS print spooler indicator and active print queue popup",
+        "it": "Indicatore coda di stampa CUPS a comparsa automatica e popup lavori attivi",
+    },
+    "default_zone": "modules-right",
+    "default_after": "custom/telegram",
+    "bar": {
+        "class": "module-nc",
+        "panel": "printers",
+        "interval": 3,
+        "hide-empty-text": True,
+        "tooltip": True,
+        "on-click": "nc-ctl popup printers",
+        "on-click-right": "nc-ctl settings printers queue",
+    },
+}
 from panels.cc_engine_printers import (
     get_printers_bar_summary,
     handle_cc_printers_link,
@@ -33,7 +58,7 @@ class Panel(BasePanel):
         if not s["visible"]:
             return {"text": "", "tooltip": "", "class": "module-nc-empty"}
         cnt = s["count_txt"]
-        pill_txt = f"{self.icon}  {cnt}" if cnt else self.icon
+        pill_txt = f"{self.icon} {cnt}" if cnt else self.icon
         css = f"module-nc {s['css']}".strip() if s["css"] else "module-nc"
         return {"text": pill_txt, "tooltip": "", "class": css}
 

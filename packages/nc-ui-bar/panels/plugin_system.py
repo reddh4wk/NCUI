@@ -130,23 +130,21 @@ class SystemPanel(BasePanel):
         return min(val, 1000) if val > 0 else 1000
 
     def get_bar_pill(self) -> dict:
-        font = THEME["typography"]["font_family"]
         glow_on = bool(STATE.get("bar", "sys_glow_enabled", STATE.get("waybar", "sys_glow_enabled", True)))
         thresh = max(50, min(95, int(STATE.get("bar", "sys_glow_threshold", STATE.get("waybar", "sys_glow_threshold", 80)) or 80)))
         if self.is_cpu:
             pct = float(get_cpu_bar_pct())
-            text = f"{Txt('\uf2db', role='focus')}  <span font_family='{font}'>{Txt(f'{pct:2.0f}%', role='focus')}</span>"
+            text = f"\uf2db {pct:2.0f}%"
         elif self.is_gpu:
             avail, util_pct, vram_pct = get_gpu_bar_pct()
             if not avail:
                 return {"text": "", "tooltip": "", "class": "module-nc-empty"}
             pct = max(util_pct, vram_pct)
-            text = f"{Txt('\U000f08ae', role='focus')}  <span font_family='{font}'>{Txt(f'{util_pct:2.0f}%', role='focus')}</span>"
+            text = f"\U000f08ae {util_pct:2.0f}%"
         else:
             rm = get_ram_telemetry()
             pct = float(rm["pct"])
-            pct_s = f"{pct:2.0f}%"
-            text = f"{Txt('\uf538', role='focus')}  <span font_family='{font}'>{Txt(pct_s, role='focus')}</span>"
+            text = f"\uf538 {pct:2.0f}%"
         css_cls = ["module-nc", "nc-glow-crit"] if (glow_on and pct >= thresh) else "module-nc"
         return {"text": text, "tooltip": "", "class": css_cls}
 

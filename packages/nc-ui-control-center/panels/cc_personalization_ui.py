@@ -8,6 +8,7 @@ from core.config import (
     NOTIF_STYLES,
     THEME,
     VOLUME_OVERDRIVE_STYLES,
+    get_effective_ui_scale,
     get_hover_help_opacity_pct,
     get_hover_help_style,
     get_layout_margins,
@@ -16,6 +17,7 @@ from core.config import (
     get_sys_notif_style,
     get_toast_opacity_pct,
     get_toast_style,
+    get_ui_scale_mode,
     get_volume_overdrive_style,
 )
 from core.i18n import t
@@ -96,7 +98,7 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
         typo_box.add_kv(
             t("cc_personalization.monospace_font"),
             f_btns,
-            right_markup=ActionBtn(f"\u270e {t('cc_personalization.custom')}", "cc_pers:font_pick_open", tone="neutral"),
+            right_markup=ActionBtn(f"\uf044 {t('cc_personalization.custom')}", "cc_pers:font_pick_open", tone="neutral"),
         )
         if is_font_open:
             fq = str(STATE.get("personalization", "font_query", "") or "").strip()
@@ -120,6 +122,20 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
             for sz in (9, 10, 11, 12, 13, 14)
         )
         typo_box.add_kv(t("cc_personalization.font_size"), fs_btns)
+        cur_sc_mode = get_ui_scale_mode()
+        eff_sc_pct = int(round(get_effective_ui_scale() * 100.0))
+        auto_lbl = f"{t('cc_personalization.ui_scale_auto')} ({eff_sc_pct}%)" if cur_sc_mode == "auto" else t("cc_personalization.ui_scale_auto")
+        sc_opts = [
+            ("auto", auto_lbl),
+            ("85", "85%"),
+            ("100", "100%"),
+            ("115", "115%"),
+            ("130", "130%"),
+        ]
+        typo_box.add_kv(
+            t("cc_personalization.ui_scale_lbl"),
+            " ".join(SelectPill(lbl, f"cc_pers:ui_scale:{val}", selected=(cur_sc_mode == val)) for val, lbl in sc_opts),
+        )
         typo_box.add_kv(
             t("cc_settings.window_anchor_side"),
             f"{SelectPill(t('cc_settings.left'), 'cc_pers:cc_side:left', selected=(cc_side == 'left'))} "

@@ -56,6 +56,7 @@ BUNDLED_HELPERS = (
     "nc-disks",
     "nc-keyd",
     "nc-w365-tty",
+    "nc-boot-ctl",
 )
 
 DEFAULT_POSTURE_CFG: dict = {
@@ -139,6 +140,22 @@ def _expand_uki_vars(val: str, esp: str) -> str:
     return s.replace("${UKI_DIR}", uki_dir).replace("${ESP_MOUNT}", esp)
 
 
+_REMOTE_PORT_MAP = {"smb": 445, "nfs": 2049, "ssh": 22}
+
+
+def _is_remote_host_reachable(host: str, proto: str, timeout: float = 0.25) -> bool:
+    """Quick non-blocking TCP reachability check so disconnected NAS mounts never stall os.path.isdir."""
+    clean_host = str(host or "").strip()
+    port = _REMOTE_PORT_MAP.get(str(proto or "").strip().lower())
+    if not clean_host or port is None:
+        return True
+    try:
+        with socket.create_connection((clean_host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 def _detect_vault_mounts(default_mp: str = "/nas", sys_folder: str = "") -> dict:
     """Inspect `/proc/self/mountinfo` (zero fork, zero network) for active SMB/NFS/SSHFS vault mounts."""
     det = {
@@ -207,11 +224,17 @@ def _detect_vault_mounts(default_mp: str = "/nas", sys_folder: str = "") -> dict
     elif nfs_shares:
         det["shares"] = sorted(nfs_shares)
 
-    if "personal_folder" in det["shares"] or os.path.isdir(os.path.join(mp_prefix, "personal_folder")):
+    has_remote_mount = bool(smb_shares or nfs_shares or det["protocol"] == "ssh")
+    remote_ok = (not has_remote_mount) or _is_remote_host_reachable(det["host"], det["protocol"])
+    det["_remote_ok"] = remote_ok
+
+    if "personal_folder" in det["shares"] or (remote_ok and os.path.isdir(os.path.join(mp_prefix, "personal_folder"))):
         det["backup_root_subdir"] = "personal_folder/Software/Linux"
         host_pkg = os.path.join(mp_prefix, "personal_folder", "Software", "Linux", sys_folder, "pkglists") if sys_folder else ""
         legacy_pkg = os.path.join(mp_prefix, "personal_folder", "Software", "Linux", "arch", "pkglists")
-        if sys_folder and (os.path.isdir(host_pkg) or not os.path.isdir(legacy_pkg)):
+        if not remote_ok:
+            det["pkglist_subdir"] = f"personal_folder/Software/Linux/{sys_folder}/pkglists" if sys_folder else "personal_folder/Software/Linux/arch/pkglists"
+        elif sys_folder and (os.path.isdir(host_pkg) or not os.path.isdir(legacy_pkg)):
             det["pkglist_subdir"] = f"personal_folder/Software/Linux/{sys_folder}/pkglists"
         else:
             det["pkglist_subdir"] = "personal_folder/Software/Linux/arch/pkglists"
@@ -273,7 +296,10 @@ def _seed_defaults() -> dict:
 
     b_root_sub = str(v_det["backup_root_subdir"] or "").strip("/")
     b_root_abs = os.path.join(v_det["mountpoint"], b_root_sub) if b_root_sub else v_det["mountpoint"]
-    golden_subdir = f"{sys_folder}/images" if os.path.isdir(os.path.join(b_root_abs, sys_folder, "images")) else "images"
+    if v_det.get("_remote_ok", True):
+        golden_subdir = f"{sys_folder}/images" if os.path.isdir(os.path.join(b_root_abs, sys_folder, "images")) else "images"
+    else:
+        golden_subdir = f"{sys_folder}/images" if sys_folder else "images"
 
     return {
         "identity": {
@@ -533,7 +559,7 @@ def probe_bundled_helpers() -> list[dict]:
     for name in BUNDLED_HELPERS:
         src = find_libexec_helper(name) or os.path.join(LIBEXEC_SRC_DIR, name)
         dst = os.path.join(SBIN_DST_DIR, name)
-        if name == "nc-w365-tty" and not (os.path.isfile(src) or os.path.exists(dst)):
+        if name in ("nc-w365-tty", "nc-boot-ctl") and not (os.path.isfile(src) or os.path.exists(dst)):
             continue
         src_sha = file_sha256(src)
         dst_sha = file_sha256(dst)

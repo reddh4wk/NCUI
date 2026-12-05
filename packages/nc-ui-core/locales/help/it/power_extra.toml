@@ -106,3 +106,78 @@ short = "Invia una notifica desktop di prova con `notify-send` per verificare gl
 ["ups:refresh"]
 title = "Aggiorna Telemetria UPS Ora"
 short = "Invalida la cache `upsc` ed esegue subito una nuova lettura nel popup UPS della barra."
+
+# ==============================================================================
+# ARCHIVIAZIONE & DISCHI (`panels/cc_disks_*.py`)
+# ==============================================================================
+["cc_sys:usb_fmt_ptable:*"]
+title = "Seleziona Tabella Partizioni"
+short = "Sceglie GPT (consigliata per UEFI e dischi moderni) o MBR/DOS (compatibilità BIOS legacy) durante la formattazione USB."
+
+["cc_sys:usb_fmt_wipe:*"]
+title = "Modalità Pulizia Pre-Formattazione"
+short = "Rapida cancella le firme via `wipefs`; Azzera Header sovrascrive i primi 16 MiB prima di ripartizionare."
+
+["cc_sys:disk_smart_test:*"]
+title = "Esegui Auto-Test S.M.A.R.T."
+short = "Avvia o interrompe un self-test hardware `smartctl` Breve (~2m) o Esteso sul disco selezionato."
+
+["cc_sys:disk_sched:*"]
+title = "Cambia Scheduler I/O del Kernel"
+short = "Applica lo scheduler Linux blk-mq (`none`, `mq-deadline`, `kyber` o `bfq`) in `/sys/block/<disco>/queue/scheduler`."
+
+["cc_sys:disks_trim_all"]
+title = "Esegui TRIM su Tutti gli SSD"
+short = "Lancia `fstrim -av` su tutti i filesystem montati che supportano TRIM per liberare i blocchi flash inutilizzati."
+
+["cc_sys:disk_bench:*"]
+title = "Esegui Benchmark Lettura Sequenziale"
+short = "Misura il throughput di lettura diretta non distruttivo (`dd if=/dev/... of=/dev/null iflag=direct`) sul disco selezionato."
+
+["cc_sys:disk_pt_backup:*"]
+title = "Salva Backup Tabella Partizioni"
+short = "Esporta lo schema esatto tramite `sfdisk -d` in `~/.local/share/ncui/disk-backups/` prima di operazioni rischiose."
+
+["cc_sys:vol_luks_dump:*"]
+title = "Ispeziona Header LUKS2"
+short = "Esegue `cryptsetup luksDump` in sola lettura per leggere versione LUKS, cifrario, slot chiave e token TPM2."
+
+["cc_sys:vol_fsck_repair:*"]
+title = "Ripara Filesystem Smontato"
+short = "Apre un terminale con conferma esplicita per eseguire la riparazione (`e2fsck`, `fsck.vfat`, `ntfsfix`, `btrfs check`, `xfs_repair`)."
+
+["cc_sys:disk_recovery_tool:*"]
+title = "Avvia Tool di Recupero Dati"
+short = "Lancia `testdisk`, `photorec` o `ddrescue` in un terminale integrato interattivo sul dispositivo selezionato."
+
+["cc_sys:disk_gparted:*"]
+title = "Apri in GParted"
+short = "Avvia GParted autenticato sulla sessione grafica puntando al dispositivo selezionato."
+
+["cc_rec:run:ddrescue_p1"]
+title = "ddrescue Pass 1 — Clonazione Rapida Riprendibile"
+short = "Copia i settori sani in `.img` + `.map` con `-n -d` saltando le aree danneggiate per salvare prima i dati buoni senza stressare il disco."
+
+["cc_rec:run:ddrescue_p2"]
+title = "ddrescue Pass 2 — Raschiamento Profondo Inverso"
+short = "Riprende il `.map` esistente con `-r 3 -R` (lettura inversa) per tentare il recupero dei soli settori rimasti."
+
+["cc_rec:run:photorec"]
+title = "Avvia Scansione PhotoRec Preimpostata"
+short = "Esegue PhotoRec in modalità scriptata con il solo profilo file scelto e salva nella cartella di lavoro su un disco separato."
+
+["cc_rec:out_prompt"]
+title = "Imposta Cartella Output Forensics"
+short = "Definisce dove salvare `.img`, `.map` e file recuperati; bloccato automaticamente se punta allo stesso disco fisico sorgente."
+
+["cc_rec:loop_attach:*"]
+title = "Esponi Partizioni .img in Sola Lettura"
+short = "Esegue `losetup --read-only --partscan` rendendo accessibili le partizioni dell'immagine come `/dev/loopXpY` per `btrfs restore`, `ntfsundelete` o lettura file."
+
+["cc_rec:run:ntfsundelete_recover"]
+title = "Recupera File Eliminati NTFS"
+short = "Estrae i file recuperabili corrispondenti al profilo attivo (`>= 80%` integrità) dentro `ntfs_out/` ripristinando i permessi utente."
+
+["cc_sys:disk_badblocks:*"]
+title = "Scansione Superficie Sola Lettura (`badblocks`)"
+short = "Esegue `badblocks -sv -b 4096` su dischi smontati sani salvando il log in `~/.local/share/ncui/`. Non usare su dischi morenti da recuperare."

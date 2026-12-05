@@ -61,6 +61,7 @@ def get_bar_target_choices() -> list[tuple[str, str]]:
         "custom/gpu": t("cc_settings.target_gpu"),
         "custom/ups": t("cc_settings.target_ups"),
         "custom/printers": t("cc_settings.target_printers"),
+        "custom/disk_sync": t("cc_settings.target_disk_sync"),
         "custom/kb_layout": t("cc_settings.target_kb_layout"),
         "custom/telegram": t("cc_settings.target_telegram"),
         "custom/spotify": t("cc_settings.target_spotify"),

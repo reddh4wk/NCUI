@@ -1069,19 +1069,23 @@ def _apply_idle_daemon() -> tuple[bool, str]:
 
     dim_sec = max(60, (idle_min * 60) // 2 if idle_min > 0 else 150)
 
+    from core.compositors import get_backend
+    dpms_off, dpms_on = get_backend().dpms_commands()
+
     if use_hypr:
         lines = ["general {"]
         if lock_cmd:
             lines.append(f"    lock_cmd = pidof hyprlock || {lock_cmd}" if "hyprlock" in lock_cmd else f"    lock_cmd = {lock_cmd}")
             lines.append("    before_sleep_cmd = loginctl lock-session")
-        lines.append("    after_sleep_cmd = niri msg action power-on-monitors")
+        if dpms_on:
+            lines.append(f"    after_sleep_cmd = {dpms_on}")
         lines.append("}")
         if dim_idle and probe.has_bin("brightnessctl"):
             lines += ["listener {", f"    timeout = {dim_sec}", "    on-timeout = brightnessctl -s set 10%", "    on-resume = brightnessctl -r", "}"]
         if idle_min > 0 and lock_cmd:
             lines += ["listener {", f"    timeout = {idle_min * 60}", f"    on-timeout = {lock_cmd}", "}"]
-        if dpms_min > 0:
-            lines += ["listener {", f"    timeout = {dpms_min * 60}", "    on-timeout = niri msg action power-off-monitors", "    on-resume = niri msg action power-on-monitors", "}"]
+        if dpms_min > 0 and dpms_off:
+            lines += ["listener {", f"    timeout = {dpms_min * 60}", f"    on-timeout = {dpms_off}", f"    on-resume = {dpms_on or dpms_off}", "}"]
         if susp_bat > 0 and susp_bat == susp_ac:
             lines += ["listener {", f"    timeout = {susp_ac * 60}", "    on-timeout = systemctl suspend", "}"]
         else:
@@ -1104,8 +1108,10 @@ def _apply_idle_daemon() -> tuple[bool, str]:
         argv.extend(["timeout", str(dim_sec), "brightnessctl -s set 10%", "resume", "brightnessctl -r"])
     if idle_min > 0 and lock_cmd:
         argv.extend(["timeout", str(idle_min * 60), lock_cmd])
-    if dpms_min > 0:
-        argv.extend(["timeout", str(dpms_min * 60), "niri msg action power-off-monitors", "resume", "niri msg action power-on-monitors"])
+    if dpms_min > 0 and dpms_off:
+        argv.extend(["timeout", str(dpms_min * 60), dpms_off])
+        if dpms_on:
+            argv.extend(["resume", dpms_on])
     if susp_bat > 0 and susp_bat == susp_ac:
         argv.extend(["timeout", str(susp_ac * 60), "systemctl suspend"])
     else:

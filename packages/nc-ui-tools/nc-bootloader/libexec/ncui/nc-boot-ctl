@@ -1,0 +1,770 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# NC-Boot-Ctl: Privileged Atomic Bootloader & UEFI NVRAM Control Helper
+# Installed at /usr/lib/ncui/sbin/nc-boot-ctl (0755 root:root)
+# Invoked non-interactively via exact sudoers rules (`boot_manage`).
+# ==============================================================================
+set -euo pipefail
+
+STATE_DIR="/var/lib/ncui"
+BACKUP_DIR="${STATE_DIR}/boot-backups"
+TMP_FILES=()
+
+cleanup() {
+    local f
+    for f in "${TMP_FILES[@]}"; do
+        [[ -n "$f" && -e "$f" ]] && rm -rf "$f" || true
+    done
+}
+trap cleanup EXIT
+
+require_root() {
+    if (( EUID != 0 )); then
+        echo "ERR: must run as root" >&2
+        exit 1
+    fi
+}
+
+_resolve_esp_mnt() {
+    local cand mp
+    if command -v findmnt >/dev/null 2>&1; then
+        while IFS= read -r mp; do
+            [[ -n "$mp" ]] || continue
+            if [[ "$mp" == "/efi" || "$mp" == "/boot/efi" || "$mp" == "/boot" || -d "${mp}/EFI" ]]; then
+                printf '%s\n' "$mp"
+                return 0
+            fi
+        done < <(findmnt -rn -t vfat,msdos -o TARGET 2>/dev/null || true)
+    fi
+    for cand in /efi /boot/efi /boot; do
+        if [[ -d "${cand}/EFI" ]]; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done
+    printf '/boot\n'
+    return 0
+}
+
+_find_limine_conf() {
+    local esp c
+    esp="$(_resolve_esp_mnt)"
+    for c in "${esp}/limine.conf" "${esp}/limine/limine.conf" /boot/limine.conf /boot/limine/limine.conf /efi/limine.conf /efi/limine/limine.conf; do
+        if [[ -f "$c" ]]; then
+            printf '%s\n' "$c"
+            return 0
+        fi
+    done
+    printf '%s/limine.conf\n' "$esp"
+}
+
+_find_sdboot_esp() {
+    local esp c
+    esp="$(_resolve_esp_mnt)"
+    for c in "${esp}" /efi /boot /boot/efi; do
+        if [[ -f "${c}/loader/loader.conf" || -d "${c}/loader" ]]; then
+            printf '%s\n' "$c"
+            return 0
+        fi
+    done
+    printf '%s\n' "$esp"
+}
+
+_find_refind_dir() {
+    local esp c
+    esp="$(_resolve_esp_mnt)"
+    for c in \
+        "${esp}/EFI/refind" "${esp}/EFI/BOOT" \
+        /efi/EFI/refind /boot/efi/EFI/refind /boot/EFI/refind; do
+        if [[ -f "${c}/refind.conf" ]]; then
+            printf '%s\n' "$c"
+            return 0
+        fi
+    done
+    return 1
+}
+
+_find_grub_cfg() {
+    # CRITICAL: Never return Fedora's tiny 3-line ESP stub (/boot/efi/EFI/fedora/grub.cfg)!
+    if [[ -f /boot/grub2/grub.cfg || -d /boot/grub2 ]] || command -v grub2-mkconfig >/dev/null 2>&1; then
+        printf '/boot/grub2/grub.cfg\n'
+        return 0
+    fi
+    if [[ -f /boot/grub/grub.cfg || -d /boot/grub ]] || command -v grub-mkconfig >/dev/null 2>&1; then
+        printf '/boot/grub/grub.cfg\n'
+        return 0
+    fi
+    printf '/boot/grub/grub.cfg\n'
+}
+
+_find_grub_mkconfig() {
+    if command -v grub2-mkconfig >/dev/null 2>&1; then
+        printf 'grub2-mkconfig\n'
+    elif command -v grub-mkconfig >/dev/null 2>&1; then
+        printf 'grub-mkconfig\n'
+    else
+        return 1
+    fi
+}
+
+_find_grub_script_check() {
+    if command -v grub2-script-check >/dev/null 2>&1; then
+        printf 'grub2-script-check\n'
+    elif command -v grub-script-check >/dev/null 2>&1; then
+        printf 'grub-script-check\n'
+    else
+        return 1
+    fi
+}
+
+_check_image_magic() {
+    local src="$1" ext="$2" hdr
+    hdr="$(od -An -tx1 -N4 "$src" 2>/dev/null | tr -d ' \n' || true)"
+    case "$ext" in
+        png)  [[ "$hdr" == 89504e47* ]] ;;
+        jpg|jpeg) [[ "$hdr" == ffd8ff* ]] ;;
+        bmp)  [[ "$hdr" == 424d* ]] ;;
+        tga)  [[ -s "$src" ]] ;;
+        *)    return 1 ;;
+    esac
+}
+
+_backup_file() {
+    local src="$1" tag="${2:-}"
+    [[ -f "$src" ]] || return 0
+    mkdir -p "$BACKUP_DIR"
+    local bname
+    bname="$(printf '%s' "$src" | sed -E 's#^/+##; s#/#__#g')"
+    [[ -n "$tag" ]] && bname="${tag}__${bname}"
+    cp -f "$src" "${BACKUP_DIR}/${bname}.bak" 2>/dev/null || true
+    cp -f "$src" "${src}.ncui.bak" 2>/dev/null || true
+}
+
+_atomic_install() {
+    local src="$1" dst="$2" mode="${3:-0644}"
+    local parent tmp_dst
+    parent="$(dirname "$dst")"
+    mkdir -p "$parent"
+    tmp_dst="${dst}.tmp.$$"
+    cp -f "$src" "$tmp_dst"
+    chown root:root "$tmp_dst" 2>/dev/null || true
+    chmod "$mode" "$tmp_dst"
+    sync "$tmp_dst" 2>/dev/null || true
+    mv -f "$tmp_dst" "$dst"
+    sync
+}
+
+do_probe() {
+    local esp lconf sdesp rdir gcfg
+    esp="$(_resolve_esp_mnt)"
+    lconf="$(_find_limine_conf)"
+    sdesp="$(_find_sdboot_esp)"
+    rdir="$(_find_refind_dir || true)"
+    gcfg="$(_find_grub_cfg)"
+
+    mkdir -p "$STATE_DIR"
+    if [[ -f "$lconf" ]]; then
+        cp -f "$lconf" "${STATE_DIR}/.limine.conf.tmp.$$" 2>/dev/null || true
+        if [[ -f "${STATE_DIR}/.limine.conf.tmp.$$" ]]; then
+            chown root:root "${STATE_DIR}/.limine.conf.tmp.$$" 2>/dev/null || true
+            chmod 0644 "${STATE_DIR}/.limine.conf.tmp.$$" 2>/dev/null || true
+            mv -f "${STATE_DIR}/.limine.conf.tmp.$$" "${STATE_DIR}/limine.conf.cache"
+        fi
+    fi
+    if [[ -n "$rdir" && -f "${rdir}/refind.conf" ]]; then
+        cp -f "${rdir}/refind.conf" "${STATE_DIR}/.refind.conf.tmp.$$" 2>/dev/null || true
+        if [[ -f "${STATE_DIR}/.refind.conf.tmp.$$" ]]; then
+            chown root:root "${STATE_DIR}/.refind.conf.tmp.$$" 2>/dev/null || true
+            chmod 0644 "${STATE_DIR}/.refind.conf.tmp.$$" 2>/dev/null || true
+            mv -f "${STATE_DIR}/.refind.conf.tmp.$$" "${STATE_DIR}/refind.conf.cache"
+        fi
+    fi
+
+    printf 'ESP_MOUNT=%s\n' "$esp"
+    printf 'LIMINE_CONF=%s\n' "$lconf"
+    printf 'SDBOOT_ESP=%s\n' "$sdesp"
+    printf 'REFIND_DIR=%s\n' "$rdir"
+    printf 'GRUB_CFG=%s\n' "$gcfg"
+}
+
+# ==============================================================================
+# LIMINE
+# ==============================================================================
+do_limine_apply_stdin() {
+    local tmp_in="/run/nc-limine-in.$$" sz lconf
+    TMP_FILES+=("$tmp_in")
+    cat > "$tmp_in"
+    sz="$(wc -c < "$tmp_in" | tr -d ' ')"
+    if (( sz < 16 || sz > 262144 )); then
+        echo "ERR: invalid limine.conf payload size (${sz} bytes)." >&2
+        exit 1
+    fi
+    if ! grep -Eq '^[[:space:]]*(path|image_path|kernel_path):' "$tmp_in"; then
+        echo "ERR: refusing limine.conf without any boot entry path: line." >&2
+        exit 1
+    fi
+    lconf="$(_find_limine_conf)"
+    _backup_file "$lconf" "limine"
+    _atomic_install "$tmp_in" "$lconf" 0644
+    mkdir -p "$STATE_DIR"
+    _atomic_install "$lconf" "${STATE_DIR}/limine.conf.cache" 0644
+    echo "LIMINE_APPLY_OK|${lconf}"
+}
+
+do_limine_wallpaper_stdin() {
+    local src_path bname ext sz safe_name esp dst b2h=""
+    read -r src_path || true
+    src_path="$(printf '%s' "$src_path" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    if [[ -z "$src_path" || "$src_path" == *".."* || ! -f "$src_path" ]]; then
+        echo "ERR: wallpaper file not found: ${src_path}" >&2
+        exit 1
+    fi
+    bname="$(basename "$src_path")"
+    ext="${bname##*.}"
+    ext="${ext,,}"
+    if [[ ! "$ext" =~ ^(png|jpg|jpeg|bmp)$ ]]; then
+        echo "ERR: unsupported Limine image format (.${ext}). Use PNG, JPG, or BMP." >&2
+        exit 1
+    fi
+    sz="$(stat -c%s "$src_path" 2>/dev/null || echo 0)"
+    if (( sz < 64 || sz > 33554432 )); then
+        echo "ERR: invalid wallpaper size (${sz} bytes, max 32 MiB)." >&2
+        exit 1
+    fi
+    if ! _check_image_magic "$src_path" "$ext"; then
+        echo "ERR: file header does not match image format .${ext}." >&2
+        exit 1
+    fi
+    safe_name="$(printf '%s' "$bname" | tr ' ' '-' | sed -E 's/[^a-zA-Z0-9._-]/-/g')"
+    [[ "$safe_name" =~ ^[a-zA-Z0-9._-]+\.(png|jpg|jpeg|bmp|PNG|JPG|JPEG|BMP)$ ]] || safe_name="limine-wallpaper.${ext}"
+
+    esp="$(_resolve_esp_mnt)"
+    dst="${esp}/${safe_name}"
+    _atomic_install "$src_path" "$dst" 0644
+    mkdir -p "$STATE_DIR"
+    _atomic_install "$dst" "${STATE_DIR}/limine-wallpaper.cache" 0644
+    if command -v b2sum >/dev/null 2>&1; then
+        b2h="$(b2sum "$dst" | awk '{print $1}')"
+    fi
+    if [[ -n "$b2h" ]]; then
+        printf 'WALLPAPER_OK|boot():/%s#%s|%s\n' "$safe_name" "$b2h" "$safe_name"
+    else
+        printf 'WALLPAPER_OK|boot():/%s|%s\n' "$safe_name" "$safe_name"
+    fi
+}
+
+# ==============================================================================
+# GRUB2 (Arch/Debian/Ubuntu/Mint + Fedora BLS)
+# ==============================================================================
+_validate_default_grub() {
+    local f="$1" sz
+    sz="$(wc -c < "$f" | tr -d ' ')"
+    if (( sz < 8 || sz > 131072 )); then
+        echo "ERR: invalid /etc/default/grub size (${sz} bytes)." >&2
+        return 1
+    fi
+    local ln
+    while IFS= read -r ln || [[ -n "$ln" ]]; do
+        ln="${ln%$'\r'}"
+        [[ -z "${ln//[[:space:]]/}" ]] && continue
+        [[ "$ln" =~ ^[[:space:]]*# ]] && continue
+        if [[ "$ln" == *'$('* || "$ln" == *'`'* ]]; then
+            # Allow preserving Debian/Ubuntu's stock unchanged GRUB_DISTRIBUTOR backtick/subshell line
+            if [[ "$ln" =~ ^GRUB_DISTRIBUTOR= && -f /etc/default/grub ]] && grep -Fxq "$ln" /etc/default/grub; then
+                :
+            else
+                echo "ERR: command substitution forbidden in /etc/default/grub." >&2
+                return 1
+            fi
+        fi
+        if [[ ! "$ln" =~ ^[A-Z][A-Z0-9_]*=.*$ ]]; then
+            echo "ERR: invalid assignment line in /etc/default/grub: ${ln}" >&2
+            return 1
+        fi
+    done < "$f"
+    bash -n "$f"
+}
+
+_regen_grub_cfg_safe() {
+    local gcfg mkcmd chkcmd tmp_cfg
+    gcfg="$(_find_grub_cfg)"
+    mkcmd="$(_find_grub_mkconfig)" || { echo "ERR: grub-mkconfig/grub2-mkconfig not installed." >&2; return 1; }
+    mkdir -p "$(dirname "$gcfg")"
+    tmp_cfg="${gcfg}.new.$$"
+    TMP_FILES+=("$tmp_cfg")
+    if ! "$mkcmd" -o "$tmp_cfg" >&2; then
+        echo "ERR: ${mkcmd} failed." >&2
+        return 1
+    fi
+    if [[ ! -s "$tmp_cfg" ]]; then
+        echo "ERR: ${mkcmd} produced empty configuration." >&2
+        return 1
+    fi
+    if chkcmd="$(_find_grub_script_check)"; then
+        if ! "$chkcmd" "$tmp_cfg" >&2; then
+            echo "ERR: ${chkcmd} rejected generated grub.cfg." >&2
+            return 1
+        fi
+    fi
+    if ! grep -Eq '(^[[:space:]]*menuentry[[:space:]]|blscfg)' "$tmp_cfg"; then
+        echo "ERR: generated grub.cfg contains neither menuentry nor blscfg." >&2
+        return 1
+    fi
+    _backup_file "$gcfg" "grub"
+    _atomic_install "$tmp_cfg" "$gcfg" 0644
+    printf '%s\n' "$gcfg"
+}
+
+do_grub_apply_stdin() {
+    local tmp_in="/run/nc-grub-def.$$" gcfg
+    TMP_FILES+=("$tmp_in")
+    cat > "$tmp_in"
+    _validate_default_grub "$tmp_in" || exit 1
+
+    local def_file="/etc/default/grub"
+    _backup_file "$def_file" "grub"
+    _atomic_install "$tmp_in" "$def_file" 0644
+
+    if ! gcfg="$(_regen_grub_cfg_safe)"; then
+        # Automatic rollback of /etc/default/grub on mkconfig failure
+        if [[ -f "${def_file}.ncui.bak" ]]; then
+            cp -f "${def_file}.ncui.bak" "$def_file" 2>/dev/null || true
+            sync
+        fi
+        exit 1
+    fi
+    echo "GRUB_APPLY_OK|${gcfg}"
+}
+
+do_grub_custom_apply_stdin() {
+    local tmp_in="/run/nc-grub-cust.$$" custom_d="/etc/grub.d/42_ncui_custom" sz gcfg
+    TMP_FILES+=("$tmp_in")
+    cat > "$tmp_in"
+    sz="$(wc -c < "$tmp_in" | tr -d ' ')"
+    if (( sz > 65536 )); then
+        echo "ERR: custom entries script too large (${sz} bytes)." >&2
+        exit 1
+    fi
+    if (( sz > 0 )); then
+        if ! head -n1 "$tmp_in" | grep -q '^#!/bin/sh'; then
+            echo "ERR: custom grub script must start with #!/bin/sh." >&2
+            exit 1
+        fi
+        # Validate preamble up to `exec tail -n +<N> $0`, then check GRUB syntax of the tail body
+        local tail_off chkcmd body_tmp="/run/nc-grub-body.$$"
+        TMP_FILES+=("$body_tmp")
+        tail_off="$(awk '/^exec tail -n \+[0-9]+ \$0[[:space:]]*$/ { sub(/.*\+/, "", $4); print $4 + 0; exit }' "$tmp_in")"
+        if [[ -z "$tail_off" ]] || (( tail_off < 3 || tail_off > 12 )); then
+            echo "ERR: custom grub script missing valid exec tail header." >&2
+            exit 1
+        fi
+        if head -n "$((tail_off - 1))" "$tmp_in" | grep -Eq '(\$\(|`)'; then
+            echo "ERR: unsafe shell expansion in custom grub header." >&2
+            exit 1
+        fi
+        tail -n "+${tail_off}" "$tmp_in" > "$body_tmp"
+        if chkcmd="$(_find_grub_script_check)"; then
+            "$chkcmd" "$body_tmp" >&2
+        fi
+    fi
+    _backup_file "$custom_d" "grub"
+    if (( sz == 0 )); then
+        rm -f "$custom_d"
+    else
+        _atomic_install "$tmp_in" "$custom_d" 0755
+    fi
+
+    if ! gcfg="$(_regen_grub_cfg_safe)"; then
+        if [[ -f "${custom_d}.ncui.bak" ]]; then
+            cp -f "${custom_d}.ncui.bak" "$custom_d" 2>/dev/null || true
+            chmod 0755 "$custom_d" 2>/dev/null || true
+            sync
+        else
+            rm -f "$custom_d"
+        fi
+        exit 1
+    fi
+    echo "GRUB_CUSTOM_OK|${gcfg}"
+}
+
+do_grub_wallpaper_stdin() {
+    local src_path bname ext sz safe_name gdir dst
+    read -r src_path || true
+    src_path="$(printf '%s' "$src_path" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    if [[ -z "$src_path" || "$src_path" == *".."* || ! -f "$src_path" ]]; then
+        echo "ERR: background file not found: ${src_path}" >&2
+        exit 1
+    fi
+    bname="$(basename "$src_path")"
+    ext="${bname##*.}"
+    ext="${ext,,}"
+    if [[ ! "$ext" =~ ^(png|jpg|jpeg|tga)$ ]]; then
+        echo "ERR: unsupported GRUB image format (.${ext}). Use PNG, JPG, or TGA." >&2
+        exit 1
+    fi
+    sz="$(stat -c%s "$src_path" 2>/dev/null || echo 0)"
+    if (( sz < 64 || sz > 33554432 )); then
+        echo "ERR: invalid wallpaper size (${sz} bytes)." >&2
+        exit 1
+    fi
+    if ! _check_image_magic "$src_path" "$ext"; then
+        echo "ERR: file header does not match image format .${ext}." >&2
+        exit 1
+    fi
+    gdir="$(dirname "$(_find_grub_cfg)")"
+    safe_name="ncui-bg.${ext}"
+    dst="${gdir}/${safe_name}"
+    _atomic_install "$src_path" "$dst" 0644
+    mkdir -p "$STATE_DIR"
+    _atomic_install "$dst" "${STATE_DIR}/grub-wallpaper.cache" 0644
+    echo "GRUB_WALLPAPER_OK|${dst}|${safe_name}"
+}
+
+_sanitize_grub_entry_arg() {
+    local val="$1"
+    val="${val//$'\r'/}"
+    if [[ -z "$val" || ${#val} -gt 200 || "$val" == *$'\n'* || "$val" == *'$('* || "$val" == *'`'* ]]; then
+        echo "ERR: invalid GRUB entry identifier." >&2
+        return 1
+    fi
+    printf '%s' "$val"
+}
+
+do_grub_set_default_stdin() {
+    local entry cmd
+    IFS= read -r entry || true
+    entry="$(_sanitize_grub_entry_arg "$entry")"
+    if command -v grub2-set-default >/dev/null 2>&1; then
+        cmd="grub2-set-default"
+    elif command -v grub-set-default >/dev/null 2>&1; then
+        cmd="grub-set-default"
+    else
+        echo "ERR: grub-set-default/grub2-set-default not found." >&2
+        exit 1
+    fi
+    "$cmd" "$entry"
+    sync
+    echo "GRUB_DEFAULT_OK|${entry}"
+}
+
+do_grub_reboot_stdin() {
+    local entry cmd
+    IFS= read -r entry || true
+    entry="$(_sanitize_grub_entry_arg "$entry")"
+    if command -v grub2-reboot >/dev/null 2>&1; then
+        cmd="grub2-reboot"
+    elif command -v grub-reboot >/dev/null 2>&1; then
+        cmd="grub-reboot"
+    else
+        echo "ERR: grub-reboot/grub2-reboot not found." >&2
+        exit 1
+    fi
+    "$cmd" "$entry"
+    sync
+    echo "GRUB_REBOOT_OK|${entry}"
+}
+
+# ==============================================================================
+# SYSTEMD-BOOT
+# ==============================================================================
+do_sdboot_apply_stdin() {
+    local tmp_in="/run/nc-sdboot-conf.$$" sz sdesp lconf ln key
+    TMP_FILES+=("$tmp_in")
+    cat > "$tmp_in"
+    sz="$(wc -c < "$tmp_in" | tr -d ' ')"
+    if (( sz < 4 || sz > 65536 )); then
+        echo "ERR: invalid loader.conf size (${sz} bytes)." >&2
+        exit 1
+    fi
+    while IFS= read -r ln || [[ -n "$ln" ]]; do
+        ln="${ln%$'\r'}"
+        ln="${ln#"${ln%%[![:space:]]*}"}"
+        [[ -z "$ln" || "$ln" == \#* ]] && continue
+        key="${ln%%[[:space:]]*}"
+        case "$key" in
+            default|timeout|editor|auto-entries|auto-firmware|console-mode|beep|secure-boot-enroll|reboot-for-bitlocker|random-seed-mode|auto-poweroff)
+                ;;
+            *)
+                echo "ERR: unsupported loader.conf key: ${key}" >&2
+                exit 1
+                ;;
+        esac
+    done < "$tmp_in"
+
+    sdesp="$(_find_sdboot_esp)"
+    lconf="${sdesp}/loader/loader.conf"
+    _backup_file "$lconf" "sdboot"
+    _atomic_install "$tmp_in" "$lconf" 0644
+    echo "SDBOOT_APPLY_OK|${lconf}"
+}
+
+do_sdboot_entry_stdin() {
+    local fname tmp_in="/run/nc-sdboot-ent.$$" sdesp dst sz has_title=0 has_target=0 ln key
+    TMP_FILES+=("$tmp_in")
+    IFS= read -r fname || true
+    fname="${fname%$'\r'}"
+    if [[ ! "$fname" =~ ^[a-zA-Z0-9._-]+\.conf$ ]] || [[ "$fname" == *".."* ]]; then
+        echo "ERR: invalid entry filename: ${fname}" >&2
+        exit 1
+    fi
+    cat > "$tmp_in"
+    sz="$(wc -c < "$tmp_in" | tr -d ' ')"
+    if (( sz < 8 || sz > 32768 )); then
+        echo "ERR: invalid entry size (${sz} bytes)." >&2
+        exit 1
+    fi
+    while IFS= read -r ln || [[ -n "$ln" ]]; do
+        ln="${ln%$'\r'}"
+        ln="${ln#"${ln%%[![:space:]]*}"}"
+        [[ -z "$ln" || "$ln" == \#* ]] && continue
+        key="${ln%%[[:space:]]*}"
+        case "$key" in
+            title) has_title=1 ;;
+            linux|efi) has_target=1 ;;
+            version|machine-id|sort-key|initrd|options|devicetree|devicetree-overlay|architecture|hotkey) ;;
+            *)
+                echo "ERR: unsupported loader entry key: ${key}" >&2
+                exit 1
+                ;;
+        esac
+    done < "$tmp_in"
+    if (( ! has_title || ! has_target )); then
+        echo "ERR: loader entry must specify both 'title' and 'linux'/'efi'." >&2
+        exit 1
+    fi
+
+    sdesp="$(_find_sdboot_esp)"
+    dst="${sdesp}/loader/entries/${fname}"
+    if [[ -f "$dst" ]]; then
+        mkdir -p "$BACKUP_DIR"
+        cp -f "$dst" "${BACKUP_DIR}/sdboot__${fname}.bak" 2>/dev/null || true
+    fi
+    _atomic_install "$tmp_in" "$dst" 0644
+    echo "SDBOOT_ENTRY_OK|${dst}"
+}
+
+do_sdboot_del_entry_stdin() {
+    local fname sdesp dst total=0 uki_cnt=0
+    IFS= read -r fname || true
+    fname="${fname%$'\r'}"
+    if [[ ! "$fname" =~ ^[a-zA-Z0-9._-]+\.conf$ ]] || [[ "$fname" == *".."* ]]; then
+        echo "ERR: invalid entry filename: ${fname}" >&2
+        exit 1
+    fi
+    sdesp="$(_find_sdboot_esp)"
+    dst="${sdesp}/loader/entries/${fname}"
+    [[ -f "$dst" ]] || { echo "ERR: entry not found: ${fname}" >&2; exit 1; }
+
+    shopt -s nullglob
+    local confs=("${sdesp}/loader/entries/"*.conf)
+    local ukis=("${sdesp}/EFI/Linux/"*.efi)
+    shopt -u nullglob
+    total=${#confs[@]}
+    uki_cnt=${#ukis[@]}
+    if (( total + uki_cnt <= 1 )); then
+        echo "ERR: refusing to delete the last remaining boot entry." >&2
+        exit 1
+    fi
+    mkdir -p "$BACKUP_DIR"
+    cp -f "$dst" "${BACKUP_DIR}/sdboot__deleted_${fname}.bak" 2>/dev/null || true
+    rm -f "$dst"
+    sync
+    echo "SDBOOT_DEL_OK|${fname}"
+}
+
+do_sdboot_action_stdin() {
+    local spec act val
+    command -v bootctl >/dev/null 2>&1 || { echo "ERR: bootctl not found." >&2; exit 1; }
+    IFS= read -r spec || true
+    spec="${spec%$'\r'}"
+    act="${spec%%:*}"
+    val=""
+    [[ "$spec" == *:* ]] && val="${spec#*:}"
+    case "$act" in
+        set-default|set-oneshot)
+            if [[ ! "$val" =~ ^[a-zA-Z0-9._@+*?-]{1,128}$ ]]; then
+                echo "ERR: invalid bootctl entry id: ${val}" >&2
+                exit 1
+            fi
+            bootctl "$act" "$val"
+            sync
+            echo "SDBOOT_ACTION_OK|${act}|${val}"
+            ;;
+        update)
+            bootctl update
+            sync
+            echo "SDBOOT_ACTION_OK|update|ok"
+            ;;
+        *)
+            echo "ERR: unsupported sdboot action: ${act}" >&2
+            exit 1
+            ;;
+    esac
+}
+
+# ==============================================================================
+# rEFInd
+# ==============================================================================
+_check_balanced_braces() {
+    local f="$1"
+    awk '
+        BEGIN { depth = 0 }
+        {
+            line = $0
+            sub(/#.*/, "", line)
+            n = split(line, ch, "")
+            in_q = 0
+            for (i = 1; i <= n; i++) {
+                if (ch[i] == "\"") in_q = !in_q
+                else if (!in_q && ch[i] == "{") depth++
+                else if (!in_q && ch[i] == "}") {
+                    depth--
+                    if (depth < 0) { exit 2 }
+                }
+            }
+        }
+        END { if (depth != 0) exit 3 }
+    ' "$f"
+}
+
+do_refind_apply_stdin() {
+    local tmp_in="/run/nc-refind-in.$$" sz rdir rconf
+    TMP_FILES+=("$tmp_in")
+    cat > "$tmp_in"
+    sz="$(wc -c < "$tmp_in" | tr -d ' ')"
+    if (( sz < 16 || sz > 262144 )); then
+        echo "ERR: invalid refind.conf payload size (${sz} bytes)." >&2
+        exit 1
+    fi
+    if ! _check_balanced_braces "$tmp_in"; then
+        echo "ERR: unbalanced '{' / '}' braces in refind.conf." >&2
+        exit 1
+    fi
+    if ! grep -Eq '^[[:space:]]*(timeout|scanfor|default_selection|menuentry)[[:space:]]' "$tmp_in"; then
+        echo "ERR: refind.conf payload missing standard directives." >&2
+        exit 1
+    fi
+    rdir="$(_find_refind_dir)" || { echo "ERR: rEFInd directory not found on ESP." >&2; exit 1; }
+    rconf="${rdir}/refind.conf"
+    _backup_file "$rconf" "refind"
+    _atomic_install "$tmp_in" "$rconf" 0644
+    mkdir -p "$STATE_DIR"
+    _atomic_install "$rconf" "${STATE_DIR}/refind.conf.cache" 0644
+    echo "REFIND_APPLY_OK|${rconf}"
+}
+
+do_refind_wallpaper_stdin() {
+    local src_path bname ext sz safe_name rdir dst
+    read -r src_path || true
+    src_path="$(printf '%s' "$src_path" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+    if [[ -z "$src_path" || "$src_path" == *".."* || ! -f "$src_path" ]]; then
+        echo "ERR: banner file not found: ${src_path}" >&2
+        exit 1
+    fi
+    bname="$(basename "$src_path")"
+    ext="${bname##*.}"
+    ext="${ext,,}"
+    if [[ ! "$ext" =~ ^(png|jpg|jpeg|bmp)$ ]]; then
+        echo "ERR: unsupported rEFInd image format (.${ext}). Use PNG, JPG, or BMP." >&2
+        exit 1
+    fi
+    sz="$(stat -c%s "$src_path" 2>/dev/null || echo 0)"
+    if (( sz < 64 || sz > 33554432 )); then
+        echo "ERR: invalid banner size (${sz} bytes)." >&2
+        exit 1
+    fi
+    if ! _check_image_magic "$src_path" "$ext"; then
+        echo "ERR: file header does not match image format .${ext}." >&2
+        exit 1
+    fi
+    safe_name="$(printf '%s' "$bname" | tr ' ' '-' | sed -E 's/[^a-zA-Z0-9._-]/-/g')"
+    [[ "$safe_name" =~ ^[a-zA-Z0-9._-]+\.(png|jpg|jpeg|bmp|PNG|JPG|JPEG|BMP)$ ]] || safe_name="refind-banner.${ext}"
+    rdir="$(_find_refind_dir)" || { echo "ERR: rEFInd directory not found on ESP." >&2; exit 1; }
+    dst="${rdir}/${safe_name}"
+    _atomic_install "$src_path" "$dst" 0644
+    mkdir -p "$STATE_DIR"
+    _atomic_install "$dst" "${STATE_DIR}/refind-wallpaper.cache" 0644
+    echo "REFIND_WALLPAPER_OK|${safe_name}|${dst}"
+}
+
+# ==============================================================================
+# UEFI NVRAM (efibootmgr)
+# ==============================================================================
+do_nvram_action_stdin() {
+    [[ -d /sys/firmware/efi ]] || { echo "ERR: system did not boot in UEFI mode." >&2; exit 1; }
+    command -v efibootmgr >/dev/null 2>&1 || { echo "ERR: efibootmgr not installed." >&2; exit 1; }
+    local spec op arg1 arg2
+    IFS= read -r spec || true
+    spec="${spec%$'\r'}"
+    op="${spec%%:*}"
+    arg1=""
+    [[ "$spec" == *:* ]] && arg1="${spec#*:}"
+    case "$op" in
+        bootnext)
+            [[ "$arg1" =~ ^[0-9A-Fa-f]{4}$ ]] || { echo "ERR: invalid BootNext hex id: ${arg1}" >&2; exit 1; }
+            efibootmgr -n "${arg1^^}" >/dev/null
+            echo "NVRAM_OK|bootnext|${arg1^^}"
+            ;;
+        bootnext-clear)
+            efibootmgr -N >/dev/null
+            echo "NVRAM_OK|bootnext-clear"
+            ;;
+        order)
+            [[ "$arg1" =~ ^[0-9A-Fa-f]{4}(,[0-9A-Fa-f]{4})*$ ]] || { echo "ERR: invalid BootOrder list." >&2; exit 1; }
+            efibootmgr -o "${arg1^^}" >/dev/null
+            echo "NVRAM_OK|order|${arg1^^}"
+            ;;
+        toggle)
+            local bnum="${arg1%%:*}" st="${arg1#*:}"
+            [[ "$bnum" =~ ^[0-9A-Fa-f]{4}$ && ( "$st" == "0" || "$st" == "1" ) ]] || {
+                echo "ERR: invalid toggle spec: ${arg1}" >&2
+                exit 1
+            }
+            if [[ "$st" == "1" ]]; then
+                efibootmgr -b "${bnum^^}" -a >/dev/null
+            else
+                efibootmgr -b "${bnum^^}" -A >/dev/null
+            fi
+            echo "NVRAM_OK|toggle|${bnum^^}:${st}"
+            ;;
+        timeout)
+            [[ "$arg1" =~ ^[0-9]{1,2}$ ]] && (( arg1 >= 0 && arg1 <= 60 )) || {
+                echo "ERR: UEFI timeout must be 0..60." >&2
+                exit 1
+            }
+            efibootmgr -t "$arg1" >/dev/null
+            echo "NVRAM_OK|timeout|${arg1}"
+            ;;
+        *)
+            echo "ERR: unsupported NVRAM action: ${op}" >&2
+            exit 1
+            ;;
+    esac
+}
+
+# ==============================================================================
+# DISPATCH
+# ==============================================================================
+sub="${1:-}"
+require_root
+case "$sub" in
+    probe)                  do_probe ;;
+    limine-apply-stdin)     do_limine_apply_stdin ;;
+    limine-wallpaper-stdin) do_limine_wallpaper_stdin ;;
+    grub-apply-stdin)       do_grub_apply_stdin ;;
+    grub-wallpaper-stdin)   do_grub_wallpaper_stdin ;;
+    grub-set-default-stdin) do_grub_set_default_stdin ;;
+    grub-reboot-stdin)      do_grub_reboot_stdin ;;
+    grub-custom-apply-stdin) do_grub_custom_apply_stdin ;;
+    sdboot-apply-stdin)     do_sdboot_apply_stdin ;;
+    sdboot-entry-stdin)     do_sdboot_entry_stdin ;;
+    sdboot-del-entry-stdin) do_sdboot_del_entry_stdin ;;
+    sdboot-action-stdin)    do_sdboot_action_stdin ;;
+    refind-apply-stdin)     do_refind_apply_stdin ;;
+    refind-wallpaper-stdin) do_refind_wallpaper_stdin ;;
+    nvram-action-stdin)     do_nvram_action_stdin ;;
+    *)
+        echo "ERR: unknown nc-boot-ctl subcommand: ${sub}" >&2
+        exit 2
+        ;;
+esac

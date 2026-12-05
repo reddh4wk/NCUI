@@ -436,28 +436,26 @@ def normalize_desktop_id(raw: str) -> str:
 
 
 def catalog_niri_windows() -> list[tuple[str, str, str]]:
-    """List currently open Wayland/XWayland windows via niri IPC (cached 2s)."""
+    """List currently open Wayland windows via active compositor backend (cached 2s)."""
     def _load() -> list[tuple[str, str, str]]:
+        from core.compositors import get_backend
         seen: set[tuple[str, str]] = set()
         out: list[tuple[str, str, str]] = []
-        if probe.has_bin("niri"):
-            ok, raw = probe.run_cmd(["niri", "msg", "-j", "windows"], timeout=0.9)
-            if ok and raw:
-                try:
-                    for w in json.loads(raw):
-                        aid = str(w.get("app_id") or "").strip()
-                        title = str(w.get("title") or "").strip()
-                        val = aid or title
-                        if not val:
-                            continue
-                        key = (val.lower(), title.lower()[:32])
-                        if key in seen:
-                            continue
-                        seen.add(key)
-                        lbl = f"{val} — {title[:32]}" if title else val
-                        out.append((val, lbl, f"{val} {title}".lower()))
-                except Exception:
-                    pass
+        try:
+            for w in get_backend().list_windows():
+                aid = str(w.app_id or "").strip()
+                title = str(w.title or "").strip()
+                val = aid or title
+                if not val:
+                    continue
+                key = (val.lower(), title.lower()[:32])
+                if key in seen:
+                    continue
+                seen.add(key)
+                lbl = f"{val} — {title[:32]}" if title else val
+                out.append((val, lbl, f"{val} {title}".lower()))
+        except Exception:
+            pass
         return out or catalog_window_app_ids()[:16]
 
     return _cached("niri_windows", 2.0, _load)
@@ -475,17 +473,15 @@ def catalog_window_app_ids(extra_apps: list[str] | None = None) -> list[tuple[st
         show = lbl or aid
         items.append((aid, show, f"{aid} {show} {blob_extra}".lower()))
 
-    if probe.has_bin("niri"):
-        ok, out = probe.run_cmd(["niri", "msg", "-j", "windows"], timeout=0.8)
-        if ok and out:
-            try:
-                for w in json.loads(out):
-                    aid = str(w.get("app_id") or "").strip()
-                    title = str(w.get("title") or "").strip()
-                    if aid:
-                        _add(aid, f"{aid} \u2022 {title[:18]}" if title else aid, title)
-            except Exception:
-                pass
+    from core.compositors import get_backend
+    try:
+        for w in get_backend().list_windows():
+            aid = str(w.app_id or "").strip()
+            title = str(w.title or "").strip()
+            if aid:
+                _add(aid, f"{aid} \u2022 {title[:18]}" if title else aid, title)
+    except Exception:
+        pass
 
     for ex in (extra_apps or []):
         _add(ex)

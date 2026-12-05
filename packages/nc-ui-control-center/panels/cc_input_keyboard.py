@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from core import probe
 from core.completion import catalog_xkb_layouts, rank_candidates
+from core.compositors import compositor_pack_name, detect_compositor, get_backend
 from core.config import get_hide_unavailable_settings
 from core.i18n import get_active_language, list_available_languages, t
 from core.state import STATE
@@ -15,13 +16,16 @@ from panels.cc_engine_input import (
 
 def _build_keyboard_standard(cc_panel, canvas: Canvas, st: dict) -> list:
     cards = []
+    backend = get_backend()
     cap_mode = str(STATE.get("keyboard", "capture_mode", "") or "")
     insp = STATE.get("keyboard", "inspected_key", {}) or {}
     test_str = str(STATE.get("keyboard", "test_typing", "") or "")
+    miss_pack = None if backend.has_cap("keyboard") else (compositor_pack_name(detect_compositor()) or "nc-wm")
 
     box = Box(
-        t("cc_keyboard.keyboard_repeat_behavior_niri"),
+        t("cc_keyboard.keyboard_repeat_behavior_wm", p0=backend.display_name),
         icon="\uf11c",
+        actions=[Badge(t("ui.missing", p0=miss_pack), style="warn")] if miss_pack else [],
         highlighted=False,
     )
     box.add_row(" ")
@@ -30,7 +34,8 @@ def _build_keyboard_standard(cc_panel, canvas: Canvas, st: dict) -> list:
     box.add_kv(t("cc_keyboard.repeat_rate"), f"{rate_sl}  {Txt(str(st['repeat_rate']) + ' char/s', role='val')}")
     box.add_kv(t("cc_keyboard.repeat_delay"), f"{del_sl}  {Txt(str(st['repeat_delay']) + ' ms', role='val')}")
     box.add_kv(t("cc_keyboard.numlock_on_boot"), f"{SelectPill(t('common.on'), 'cc_kbd:numlock:on', selected=st['numlock'])}  {SelectPill(t('common.off'), 'cc_kbd:numlock:off', selected=not st['numlock'])}")
-    box.add_kv(t("cc_keyboard.track_layout"), f"{SelectPill(t('cc_keyboard.global'), 'cc_kbd:track:global', selected=(st['track_layout'] == 'global'))}  {SelectPill(t('cc_keyboard.per_window'), 'cc_kbd:track:window', selected=(st['track_layout'] == 'window'))}")
+    if backend.name == "niri":
+        box.add_kv(t("cc_keyboard.track_layout"), f"{SelectPill(t('cc_keyboard.global'), 'cc_kbd:track:global', selected=(st['track_layout'] == 'global'))}  {SelectPill(t('cc_keyboard.per_window'), 'cc_kbd:track:window', selected=(st['track_layout'] == 'window'))}")
     box.add_kv(
         t("cc_keyboard.typing_test"),
         InlineField(
@@ -50,10 +55,11 @@ def _build_keyboard_standard(cc_panel, canvas: Canvas, st: dict) -> list:
             f"  {Txt(t('cc_keyboard.presets_gaming_fast_50_200ms_vs_st'), role='schema')}",
             right_markup=f"{ActionBtn(t('cc_keyboard.gaming_fast'), 'cc_kbd:preset:fast', tone='apply')} {ActionBtn(t('cc_keyboard.default'), 'cc_kbd:preset:std', tone='neutral')}",
         )
+        cfg_p = backend.config_path() or _niri_config_file()
+        val_btn = ActionBtn(t("cc_keyboard.validate_config"), "cc_kbd:validate", tone="neutral") if backend.has_cap("validate") else None
         b.add_row(
-            f"  {Txt(t('cc_keyboard.config_path'), role='schema')} {Txt(_niri_config_file(), role='val')}",
-            right_markup=ActionBtn(t("cc_keyboard.validate_kdl"), "cc_kbd:validate", tone="neutral"),
-            requires=["niri"],
+            f"  {Txt(t('cc_keyboard.config_path'), role='schema')} {Txt(cfg_p, role='val')}",
+            right_markup=val_btn,
         )
 
     box.add_collapsible(cc_panel, "kbd_adv", t("cc_keyboard.advanced_parameters_presets"), _build_adv)
@@ -129,7 +135,7 @@ def _build_layout_standard(cc_panel, canvas: Canvas, st: dict) -> list:
     cur_lang = get_active_language()
 
     box = Box(
-        t("cc_keyboard.active_keyboard_layouts_config_kdl"),
+        t("cc_keyboard.active_keyboard_layouts_wm", p0=get_backend().display_name),
         icon="\uf0ac",
         actions=[
             Txt(t("cc_keyboard.current", p0=cur_code.upper()), role="schema"),

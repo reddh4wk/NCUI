@@ -19,8 +19,10 @@ class BasePanel:
     default_tab = "main"
     refresh_ms = 0
 
-    def __init__(self, shell=None):
+    def __init__(self, shell=None, missing_id: str = "", error_detail: str = ""):
         self.shell = shell
+        self._missing_id = str(missing_id or "").strip()
+        self._error_detail = str(error_detail or "").strip()
         self._last_forced_refresh_ts = 0.0
         self._pending_refresh_id = None
 
@@ -132,6 +134,10 @@ class BasePanel:
 
     # --- Bar Plugin Integration ---
     def get_bar_pill(self) -> dict:
+        if type(self) is BasePanel:
+            lbl = self._missing_id or "err"
+            tip = self._error_detail or f"Missing or broken bar plugin: {lbl}"
+            return {"text": f"\uf071 {lbl}", "tooltip": tip, "class": "module-nc module-nc-error"}
         return {"text": f"{self.icon} {self.title}", "tooltip": "", "class": "module-nc"}
 
     def on_bar_action(self, action: str, args: list = None) -> None:
@@ -157,6 +163,7 @@ def load_panel(panel_id: str, shell=None, mode: str = "popup") -> BasePanel:
 
     target_path = find_panel_file(f"{base_mod_name}.py")
 
+    err_detail = f"Plugin not found: {base_mod_name}.py"
     if target_path and os.path.exists(target_path):
         try:
             spec = importlib.util.spec_from_file_location(f"nc_panel_{base_mod_name}", target_path)
@@ -167,7 +174,9 @@ def load_panel(panel_id: str, shell=None, mode: str = "popup") -> BasePanel:
                 return mod.create_panel(pid, shell)
             if hasattr(mod, "Panel"):
                 return mod.Panel(shell)
+            err_detail = f"Plugin {base_mod_name}.py has no Panel/create_panel"
         except Exception as e:
+            err_detail = f"{type(e).__name__}: {e}"
             log.error(f"Error loading panel '{pid}' from {target_path}: {e}\n{traceback.format_exc()}")
 
-    return BasePanel(shell)
+    return BasePanel(shell, missing_id=pid, error_detail=err_detail)

@@ -543,6 +543,11 @@ def _apply_cursor_cfg(theme_name: str, size_val: int) -> tuple[bool, str]:
                 probe.run_cmd(["niri", "msg", "action", "load-config-file"], timeout=1.5)
         except Exception as e:
             return False, str(e)
+    else:
+        from core.compositors import get_backend
+        backend = get_backend()
+        if backend.name != "niri" and backend.has_cap("cursor"):
+            backend.apply_cursor(disk_t, clean_sz)
     return True, t("cc_personalization.cur_applied_msg", p0=clean_t, p1=clean_sz)
 
 

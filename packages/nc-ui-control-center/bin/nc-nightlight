@@ -336,6 +336,13 @@ class NightLightDaemon:
 
 
 def main() -> int:
+    try:
+        home = os.path.expanduser("~")
+        target = home if (home.startswith("/") and not home.startswith(("/nas", "/mnt", "/run/media")) and os.path.isdir(home)) else "/"
+        os.chdir(target)
+        os.environ["PWD"] = target
+    except OSError:
+        pass
     ap = argparse.ArgumentParser(description="NC-UI zero-flash Wayland Night Light daemon")
     ap.add_argument("--temp", type=int, default=4200)
     ap.add_argument("--schedule", default="always", choices=("always", "manual", "sunset"))

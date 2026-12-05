@@ -5,25 +5,43 @@
 from core import probe
 from core.i18n import t
 from ui.canvas import Canvas
-from ui.kit import ActionBtn, Badge, Box, ProgressBar, StateBadge, Txt, _lerp_hex
+from ui.kit import ActionBtn, Badge, Box, ProgressBar, StateBadge, Txt
 from panels.base import BasePanel
+
+PLUGIN_META = {
+    "module_id": "custom/ups",
+    "panel_id": "ups",
+    "icon": "\uf240",
+    "label": {
+        "en": "UPS / NUT",
+        "it": "UPS / NUT",
+    },
+    "desc": {
+        "en": "Network UPS Tools (NUT) battery charge, load and runtime monitor",
+        "it": "Monitor carica batteria, carico e autonomia UPS via NUT",
+    },
+    "default_zone": "modules-right",
+    "default_after": "custom/gpu",
+    "bar": {
+        "class": "module-nc",
+        "panel": "ups",
+        "interval": 5,
+        "hide-empty-text": True,
+        "tooltip": True,
+        "on-click": "nc-ctl popup ups",
+        "on-click-right": "nc-ctl settings power ups",
+    },
+}
 from panels.cc_engine_ups import _collect_ups_data, invalidate_ups_cache
-
-
-def _battery_charge_hex(charge: int | None) -> str:
-    """Battery pill color solely from charge level: 100% (#00e65c) -> 50% (#ffe619) -> 0% (#ff2442)."""
-    if charge is None:
-        return "#00e65c"
-    c = max(0, min(100, int(charge)))
-    if c >= 50:
-        return _lerp_hex("#ffe619", "#00e65c", (c - 50) / 50.0)
-    return _lerp_hex("#ff2442", "#ffe619", c / 50.0)
 
 
 def _battery_glyph(charge: int | None) -> str:
     if charge is None:
-        return "█"
-    return next((g for lim, g in ((10, "▂"), (25, "▃"), (40, "▄"), (55, "▅"), (70, "▆"), (85, "▇")) if charge <= lim), "█")
+        return "\uf240"
+    return next(
+        (g for lim, g in ((12, "\uf244"), (37, "\uf243"), (62, "\uf242"), (87, "\uf241")) if charge <= lim),
+        "\uf240",
+    )
 
 
 class Panel(BasePanel):
@@ -45,13 +63,13 @@ class Panel(BasePanel):
             return {"text": "", "tooltip": "", "class": "module-nc-empty"}
         if not probe.has_bin("upsc"):
             return {
-                "text": "<span color='#ff2442'>\u2582 ERR</span>",
+                "text": "\uf244 ERR",
                 "tooltip": t("ups.upsc_missing_hint"),
                 "class": "module-nc offline",
             }
         if not u["reachable"]:
             return {
-                "text": "<span color='#ff2442'>\u2582 ERR</span>",
+                "text": "\uf244 ERR",
                 "tooltip": t("ups.unreachable_hint"),
                 "class": "module-nc offline",
             }
@@ -63,12 +81,11 @@ class Panel(BasePanel):
         else:
             pill_txt = f"{glyph} {u['status_raw'] or 'OL'}"
 
-        col = _battery_charge_hex(charge)
         tip_parts = [u["model"] or u["ups_name"] or "UPS", u["status_text"]]
         if u["runtime_str"]:
             tip_parts.append(u["runtime_str"])
         return {
-            "text": f"<span color='{col}'>{Canvas.escape(pill_txt)}</span>",
+            "text": Canvas.escape(pill_txt),
             "tooltip": " | ".join(tip_parts),
             "class": f"module-nc {u['css_state']}",
         }

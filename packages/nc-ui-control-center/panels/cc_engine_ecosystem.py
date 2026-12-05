@@ -180,6 +180,11 @@ def _resolve_ghostty_include_target(cfg_dir: str | None = None) -> str:
 
 
 def is_niri_applied(cfg_dir: str | None = None, main_path: str | None = None) -> bool:
+    if cfg_dir is None and main_path is None:
+        from core.compositors import get_backend
+        backend = get_backend()
+        if backend.name != "niri":
+            return backend.is_theme_applied()
     inc_path = _resolve_niri_include_target(cfg_dir)
     if not os.path.isfile(inc_path):
         return False
@@ -394,6 +399,24 @@ def apply_niri_config(
     main_path: str | None = None,
 ) -> tuple[bool, str]:
     n = _norm_niri(niri_cfg)
+    if cfg_dir is None and main_path is None:
+        from core.compositors import get_backend
+        backend = get_backend()
+        if backend.name != "niri":
+            pal = get_semantic_palette()
+            _, outer_mar = get_layout_margins()
+            rad = get_effective_window_radius() if n["corner_radius"] == "sync" else int(n["corner_radius"])
+            spec = {
+                "bg": _sanitize_hex(get_surface_bg_hex(), "#0d0f14"),
+                "fg": _sanitize_hex(pal.get("focus"), "#ffffff"),
+                "accent": _sanitize_hex(pal.get("intent"), "#00f0ff"),
+                "inactive": _sanitize_hex(pal.get("structure"), "#3e465c"),
+                "urgent": _sanitize_hex(pal.get("fault"), "#ff2442"),
+                "gaps": outer_mar,
+                "border": 0 if n["focus_ring_style"] == "off" else int(n["focus_ring_width"]),
+                "radius": rad,
+            }
+            return backend.apply_theme(spec)
     inc_path = niri_theme_kdl_path(cfg_dir)
     mpath = main_path or niri_main_config_path()
     kdl_text = render_niri_theme_kdl(n)

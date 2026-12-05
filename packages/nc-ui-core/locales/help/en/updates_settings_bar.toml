@@ -337,6 +337,34 @@ short = "Shows bar `custom/printers` only when active CUPS print jobs or errors 
 title = "Always Show Printers Bar Indicator"
 short = "Keeps bar `custom/printers` permanently visible in `modules-right` of `config.jsonc`."
 
+["cc_bar:ds_vis:auto"]
+title = "Auto-Hide Disk Sync Bar Indicator"
+short = "Shows the Cairo vector writeback bar (`custom/disk_sync`) only while dirty cache exceeds the threshold or a process is waiting on `sync`."
+
+["cc_bar:ds_vis:always"]
+title = "Always Show Disk Sync Bar Indicator"
+short = "Keeps `custom/disk_sync` visible permanently on the bar so you can inspect writeback status or preview button width and bar length anytime."
+
+["cc_bar:ds_btn_w*"]
+title = "Configure Disk Sync Button Width"
+short = "Adjusts the total pixel width (`76–280 px`) of the `custom/disk_sync` button on `nc-bar`."
+
+["cc_bar:ds_bar_w*"]
+title = "Configure Vector Progress Element Length"
+short = "Adjusts the target pixel length (`24–220 px`) of the Cairo graphical progress bar inside `custom/disk_sync` while automatically scaling to button height."
+
+["cc_bar:ds_text:*"]
+title = "Toggle Inline Telemetry Readout"
+short = "Shows or hides compact percentage and pending MiB/GiB text beside the Cairo graphical bar inside the button."
+
+["cc_bar:ds_thresh:*"]
+title = "Set Auto-Show Writeback Threshold"
+short = "Minimum `Dirty + Writeback` cache size (`16–128 MiB`) that reveals `custom/disk_sync` automatically during file copies."
+
+["cc_bar:ds_add_bar"]
+title = "Add Disk Sync Plug-in to Bar"
+short = "Inserts `custom/disk_sync` into `modules-right` of `config.jsonc` and reloads the bar."
+
 ["cc_bar:backend:nc-bar"]
 title = "Use Native nc-bar (Default)"
 short = "Switches the active desktop bar to native Python/GTK3 `nc-bar` with in-process pills and native Super keyboard focus."

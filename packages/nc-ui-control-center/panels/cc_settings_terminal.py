@@ -4,7 +4,7 @@
 import os
 import shutil
 
-from core.config import THEME
+from core.config import get_effective_font_size_pt
 from core.i18n import t
 from panels.cc_engine_resources import (
     get_active_tui,
@@ -48,7 +48,7 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
     if shutil.which("tmux"):
         acts.append(ActionBtn(t("common.term_popout"), "cc_set:term_popout", tone="neutral"))
 
-    term_pt = float((THEME.get("typography") or {}).get("font_size", 11) or 11)
+    term_pt = get_effective_font_size_pt()
     cols, rows, target_h = _compute_single_tui_size(
         cc_panel,
         canvas,
