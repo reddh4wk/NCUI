@@ -80,7 +80,7 @@ class _GpuHardwareBlueprintWidget(Gtk.DrawingArea):
         self._fans_geom: list[tuple[float, float, float, bool, float]] = []
         self._igpu_pulse_rect: tuple[float, float, float, float] | None = None
 
-        target_pct = float(self._gpu.get("fan") or 0.0)
+        target_pct = self._resolve_fan_target_pct(self._gpu)
         _GPU_FAN_STATE["target_pct"] = target_pct
         if _GPU_FAN_STATE["smooth_pct"] <= 0.0 and target_pct > 0.0:
             _GPU_FAN_STATE["smooth_pct"] = target_pct
@@ -94,6 +94,35 @@ class _GpuHardwareBlueprintWidget(Gtk.DrawingArea):
 
         if os.environ.get("NC_UI_OFFSCREEN") != "1":
             self._tick_id = self.add_tick_callback(self._on_frame_tick)
+
+    @staticmethod
+    def _resolve_fan_target_pct(gpu: dict) -> float:
+        fan_val = gpu.get("fan")
+        if fan_val is not None and float(fan_val) > 0.0:
+            return float(fan_val)
+        rpm_val = gpu.get("fan_rpm")
+        if rpm_val is not None and float(rpm_val) > 0.0:
+            return min(100.0, max(15.0, float(rpm_val) / 30.0))
+        return 0.0
+
+    def sync_from(self, other: "_GpuHardwareBlueprintWidget") -> None:
+        """Preserve VSync tick callback and rotor state across 1.5s Control Center refreshes."""
+        changed = (
+            other._inset_x != self._inset_x
+            or other._widget_h != self._widget_h
+            or other._gpu != self._gpu
+            or other._psu != self._psu
+        )
+        self._st = other._st
+        self._gpu = dict(other._gpu)
+        self._psu = dict(other._psu)
+        self._inset_x = other._inset_x
+        self._widget_h = other._widget_h
+        if changed:
+            self._bg_sig = None
+        if self._tick_id is None and not self._destroyed and os.environ.get("NC_UI_OFFSCREEN") != "1":
+            self._tick_id = self.add_tick_callback(self._on_frame_tick)
+        self.queue_draw()
 
     def _on_size_allocate(self, _w, alloc) -> None:
         if alloc.width > 120 and abs(alloc.width - self._widget_w) > 1:
@@ -142,7 +171,7 @@ class _GpuHardwareBlueprintWidget(Gtk.DrawingArea):
             need_full = True
 
         cat = str(self._gpu.get("category") or "nvidia_dgpu")
-        target_pct = float(self._gpu.get("fan") or 0.0)
+        target_pct = self._resolve_fan_target_pct(self._gpu)
         _GPU_FAN_STATE["target_pct"] = target_pct
 
         # Smooth exponential rotational inertia prevents speed jumps on duty changes
@@ -152,18 +181,25 @@ class _GpuHardwareBlueprintWidget(Gtk.DrawingArea):
             smooth_pct = 0.0
         _GPU_FAN_STATE["smooth_pct"] = smooth_pct
 
-        if need_full:
-            self.queue_draw()
-        elif cat == "igpu":
+        igpu_anim = False
+        fan_anim = False
+        if cat == "igpu":
             util_pct = float(self._gpu.get("util") or 0.0)
             if util_pct > 1.0 and self._igpu_pulse_rect is not None:
                 omega = 0.8 + util_pct / 45.0
                 _GPU_FAN_STATE["angle"] = (_GPU_FAN_STATE["angle"] + dt * omega) % math.tau
-                rx, ry, rw, rh = self._igpu_pulse_rect
-                self.queue_draw_area(int(rx - 2), int(ry - 2), int(rw + 4), int(rh + 4))
+                igpu_anim = True
         elif smooth_pct > 0.05:
             omega = (smooth_pct / 100.0) * 10.5
             _GPU_FAN_STATE["angle"] = (_GPU_FAN_STATE["angle"] + dt * omega) % math.tau
+            fan_anim = True
+
+        if need_full:
+            self.queue_draw()
+        elif igpu_anim:
+            rx, ry, rw, rh = self._igpu_pulse_rect
+            self.queue_draw_area(int(rx - 2), int(ry - 2), int(rw + 4), int(rh + 4))
+        elif fan_anim:
             if self._fans_geom:
                 x0 = min(fx - fr - 4.0 for fx, _fy, fr, _cw, _ph in self._fans_geom)
                 x1 = max(fx + fr + 4.0 for fx, _fy, fr, _cw, _ph in self._fans_geom)
@@ -391,7 +427,9 @@ class _GpuHardwareBlueprintWidget(Gtk.DrawingArea):
         self._draw_fan_well(cr, fx2, fy_fans, fan_r, temp_col, pal, surf_hex)
         cr.restore()
 
-        fan_s = f"FAN 1/2 · {fan_pct:.0f}%" if gpu.get("fan") is not None else "FAN · N/A"
+        rpm_val = gpu.get("fan_rpm")
+        zero_suf = f" ({t('cc_power.gpu_fan_zero_rpm')})" if (gpu.get("fan") is not None and fan_pct <= 0.5 and not (rpm_val and rpm_val > 0)) else ""
+        fan_s = f"FAN 1/2 · {fan_pct:.0f}%{zero_suf}" if gpu.get("fan") is not None else "FAN · N/A"
         temp_s = f"CORE {temp_c:.0f}°C" if temp_c > 0 else "CORE -"
         self._text(cr, f"{fan_s}   ·   {temp_s}", zx_c, card_y + card_h + 15.0, f_val, temp_col, alpha=0.95, max_w=zw_c, align=Pango.Alignment.CENTER)
         return [(fx1, fy_fans, fan_r, True, 0.0), (fx2, fy_fans, fan_r, False, 0.35)], None
@@ -467,10 +505,11 @@ class _GpuHardwareBlueprintWidget(Gtk.DrawingArea):
         cr.restore()
 
         rpm_val = gpu.get("fan_rpm")
+        zero_suf = f" ({t('cc_power.gpu_fan_zero_rpm')})" if (gpu.get("fan") is not None and fan_pct <= 0.5 and not (rpm_val and rpm_val > 0)) else ""
         if gpu.get("fan") is not None and rpm_val is not None:
-            fan_s = f"TRI-FAN · {fan_pct:.0f}% ({rpm_val} RPM)"
+            fan_s = f"TRI-FAN · {fan_pct:.0f}% ({rpm_val} RPM){zero_suf}"
         elif gpu.get("fan") is not None:
-            fan_s = f"TRI-FAN · {fan_pct:.0f}%"
+            fan_s = f"TRI-FAN · {fan_pct:.0f}%{zero_suf}"
         elif rpm_val is not None:
             fan_s = f"TRI-FAN · {rpm_val} RPM"
         else:
@@ -541,7 +580,9 @@ class _GpuHardwareBlueprintWidget(Gtk.DrawingArea):
         self._draw_fan_well(cr, fx2, fy_fans, fan_r, well_col, pal, surf_hex)
         cr.restore()
 
-        fan_s = f"DUAL-FAN · {fan_pct:.0f}%" if gpu.get("fan") is not None else "DUAL-FAN · N/A"
+        rpm_val = gpu.get("fan_rpm")
+        zero_suf = f" ({t('cc_power.gpu_fan_zero_rpm')})" if (gpu.get("fan") is not None and fan_pct <= 0.5 and not (rpm_val and rpm_val > 0)) else ""
+        fan_s = f"DUAL-FAN · {fan_pct:.0f}%{zero_suf}" if gpu.get("fan") is not None else "DUAL-FAN · N/A"
         temp_s = f"CORE {temp_c:.0f}°C" if temp_c > 0 else "CORE -"
         self._text(cr, f"{fan_s}   ·   {temp_s}", zx_c, card_y + card_h + 15.0, f_val, temp_col, alpha=0.95, max_w=zw_c, align=Pango.Alignment.CENTER)
         return [(fx1, fy_fans, fan_r, True, 0.0), (fx2, fy_fans, fan_r, False, 0.35)], None

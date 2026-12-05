@@ -208,6 +208,15 @@ restart_live_daemons() {
     if pgrep -u "$(id -u)" -f '(^|/)nc-ai[[:space:]]+(toggle|open|worker)' >/dev/null 2>&1; then
         log_info "Restarting background nc-ai workers..."
         pkill -u "$(id -u)" -f '(^|/)nc-ai[[:space:]]+(toggle|open|worker)' >/dev/null 2>&1 || true
+        for _ in 1 2 3 4 5; do
+            sleep 0.2
+            pgrep -u "$(id -u)" -f '(^|/)nc-ai[[:space:]]+(toggle|open|worker)' >/dev/null 2>&1 || break
+        done
+        if pgrep -u "$(id -u)" -f '(^|/)nc-ai[[:space:]]+(toggle|open|worker)' >/dev/null 2>&1; then
+            pkill -9 -u "$(id -u)" -f '(^|/)nc-ai[[:space:]]+(toggle|open|worker)' >/dev/null 2>&1 || true
+            rm -f "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ncui-ai/ui.sock" \
+                  "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ncui-ai/ui.pid"
+        fi
     fi
 }
 

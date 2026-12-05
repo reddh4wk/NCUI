@@ -76,6 +76,7 @@ from ui.embedded_tui import EmbeddedTuiWidget  # noqa: E402
 from ui.kit import get_semantic_palette  # noqa: E402
 
 UI_IPC_SOCK = RUNTIME_DIR / "ui.sock"
+UI_PID_FILE = RUNTIME_DIR / "ui.pid"
 _CODE_FENCE_RE = re.compile(r"```([a-zA-Z0-9_+-]*)\n(.*?)```", re.DOTALL)
 _DEEPLINK_RE = re.compile(r"\[([^\]]+)\]\((ncui:open_cc:[a-z0-9_]+:[a-z0-9_]+)\)")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^\s)]+)\)")
@@ -3753,6 +3754,11 @@ def launch_or_ipc(
             UI_IPC_SOCK.unlink()
         except OSError:
             pass
+    try:
+        UI_PID_FILE.write_text(str(os.getpid()), encoding="utf-8")
+        os.chmod(UI_PID_FILE, 0o600)
+    except OSError:
+        pass
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     srv.bind(str(UI_IPC_SOCK))
     os.chmod(UI_IPC_SOCK, 0o600)
@@ -3764,9 +3770,24 @@ def launch_or_ipc(
                 conn, _ = srv.accept()
                 with conn:
                     raw = conn.recv(262144).decode("utf-8", errors="replace").strip()
-                    if raw:
-                        GLib.idle_add(_apply_ipc, json.loads(raw))
-                    conn.sendall(b'{"ok":true}\n')
+                    if not raw:
+                        conn.sendall(b'{"ok":false}\n')
+                        continue
+                    msg = json.loads(raw)
+                    done = threading.Event()
+
+                    def _run_on_main(m=msg, ev=done) -> bool:
+                        try:
+                            _apply_ipc(m)
+                        finally:
+                            ev.set()
+                        return False
+
+                    GLib.idle_add(_run_on_main)
+                    if done.wait(timeout=1.5):
+                        conn.sendall(b'{"ok":true}\n')
+                    else:
+                        conn.sendall(b'{"ok":false,"error":"ui_frozen"}\n')
             except OSError:
                 break
             except Exception:
@@ -3791,6 +3812,7 @@ def launch_or_ipc(
         try:
             srv.close()
             UI_IPC_SOCK.unlink(missing_ok=True)
+            UI_PID_FILE.unlink(missing_ok=True)
         except OSError:
             pass
     return 0

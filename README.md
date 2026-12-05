@@ -92,6 +92,22 @@ Governed by [`docs/golden-standard.md`](docs/golden-standard.md) and enforced st
 
 ---
 
+<p align="center"><b>🌌 Multi-Monitor Wallpaper Studio &amp; NC-Matrix Engine</b></p>
+
+![NC-UI Multi-Monitor Wallpaper Studio and NC-Matrix Engine](assets/screenshots/showcase_10_wallpaper_studio.png)
+
+> Live 15 FPS Cairo preview map driving 4 built-in wallpaper modes per monitor: **Scene** (image/GIF/WebP/video/YouTube + `nc-asciifier`), **Slideshow**, **`NC-Matrix`** (C11 OpenGL/EGL shader), and **Solid Color**.
+
+---
+
+<p align="center"><b>📐 Pure-Cairo Hardware Blueprints &amp; Interactive Telemetry Collage</b></p>
+
+![NC-UI Pure-Cairo Vector Blueprints and Interactive Telemetry](assets/screenshots/showcase_09_cairo_widgets.png)
+
+> Zero-asset vector Cairo widgets: Founders/Radeon/Arc GPU shroud &amp; VSync-locked fans + PSU rails, physical-to-LUKS2/LVM block topology, SMART endurance &amp; thermal arcs, multi-vendor gamepad test deck, and `/dev/uinput` macro timeline.
+
+---
+
 <p align="center"><b>🔐 Modular Bootloader Studio &amp; UEFI NVRAM</b></p>
 
 ![NC-UI Bootloader Studio and UEFI NVRAM](assets/screenshots/showcase_04_bootloader.png)
@@ -134,9 +150,11 @@ Governed by [`docs/golden-standard.md`](docs/golden-standard.md) and enforced st
 
 ## 💎 Engineering Gems
 
-- **Windows 365 & Teams VDI on Wayland (`nc-win-w365` + `nc-win-freerdp-teams-redir`):** Silent RDSAAD SSO persistence, a custom C `LD_PRELOAD` multimonitor shim (`libw365_multimon_fix.so` over SDL3 / FreeRDP 3) that dynamically splits ultrawide displays into 2–3 virtual RDP monitors, and FreeRDP Teams Media Redirection with Wayland video overlay & real-time RVM AI background segmentation.
-- **`nc-matrix` GPU Wallpaper Engine (`C11 + OpenGL ES 3.0 / EGL`):** Native `wlr-layer-shell` digital rain driven by a pre-baked `RG8` PangoCairo glyph atlas, CRT phosphor glow, exponential tail decay, parallax depth attenuation, 5 charsets (`katakana`, `ascii`, `binary`, `hex`, `lambda`), 4 presets, live theme-sync, and 24-bit TrueColor TTY fallback.
-- **Native Zero-Electron AI Workspace (`nc-ai`):** Anchored side column with **Niri tiled-push** windowing (slides workspaces aside instead of overlapping), sandboxed `tmux` execution lanes with cgroup tracking, SQLite `FTS5` message search, and customizable bar indicator icons & smart pulse states.
+- **4-Mode Built-In Wallpaper Engine & `nc-matrix` (`C11 + OpenGL ES 3.0 / EGL`):** Per-monitor configuration for **Scene** (images, animated GIF/WebP, local videos, and YouTube streams/playlists via `awww`/`mpvpaper` plus `nc-asciifier` live ASCII-art conversion), **Slideshow**, **Solid Color**, and native `wlr-layer-shell` **`nc-matrix`** (`0.66%` vs `15.96%` CPU against `cmatrix` in TTY / `~0.7%` GPU on Wayland, pre-baked `RG8` PangoCairo glyph atlas, Depth & Speed Physics, CRT Phosphor Glow, Meteor Burnout, 5 charsets, 4 presets, and `Stream Flow` transitions) — with a synchronized 15 FPS Cairo preview map.
+- **Why `nc-ai` Is Engineered Differently (Code & UX):** Pure GTK3/Cairo + `wlr-layer-shell` (zero Electron/WebView), **Niri tiled-push mode** (slides workspaces aside instead of overlapping), a **retractable observable `tmux` execution wing** (live multi-lane terminal with cgroup tracking, pause/kill/resize to audit commands in real time), system brief + screenshot vision, per-model reasoning effort (`Off`/`Low`/`Medium`/`High`), Google Search grounding, voice dictation, SQLite `FTS5` search, smart bar indicator states, and automatic multi-key `429` failover.
+- **Pure-Cairo Hardware Widgets & Single-File Bar Plugins (`NC PLUGIN`):** Custom vector GPU/PSU blueprints (VSync fan rotation proportional to real PWM duty, multi-vendor NVIDIA/AMD/Intel/iGPU layouts), LUKS2/LVM storage hierarchy maps, SMART/thermal arcs, Xbox Elite/DualSense/Switch/Steam gamepad curves, `/dev/uinput` macro timeline, plus zero-setup drop-in bar plugins (`~/.local/share/ncui/plugins/plugin_<id>.py` with `PLUGIN_META`) live-placed across `left`/`center`/`right` zones.
+- **Drop-In Waybar Compatibility (`nc-bar` for Waybar Developers):** Reuse existing Waybar `config.jsonc` (`modules-left`/`center`/`right`, `group/*`), GTK3 `style.css` (`#waybar` → `#nc-bar` automatic selector translation), bidirectional `~/.config/waybar` import/sync (`core/waybar_compat.py`), native `niri`/`hyprland`/`sway`/`i3`/`river` workspace & window modules (`*/workspaces`, `river/tags`, `*/window`, `clock`), and the full `custom/*` contract (`exec`, `exec-if`, `interval`, `return-type: "json"` with `text`/`tooltip`/`class`/`alt`/`percentage`, `format`/`format-icons`, `signal` `SIGRTMIN+N`, click & scroll bindings).
+- **Windows 365 & Teams VDI on Wayland (`nc-win-w365` + `nc-win-freerdp-teams-redir`):** Silent RDSAAD SSO persistence, a custom C `LD_PRELOAD` multimonitor shim (`libw365_multimon_fix.so` over SDL3 / FreeRDP 3) that splits ultrawides into 2–3 virtual RDP monitors, and FreeRDP Teams Media Redirection with Wayland video overlay & real-time RVM AI background segmentation.
 - **Adaptive Cross-Display Ergonomics (`12" 720p` → `50" 4K`):** Automatic viewport/font scaling across physical diagonals, 5 configurable `NC-Box` border styles + corner radius & row gap, 4 `nc-bar` pill shapes, 3 keyboard focus rings, and independent `70–160%` Nerd Font icon scaling on both bar pills and plugin popups.
 
 ---

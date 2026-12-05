@@ -730,6 +730,12 @@ class DiskHealthTelemetryWidget(Gtk.DrawingArea):
         self.connect("size-allocate", self._on_size_allocate)
         self.connect("draw", self._on_draw)
 
+    def sync_from(self, other: "DiskHealthTelemetryWidget") -> None:
+        """Update disk metrics in-place across periodic refreshes without rebuilding the Cairo widget."""
+        self._disk = dict(other._disk)
+        self._inset_x = other._inset_x
+        self.queue_draw()
+
     def _on_size_allocate(self, _w, alloc) -> None:
         if alloc.width > 120 and abs(alloc.width - self._widget_w) > 1:
             self._widget_w = alloc.width

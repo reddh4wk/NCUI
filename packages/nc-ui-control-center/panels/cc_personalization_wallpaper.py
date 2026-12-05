@@ -509,6 +509,8 @@ class NiriDesktopPreviewMap(Gtk.EventBox):
         self.connect("button-press-event", self._on_press)
         self.connect("button-release-event", lambda _w, ev: ev.button == 1)
         self.da.connect("draw", self._on_draw)
+        self.da.connect("map", self._on_map)
+        self.da.connect("unmap", self._stop_timer)
         self.connect("map", self._on_map)
         self.connect("unmap", self._stop_timer)
         self.connect("destroy", self._stop_timer)
@@ -524,7 +526,7 @@ class NiriDesktopPreviewMap(Gtk.EventBox):
             self._timer_id = None
 
     def _on_anim_tick(self) -> bool:
-        if not self.get_mapped() or not self.live_15fps:
+        if not (self.get_mapped() or self.da.get_mapped()) or not self.live_15fps:
             self._timer_id = None
             return False
         self._anim_tick += 1
@@ -563,7 +565,7 @@ class NiriDesktopPreviewMap(Gtk.EventBox):
             self.live_15fps
             and self._has_animated
             and os.environ.get("NC_UI_OFFSCREEN") != "1"
-            and self.get_mapped()
+            and (self.get_mapped() or self.da.get_mapped())
         )
         if want_timer and self._timer_id is None:
             self._timer_id = GLib.timeout_add(66, self._on_anim_tick)
@@ -1424,7 +1426,7 @@ def _build_wallpaper_standard(cc_panel, canvas: Canvas) -> list:
     ascii_status = get_ascii_apply_status()
 
     # CARD 1: Unified Framed Monitor Map & Live 15 FPS Mini-Engine
-    fps_lbl = t("cc_personalization.wp_live_15fps" if live_15fps else "cc_personalization.wp_static_preview")
+    fps_lbl = t("cc_personalization.wp_live_15fps")
     hdr_acts = [
         SelectPill(fps_lbl, "cc_desk:toggle_fps", selected=live_15fps, style="secondary"),
         Badge(t("cc_personalization.wp_badge_preview"), style="warn") if has_staged else StateBadge(True, t("cc_personalization.wp_badge_live")),

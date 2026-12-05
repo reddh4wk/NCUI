@@ -137,7 +137,10 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             piped_txt = ""
 
+    import signal
+
     ipc_sock = RUNTIME_DIR / "ui.sock"
+    ipc_pid = RUNTIME_DIR / "ui.pid"
     ipc_payload = {
         "action": cmd,
         "anchor_x": anchor_x,
@@ -146,20 +149,52 @@ def main(argv: list[str] | None = None) -> int:
         "piped_text": piped_txt,
     }
 
-    def _try_ipc(p: dict) -> bool:
+    def _kill_frozen_ui() -> None:
+        """Terminate an unresponsive nc-ai GTK UI process verified via /proc/<pid>/cmdline."""
+        try:
+            raw_pid = ipc_pid.read_text(encoding="utf-8").strip() if ipc_pid.is_file() else ""
+            if raw_pid.isdigit():
+                pid = int(raw_pid)
+                cmdline = open(f"/proc/{pid}/cmdline", "rb").read()
+                if b"nc-ai" in cmdline:
+                    os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+        for stale in (ipc_sock, ipc_pid):
+            try:
+                stale.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _try_ipc(p: dict) -> str:
+        """Send an IPC command and verify GTK main-loop ACK ('ok' | 'frozen' | 'missing')."""
         if not ipc_sock.exists():
-            return False
+            return "missing"
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                s.settimeout(1.2)
+                s.settimeout(2.2)
                 s.connect(str(ipc_sock))
                 s.sendall((json.dumps(p, ensure_ascii=False) + "\n").encode("utf-8"))
-                return bool(s.recv(1024))
+                raw = s.recv(1024).decode("utf-8", errors="replace").strip()
+                if not raw:
+                    return "frozen"
+                try:
+                    resp = json.loads(raw)
+                    return "ok" if bool(resp.get("ok")) else "frozen"
+                except (ValueError, TypeError):
+                    return "ok"
+        except TimeoutError:
+            return "frozen"
         except OSError:
-            return False
+            return "missing"
 
-    if _try_ipc(ipc_payload):
+    ipc_state = _try_ipc(ipc_payload)
+    if ipc_state == "ok":
         return 0
+    if ipc_state == "frozen":
+        _kill_frozen_ui()
+        if cmd in ("close", "toggle"):
+            return 0
     if cmd == "close":
         return 0
 
@@ -180,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
         if cmd == "ask":
             for _ in range(40):
                 time.sleep(0.08)
-                if _try_ipc(ipc_payload):
+                if _try_ipc(ipc_payload) == "ok":
                     break
         return 0
 

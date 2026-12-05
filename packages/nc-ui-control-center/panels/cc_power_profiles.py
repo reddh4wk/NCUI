@@ -110,6 +110,12 @@ class _ThermalGraphWidget(Gtk.DrawingArea):
         self.connect("destroy", self._on_destroy)
         self._timer_id = GLib.timeout_add(1000, self._on_tick)
 
+    def sync_from(self, other: "_ThermalGraphWidget") -> None:
+        """Preserve hover cursor and 1 Hz timer across Control Center refreshes."""
+        self.canvas = other.canvas
+        self.enabled_ids = list(other.enabled_ids)
+        self.queue_draw()
+
     def _on_tick(self) -> bool:
         if not self.get_realized() and self._timer_id is None:
             return False
