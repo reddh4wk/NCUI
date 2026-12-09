@@ -167,6 +167,8 @@ def _build_ncui_kdl(existing_kdl: str, bar_bin: str = "nc-bar") -> str:
     binds: list[str] = []
     if not re.search(r'(?m)^\s*Mod\+Shift\+Slash\b|"hotkeys"', txt):
         binds.append('    Mod+Shift+Slash { spawn "nc-ctl" "popup" "hotkeys"; }')
+    if not re.search(r'(?m)^\s*Mod\+E\b|"popup"\s+"run"', txt):
+        binds.append('    Mod+E { spawn "nc-ctl" "popup" "run"; }')
     if not re.search(r'(?m)^\s*Mod\+I\b|"settings"', txt):
         binds.append('    Mod+I { spawn "nc-ctl" "popup" "settings"; }')
     if not re.search(r'(?m)^\s*F13\b|"focus-toggle"', txt):

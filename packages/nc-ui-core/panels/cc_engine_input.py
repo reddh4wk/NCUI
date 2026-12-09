@@ -145,6 +145,7 @@ def _build_default_niri_shortcuts() -> list[dict]:
         {"id": "sys_kbd_next", "cat": "system", "combo": "Mod+Space", "action": 'switch-layout "next"'},
         {"id": "sys_nc_cc", "cat": "system", "combo": "Mod+I", "action": f'spawn "{nc_ctl}" "popup" "settings"'},
         {"id": "sys_nc_shot", "cat": "system", "combo": "Mod+Print", "action": f'spawn "{nc_ctl}" "action" "capture" "repeat"'},
+        {"id": "sys_run", "cat": "system", "combo": "Mod+E", "action": f'spawn "{nc_ctl}" "popup" "run"'},
         {"id": "sys_overlay", "cat": "system", "combo": "Mod+Shift+Slash", "action": f'spawn "{nc_ctl}" "popup" "hotkeys"'},
         {"id": "sys_quit", "cat": "system", "combo": "Mod+Shift+E", "action": "quit"},
         # Apps defaults
@@ -363,6 +364,8 @@ def _std_action_lookup() -> dict[str, dict]:
     res['spawn "nc-ctl action capture repeat"'] = by_id["sys_nc_shot"]
     res['spawn "nc-ctl" "popup" "hotkeys"'] = by_id["sys_overlay"]
     res['spawn "nc-ctl popup hotkeys"'] = by_id["sys_overlay"]
+    res['spawn "nc-ctl" "popup" "run"'] = by_id["sys_run"]
+    res['spawn "nc-ctl popup run"'] = by_id["sys_run"]
     res["show-hotkey-overlay"] = by_id["sys_overlay"]
     return res
 

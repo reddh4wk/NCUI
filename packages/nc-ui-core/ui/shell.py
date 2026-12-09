@@ -41,6 +41,7 @@ from core.config import (
     get_hover_help_style,
     get_hover_tooltip_delay,
     get_hover_tooltips_enabled,
+    get_primary_display,
     get_surface_bg_rgb,
     get_tiled_push_niri,
     get_toast_opacity,
@@ -1034,6 +1035,23 @@ class ShellWindow(Gtk.Window):
         if self._forced_monitor is not None:
             g = self._forced_monitor.get_geometry()
             return _finish(self._forced_monitor, int(g.width), int(g.height))
+        if bool(getattr(self.panel, "prefer_primary_monitor", False)):
+            display = Gdk.Display.get_default()
+            if display is not None:
+                mons = _iter_monitors(display)
+                pri_name = get_primary_display()
+                if pri_name:
+                    for mon in mons:
+                        if hasattr(mon, "get_connector") and mon.get_connector() == pri_name:
+                            g = mon.get_geometry()
+                            return _finish(mon, g.width, g.height)
+                if mons:
+                    pri_mon = max(
+                        mons,
+                        key=lambda m: int(m.get_geometry().width) * int(m.get_geometry().height),
+                    )
+                    g = pri_mon.get_geometry()
+                    return _finish(pri_mon, g.width, g.height)
         niri_ctx = self._query_niri_context()
         logical = niri_ctx.get("logical") or {}
         niri_w = int(logical.get("width", 0)) if logical.get("width") else 0
@@ -1353,7 +1371,7 @@ class ShellWindow(Gtk.Window):
         )
         Gtk4LayerShell.set_keyboard_mode(self, self._default_keyboard_mode())
 
-        target_mon, _, _ = self._resolve_target_monitor()
+        target_mon, _mon_w, mon_h = self._resolve_target_monitor()
         if target_mon is not None:
             Gtk4LayerShell.set_monitor(self, target_mon)
 
@@ -1381,13 +1399,18 @@ class ShellWindow(Gtk.Window):
             return
 
         if is_centered:
+            top_ratio = getattr(self.panel, "overlay_top_ratio", None)
+            anchor_top = top_ratio is not None
             for edge in (
                 Gtk4LayerShell.Edge.TOP,
                 Gtk4LayerShell.Edge.BOTTOM,
                 Gtk4LayerShell.Edge.LEFT,
                 Gtk4LayerShell.Edge.RIGHT,
             ):
-                Gtk4LayerShell.set_anchor(self, edge, False)
+                Gtk4LayerShell.set_anchor(self, edge, edge == Gtk4LayerShell.Edge.TOP and anchor_top)
+            if anchor_top:
+                top_px = max(gap_top, int(round(mon_h * float(top_ratio))))
+                Gtk4LayerShell.set_margin(self, Gtk4LayerShell.Edge.TOP, top_px)
             return
 
         wb = self._read_bar_layout()
@@ -1638,6 +1661,28 @@ class ShellWindow(Gtk.Window):
         }}
         label link {{ color: inherit; text-decoration: none; }}
         label link:hover {{ color: {c_acc}; text-shadow: 0 0 4px {c_acc}; }}
+        entry#nc-run-entry, entry#nc-run-entry > text {{
+            background: transparent;
+            background-color: transparent;
+            border: none;
+            outline: none;
+            box-shadow: none;
+            padding: 0px;
+            margin: 0px;
+            min-height: 0px;
+            color: {p["focus_val"]};
+            caret-color: {c_acc};
+        }}
+        entry#nc-run-entry > text > placeholder {{
+            color: {p["inactive"]};
+            opacity: 0.72;
+        }}
+        textview#nc-run-output, textview#nc-run-output text {{
+            background: transparent;
+            background-color: transparent;
+            color: {p["focus_val"]};
+            font-size: 9.4pt;
+        }}
         scrollbar, scrollbar > range, scrollbar > range > trough {{ min-width: 4px; min-height: 0px; margin: 0px; padding: 0px; border: none; }}
         scrollbar > range > trough > slider, scrollbar.overlay-indicator > range > trough > slider, scrollbar.overlay-indicator.hovering > range > trough > slider, scrollbar.overlay-indicator.dragging > range > trough > slider {{ background-color: rgba(255, 255, 255, 0.2); border-radius: 4px; min-width: 4px; min-height: 24px; margin: 0px; padding: 0px; border: none; }}
         scrollbar > range > trough > slider:hover, scrollbar > range > trough > slider:active {{ background-color: {c_acc}; }}
@@ -4156,7 +4201,9 @@ class ShellWindow(Gtk.Window):
                 self.refresh_tui_focus_visual()
                 return True
 
-        if is_ctrl and kv in (Gdk.KEY_f, Gdk.KEY_F) and not _get_active_tui_id():
+        is_embedded_entry = bool(getattr(self.panel, "embedded_entry_mode", False))
+
+        if is_ctrl and kv in (Gdk.KEY_f, Gdk.KEY_F) and not _get_active_tui_id() and not is_embedded_entry:
             if self.mode == "settings":
                 self.open_cc_global_search()
                 return True
@@ -4191,6 +4238,8 @@ class ShellWindow(Gtk.Window):
 
         if hasattr(self.panel, "on_key_press") and self.panel.on_key_press(event):
             return True
+        if is_embedded_entry:
+            return False
 
         if kv == Gdk.KEY_slash and not is_ctrl and not is_shift and not is_alt and self.mode == "settings" and not _get_active_tui_id():
             self.dismiss_hover_help()
