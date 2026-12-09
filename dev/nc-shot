@@ -355,6 +355,7 @@ def main() -> int:
 
         _unlock_natural_scroll_geometry()
         right_w_px = int(round(win.content_canvas.total_px))
+        popup_w_px = win._get_popup_content_width_px() if args.mode != "settings" else right_w_px
         hdr_nat_h = 0
         if args.mode == "settings" and getattr(win, "header_listbox", None) is not None:
             for child in iter_children(win.header_listbox):
@@ -366,10 +367,10 @@ def main() -> int:
             child.queue_resize()
         win.listbox.queue_resize()
 
-        _l_min, list_nat_h, _, _ = win.listbox.measure(Gtk.Orientation.VERTICAL, right_w_px)
+        _l_min, list_nat_h, _, _ = win.listbox.measure(Gtk.Orientation.VERTICAL, popup_w_px)
         bw = int(THEME["geometry"].get("window_border_width", 1))
 
-        final_w = target_w
+        final_w = target_w if args.mode == "settings" else win._total_window_px()
         if args.viewport:
             if args.mode == "settings":
                 _ml, _mr, m_top, m_bot, _gap = win._get_inner_box_margins()
@@ -389,7 +390,7 @@ def main() -> int:
                 win.nav_scrolled.set_size_request(int(round(win.nav_canvas.total_px)), content_h)
             else:
                 _ml, _mr, m_top, m_bot = win._get_popup_margins()
-                v_pad = m_top + m_bot
+                v_pad = m_top + m_bot + (2 * bw)
                 p_max = win.panel.get_max_height() if hasattr(win.panel, "get_max_height") else None
                 _mw, max_popup_h = win._get_popup_bounds_px()
                 max_h = min(int(p_max or THEME["geometry"]["popup_max_height"]), max_popup_h)
@@ -399,8 +400,8 @@ def main() -> int:
                     Gtk.PolicyType.AUTOMATIC if list_nat_h > max_h else Gtk.PolicyType.NEVER,
                 )
                 win.scrolled_window.set_max_content_height(max_h)
-                win.scrolled_window.set_size_request(right_w_px, list_h)
-                final_h = max(120, list_h + v_pad)
+                win.scrolled_window.set_size_request(popup_w_px, list_h)
+                final_h = max(48, list_h + v_pad)
         elif args.mode == "settings":
             _ml, _mr, m_top, m_bot, _gap = win._get_inner_box_margins()
             v_chrome = m_top + m_bot
@@ -413,9 +414,9 @@ def main() -> int:
             win.nav_scrolled.set_size_request(int(round(win.nav_canvas.total_px)), content_h)
         else:
             _ml, _mr, m_top, m_bot = win._get_popup_margins()
-            v_pad = m_top + m_bot
-            final_h = max(list_nat_h + v_pad, 240)
-            win.scrolled_window.set_size_request(right_w_px, max(200, final_h - v_pad))
+            v_pad = m_top + m_bot + (2 * bw)
+            final_h = max(list_nat_h + v_pad, 48)
+            win.scrolled_window.set_size_request(popup_w_px, max(24, list_nat_h))
 
         root_widget.set_size_request(final_w, final_h)
         win.set_size_request(final_w, final_h)

@@ -596,10 +596,11 @@ class ShellWindow(Gtk.Window):
     def _get_popup_margins(self) -> tuple[int, int, int, int]:
         pad, _ = get_effective_layout_margins()
         bw = int(self.geom.get("window_border_width", 1))
-        s_left, _s_right, s_top_hdr, s_bot = self._get_box_ink_insets()
-        m_left = m_right = pad
-        m_top = max(bw + 2, pad - max(0, s_top_hdr - s_left))
-        m_bot = max(bw + 2, pad - max(0, s_bot - s_left))
+        s_left, s_right, s_top_hdr, s_bot = self._get_box_ink_insets()
+        m_left = max(bw, pad - s_left)
+        m_right = max(bw, pad - min(s_left, s_right))
+        m_top = max(bw, pad - s_top_hdr)
+        m_bot = max(bw, pad - s_bot)
         return m_left, m_right, m_top, m_bot
 
     def _all_card_widgets(self) -> list:
@@ -613,7 +614,11 @@ class ShellWindow(Gtk.Window):
         m_left, m_right, _m_top, _m_bot, hbox_gap = self._get_inner_box_margins()
         nav_w_px = int(round(self.nav_canvas.total_px))
         if hasattr(self, "content_canvas"):
-            right_w_px = int(round(self.content_canvas.total_px))
+            right_w_px = (
+            int(round(self.content_canvas.total_px))
+            if self.mode == "settings"
+            else self._get_popup_content_width_px()
+        )
         else:
             right_w_px = int(round(self._compute_cc_content_cols() * self.nav_canvas.char_w))
         return m_left + nav_w_px + hbox_gap + right_w_px + m_right
@@ -892,11 +897,29 @@ class ShellWindow(Gtk.Window):
             self._bar_pango_layout.set_text(Canvas.strip_tags(s), -1)
             return self._bar_pango_layout.get_size()[0] / Pango.SCALE
 
+    def _get_popup_content_width_px(self) -> int:
+        fallback = int(round(self.content_canvas.total_px))
+        lb = getattr(self, "listbox", None)
+        if lb is None or lb.get_first_child() is None:
+            return fallback
+        try:
+            _min_w, nat_w, _, _ = lb.measure(Gtk.Orientation.HORIZONTAL, -1)
+            content_w = int(nat_w) if nat_w >= 40 else fallback
+            pb = getattr(self, "prompt_bar", None)
+            if pb is not None and pb.get_visible():
+                _pm, pn, _, _ = pb.measure(Gtk.Orientation.HORIZONTAL, -1)
+                if pn > content_w:
+                    content_w = int(pn)
+            return content_w
+        except Exception:
+            return fallback
+
     def _total_window_px(self) -> int:
         if self.mode == "settings":
             return self._get_cc_target_width_px()
         m_left, m_right, _mt, _mb = self._get_popup_margins()
-        return int(round(self.content_canvas.total_px + m_left + m_right))
+        bw = int(self.geom.get("window_border_width", 1))
+        return int(self._get_popup_content_width_px() + m_left + m_right + (2 * bw))
 
     def _query_niri_context(self) -> dict:
         if self._niri_geom_cache is not None:
@@ -2193,7 +2216,11 @@ class ShellWindow(Gtk.Window):
         if self.header_listbox is not None:
             self.header_listbox.queue_resize()
         self.listbox.queue_resize()
-        right_w_px = int(round(self.content_canvas.total_px))
+        right_w_px = (
+            int(round(self.content_canvas.total_px))
+            if self.mode == "settings"
+            else self._get_popup_content_width_px()
+        )
         nat_h = _measure_nat_height(self.listbox, right_w_px)
         prompt_h = 0
         if self.prompt_bar.get_visible():
@@ -2266,8 +2293,9 @@ class ShellWindow(Gtk.Window):
         if getattr(self, "_last_sw_size", None) != sw_sz:
             self._last_sw_size = sw_sz
             self.scrolled_window.set_size_request(-1, list_h)
+        bw = int(self.geom.get("window_border_width", 1))
         tot_w = self._total_window_px()
-        tot_h = max(24, list_h + prompt_h + m_top + m_bot)
+        tot_h = max(24, list_h + prompt_h + m_top + m_bot + (2 * bw))
         win_sz = (tot_w, tot_h)
         if getattr(self, "_last_win_size", None) != win_sz:
             self._last_win_size = win_sz

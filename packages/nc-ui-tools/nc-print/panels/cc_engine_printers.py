@@ -101,6 +101,7 @@ _LPADMIN_DEFAULT_KEYS = {
     "Resolution",
     "InputSlot",
     "MediaType",
+    "OutputBin",
     "media",
     "sides",
     "print-color-mode",
@@ -346,6 +347,8 @@ def humanize_ppd_choice(opt_key: str, raw_val: str) -> str:
             return t("cc_printers.duplex_short")
 
     if kl in ("colormodel", "print-color-mode"):
+        if vl == "autogray":
+            return "Auto Gray"
         if vl in ("gray", "grayscale", "monochrome", "black", "devicegray", "processgray"):
             return t("cc_printers.color_mono")
         if vl in ("rgb", "srgb", "cmyk", "color", "auto", "devicecmyk"):
@@ -373,18 +376,32 @@ def humanize_ppd_choice(opt_key: str, raw_val: str) -> str:
             return f"{t('cc_printers.tray_n')} 2"
 
     if kl == "mediatype":
+        if vl in ("stationerylightweight", "lightweight", "thin"):
+            return t("cc_printers.mtype_light")
+        if vl in ("stationeryheavyweight", "heavyweight", "thick", "heavy", "cardstock") or vl.endswith("thicker"):
+            return t("cc_printers.mtype_thick")
+        if vl in ("stationerybond", "bond"):
+            return t("cc_printers.mtype_bond")
+        if vl in ("envelopeheavyweight",):
+            return t("cc_printers.mtype_env_heavy")
+        if vl in ("envelopelightweight",):
+            return t("cc_printers.mtype_env_light")
         if vl in ("plain", "stationery", "auto"):
             return t("cc_printers.mtype_plain")
-        if vl in ("thick", "heavy", "cardstock"):
-            return t("cc_printers.mtype_thick")
-        if vl in ("recycled",):
+        if vl == "recycled" or vl.endswith("recycled"):
             return t("cc_printers.mtype_recycled")
-        if vl in ("glossy", "photo", "photographic"):
+        if vl in ("photographicglossy", "glossy", "photo", "photographic"):
             return t("cc_printers.mtype_photo")
-        if vl in ("envelope",):
+        if vl == "envelope":
             return t("cc_printers.mtype_envelope")
         if vl in ("labels", "label"):
             return t("cc_printers.mtype_labels")
+
+    if kl == "outputbin":
+        if vl == "facedown":
+            return t("cc_printers.outbin_facedown")
+        if vl == "faceup":
+            return t("cc_printers.outbin_faceup")
 
     if vl in ("true", "on"):
         return t("common.on")
@@ -891,7 +908,17 @@ def get_printer_options(printer_name: str) -> dict:
                     k, v = tk.split("=", 1)
                     job_opts[k] = v.split(",", 1)[0] if k == "job-sheets" else v
 
-        known_keys = {"PageSize", "Duplex", "ColorModel", "cupsPrintQuality", "Resolution", "InputSlot", "MediaType"}
+        known_keys = {
+            "PageSize",
+            "Duplex",
+            "ColorModel",
+            "cupsPrintQuality",
+            "Resolution",
+            "InputSlot",
+            "MediaType",
+            "OutputBin",
+            "print-scaling",
+        }
         grp_map = _parse_ppd_option_groups(printer_name)
         def_grp = ("General", t("cc_printers.ppd_grp_general"))
         extra: list[dict] = []

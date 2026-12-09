@@ -517,6 +517,118 @@ def handle_cc_printers_link(cc_panel, uri: str) -> bool:
         return True
 
     # --- Printing Preferences & PPD / IPP System + User Sync ---
+    if act == "pref_tab" and tail in ("quick", "media", "layout", "advanced"):
+        cc_panel.set_state("prn_pref_tab", tail)
+        return _refresh()
+
+    if act == "cycle_duplex" and tail:
+        pname = tail.strip()
+        if not _core()._QUEUE_NAME_RE.match(pname):
+            _core()._set_fb(False, t("cc_printers.err_cmd_failed"))
+            return _refresh()
+        opts = _core().get_printer_options(pname)
+        if "Duplex" in opts["ppd"]:
+            opt_k = "Duplex"
+            ch_list = opts["ppd"]["Duplex"]["choices"]
+            cur = opts["ppd"]["Duplex"]["current"]
+        else:
+            opt_k = "sides"
+            ch_list = ["one-sided", "two-sided-long-edge", "two-sided-short-edge"]
+            cur = opts["job"].get("sides", "one-sided")
+        nxt = ch_list[(ch_list.index(cur) + 1) % len(ch_list)] if cur in ch_list else ch_list[0]
+        if probe.has_bin("lpoptions"):
+            _core()._run_c(["lpoptions", "-p", pname, "-o", f"{opt_k}={nxt}"], timeout=1.5)
+        _core()._exec_admin(
+            cc_panel,
+            ["lpadmin", "-p", pname, "-o", f"{opt_k}-default={nxt}"],
+            t("cc_printers.fb_opt_saved", p0=opt_k, p1=_core().humanize_ppd_choice(opt_k, nxt)),
+        )
+        return True
+
+    if act == "preset" and arg1 and arg2:
+        pname = arg1.strip()
+        pid = arg2.strip()
+        preset_names = {
+            "standard": "preset_standard",
+            "eco_duplex": "preset_eco",
+            "handout_4up": "preset_handout",
+            "hq_color": "preset_hq",
+        }
+        if not _core()._QUEUE_NAME_RE.match(pname) or pid not in preset_names:
+            _core()._set_fb(False, t("cc_printers.err_cmd_failed"))
+            return _refresh()
+        opts = _core().get_printer_options(pname)
+        ppd = opts["ppd"]
+
+        def _pick(choices: list[str], needles: tuple[str, ...]) -> str:
+            low_map = [(c, c.lower()) for c in choices]
+            for nd in needles:
+                for orig, low in low_map:
+                    if low == nd:
+                        return orig
+            for nd in needles:
+                for orig, low in low_map:
+                    if nd in low:
+                        return orig
+            return choices[0] if choices else ""
+
+        pairs: list[tuple[str, str]] = []
+        if "PageSize" in ppd:
+            ps = _pick(ppd["PageSize"]["choices"], ("a4", "letter"))
+            if ps:
+                pairs.append(("PageSize", ps))
+        else:
+            pairs.append(("media", "A4"))
+
+        want_dup = "long" if pid in ("eco_duplex", "handout_4up") else "off"
+        dup_needles = ("duplexnotumble", "two-sided-long-edge") if want_dup == "long" else ("none", "one-sided", "false", "off")
+        if "Duplex" in ppd:
+            dv = _pick(ppd["Duplex"]["choices"], dup_needles)
+            if dv:
+                pairs.append(("Duplex", dv))
+        else:
+            pairs.append(("sides", "two-sided-long-edge" if want_dup == "long" else "one-sided"))
+
+        want_col = "mono" if pid == "eco_duplex" else "color"
+        col_needles = ("gray", "grayscale", "monochrome", "black", "devicegray") if want_col == "mono" else ("rgb", "srgb", "cmyk", "color", "auto")
+        if "ColorModel" in ppd:
+            cv = _pick(ppd["ColorModel"]["choices"], col_needles)
+            if cv:
+                pairs.append(("ColorModel", cv))
+        else:
+            pairs.append(("print-color-mode", "monochrome" if want_col == "mono" else "color"))
+
+        want_q = "high" if pid == "hq_color" else "normal"
+        q_needles = ("high", "best", "fine", "photo", "1200", "2400") if want_q == "high" else ("normal", "standard", "600")
+        q_key = "cupsPrintQuality" if "cupsPrintQuality" in ppd else ("Resolution" if "Resolution" in ppd else "")
+        if q_key:
+            qv = _pick(ppd[q_key]["choices"], q_needles)
+            if qv:
+                pairs.append((q_key, qv))
+        else:
+            pairs.append(("print-quality", "5" if want_q == "high" else "4"))
+
+        nup_val = "2" if pid == "eco_duplex" else ("4" if pid == "handout_4up" else "1")
+        scale_val = "fit" if pid == "handout_4up" else "auto"
+        pairs.extend([("orientation-requested", "3"), ("number-up", nup_val), ("print-scaling", scale_val)])
+
+        if probe.has_bin("lpoptions"):
+            lpo_cmd = ["lpoptions", "-p", pname]
+            for k, v in pairs:
+                lpo_cmd.extend(["-o", f"{k}={v}"])
+            _core()._run_c(lpo_cmd, timeout=2.0)
+
+        lpa_cmd = ["lpadmin", "-p", pname]
+        for k, v in pairs:
+            if k in _core()._LPADMIN_DEFAULT_KEYS or not k.startswith("job-"):
+                lpa_cmd.extend(["-o", f"{k}-default={v}"])
+        _core()._exec_admin(
+            cc_panel,
+            lpa_cmd,
+            t("cc_printers.fb_preset_applied", p0=t(f"cc_printers.{preset_names[pid]}"), p1=pname),
+        )
+        return True
+
     if act == "ppd_grp" and tail:
         cc_panel.set_state("prn_ppd_group", tail)
         return _refresh()

@@ -151,6 +151,10 @@ if (( DO_MAIN )); then
         msg_step "Riavvio nc-bar con i nuovi pacchetti..."
         (cd "$HOME" && nc-ctl bar restart >/dev/null 2>&1 || true)
     fi
+    if pgrep -u "$(id -u)" -f 'nc-ctl-py[[:space:]]+daemon[[:space:]]+run' >/dev/null 2>&1; then
+        msg_step "Riavvio demone UI (nc-ctl daemon) con i nuovi pacchetti..."
+        (cd "$HOME" && nc-ctl daemon restart >/dev/null 2>&1 || true)
+    fi
     if pgrep -u "$(id -u)" -f '(^|/)nc-ai[[:space:]]+(toggle|open|worker)' >/dev/null 2>&1; then
         msg_step "Riavvio istanze nc-ai in background con i nuovi pacchetti..."
         pkill -u "$(id -u)" -f '(^|/)nc-ai[[:space:]]+(toggle|open|worker)' >/dev/null 2>&1 || true

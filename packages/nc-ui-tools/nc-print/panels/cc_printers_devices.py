@@ -11,7 +11,6 @@ from ui.kit import (
     ActionBtn,
     Badge,
     Box,
-    CyclePill,
     InlineField,
     InlineFilter,
     InspectorCell,
@@ -21,6 +20,7 @@ from ui.kit import (
     StateBadge,
     Txt,
 )
+from panels.cc_printers_cairo import build_printer_preferences_card
 from panels.cc_engine_printers import (
     add_ppd_picker_kv,
     build_offline_spooler_card,
@@ -283,149 +283,7 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
         summary=canvas.truncate_plain(drv_str, 64),
     )
 
-    # --- Collapsible 1: Printing Preferences & Media Defaults ---
-    ppd = opts["ppd"]
-    job = opts["job"]
-    cur_media = ppd["PageSize"]["current"] if "PageSize" in ppd else job.get("media", "A4")
-    cur_dup_raw = ppd["Duplex"]["current"] if "Duplex" in ppd else job.get("sides", "one-sided")
-    cur_col_raw = ppd["ColorModel"]["current"] if "ColorModel" in ppd else job.get("print-color-mode", "color")
-    cur_nup = job.get("number-up", "1")
-    prefs_summary = t(
-        "cc_printers.prefs_summary",
-        p0=cur_media,
-        p1=humanize_ppd_choice("Duplex", cur_dup_raw),
-        p2=humanize_ppd_choice("ColorModel", cur_col_raw),
-        p3=f"{cur_nup}-up",
-    )
-
-    def _build_prefs(bx: Box) -> None:
-        if "PageSize" in ppd:
-            ch = [(c, c) for c in ppd["PageSize"]["choices"][:7]]
-            bx.add_kv(t("cc_printers.opt_media_size"), _pill_row(pname, "PageSize", ppd["PageSize"]["current"], ch))
-        else:
-            ch = [("A4", "A4"), ("Letter", "Letter"), ("A3", "A3"), ("A5", "A5"), ("Legal", "Legal")]
-            bx.add_kv(t("cc_printers.opt_media_size"), _pill_row(pname, "media", job.get("media", "A4"), ch))
-
-        if "InputSlot" in ppd:
-            ch = [(c, humanize_ppd_choice("InputSlot", c)) for c in ppd["InputSlot"]["choices"][:6]]
-            bx.add_kv(t("cc_printers.opt_input_tray"), _pill_row(pname, "InputSlot", ppd["InputSlot"]["current"], ch))
-        else:
-            ch = [
-                ("auto", t("cc_printers.tray_auto")),
-                ("tray-1", f"{t('cc_printers.tray_n')} 1"),
-                ("tray-2", f"{t('cc_printers.tray_n')} 2"),
-                ("manual", t("cc_printers.tray_manual")),
-            ]
-            bx.add_kv(t("cc_printers.opt_input_tray"), _pill_row(pname, "media-source", job.get("media-source", "auto"), ch))
-
-        if "MediaType" in ppd:
-            ch = [(c, humanize_ppd_choice("MediaType", c)) for c in ppd["MediaType"]["choices"][:5]]
-            bx.add_kv(t("cc_printers.opt_media_type"), _pill_row(pname, "MediaType", ppd["MediaType"]["current"], ch))
-
-        if "Duplex" in ppd:
-            ch = [(c, humanize_ppd_choice("Duplex", c)) for c in ppd["Duplex"]["choices"][:4]]
-            bx.add_kv(t("cc_printers.opt_duplex"), _pill_row(pname, "Duplex", ppd["Duplex"]["current"], ch))
-        else:
-            ch = [
-                ("one-sided", t("cc_printers.duplex_off")),
-                ("two-sided-long-edge", t("cc_printers.duplex_long")),
-                ("two-sided-short-edge", t("cc_printers.duplex_short")),
-            ]
-            bx.add_kv(t("cc_printers.opt_duplex"), _pill_row(pname, "sides", job.get("sides", "one-sided"), ch))
-
-        if "ColorModel" in ppd:
-            ch = [(c, humanize_ppd_choice("ColorModel", c)) for c in ppd["ColorModel"]["choices"][:4]]
-            bx.add_kv(t("cc_printers.opt_color_mode"), _pill_row(pname, "ColorModel", ppd["ColorModel"]["current"], ch))
-        else:
-            ch = [("color", t("cc_printers.color_rgb")), ("monochrome", t("cc_printers.color_mono"))]
-            bx.add_kv(t("cc_printers.opt_color_mode"), _pill_row(pname, "print-color-mode", job.get("print-color-mode", "color"), ch))
-
-        q_key = "cupsPrintQuality" if "cupsPrintQuality" in ppd else ("Resolution" if "Resolution" in ppd else "")
-        if q_key:
-            ch = [(c, humanize_ppd_choice(q_key, c)) for c in ppd[q_key]["choices"][:5]]
-            bx.add_kv(t("cc_printers.opt_quality"), _pill_row(pname, q_key, ppd[q_key]["current"], ch))
-        else:
-            ch = [("3", t("cc_printers.qual_draft")), ("4", t("cc_printers.qual_normal")), ("5", t("cc_printers.qual_high"))]
-            bx.add_kv(t("cc_printers.opt_quality"), _pill_row(pname, "print-quality", job.get("print-quality", "4"), ch))
-
-        ori_p = _pill_row(
-            pname,
-            "orientation-requested",
-            job.get("orientation-requested", "3"),
-            [("3", t("cc_printers.orient_portrait")), ("4", t("cc_printers.orient_landscape"))],
-        )
-        bx.add_kv(t("cc_printers.opt_orientation"), ori_p)
-
-        nup_p = _pill_row(pname, "number-up", cur_nup, [("1", "1-up"), ("2", "2-up"), ("4", "4-up"), ("6", "6-up")])
-        bx.add_kv(t("cc_printers.opt_nup"), nup_p)
-
-        scale_p = _pill_row(
-            pname,
-            "print-scaling",
-            job.get("print-scaling", "auto"),
-            [
-                ("auto", t("cc_printers.scale_auto")),
-                ("fit", t("cc_printers.scale_fit")),
-                ("fill", t("cc_printers.scale_fill")),
-                ("none", t("cc_printers.scale_none")),
-            ],
-        )
-        bx.add_kv(t("cc_printers.opt_scaling"), scale_p)
-
-        err_p = " ".join(
-            SelectPill(lbl, f"cc_prn:err_policy:{pname}:{pol}", selected=(sel["error_policy"] == pol))
-            for pol, lbl in (
-                ("retry-job", t("cc_printers.epol_retry")),
-                ("abort-job", t("cc_printers.epol_abort")),
-                ("stop-printer", t("cc_printers.epol_stop")),
-            )
-        )
-        bx.add_kv(t("cc_printers.opt_error_policy"), err_p)
-
-        ban_p = _pill_row(
-            pname,
-            "job-sheets",
-            job.get("job-sheets", "none"),
-            [("none", t("cc_printers.banner_none")), ("standard", t("cc_printers.banner_std"))],
-        )
-        rst_b = ActionBtn(t("cc_printers.reset_user_opts_btn"), f"cc_prn:reset_user_opts:{pname}", tone="warn")
-        bx.add_kv(t("cc_printers.opt_banner"), ban_p, right_markup=rst_b)
-
-        extra_opts = opts["extra"]
-        extra_groups = opts.get("extra_groups", [])
-        if extra_opts:
-            bx.add_section(t("cc_printers.sec_ppd_extra_opts"))
-            cur_grp = str(cc_panel.get_state("prn_ppd_group", "") or "")
-            valid_gids = [g[0] for g in extra_groups]
-            if cur_grp not in valid_gids and valid_gids:
-                cur_grp = valid_gids[0]
-            if len(extra_groups) > 1:
-                grp_pills = " ".join(
-                    SelectPill(canvas.truncate_plain(glbl, 18), f"cc_prn:ppd_grp:{gid}", selected=(gid == cur_grp))
-                    for gid, glbl in extra_groups
-                )
-                bx.add_kv("", grp_pills)
-            shown_extras = [e for e in extra_opts if not cur_grp or e.get("group") == cur_grp]
-            for ext in shown_extras:
-                if len(ext["choices"]) <= 6:
-                    ch = [(c, humanize_ppd_choice(ext["key"], c)) for c in ext["choices"]]
-                    bx.add_kv(canvas.truncate_plain(ext["label"], 20), _pill_row(pname, ext["key"], ext["current"], ch))
-                else:
-                    cur_lbl = humanize_ppd_choice(ext["key"], ext["current"])
-                    bx.add_kv(
-                        canvas.truncate_plain(ext["label"], 20),
-                        CyclePill(canvas.truncate_plain(cur_lbl, 28), f"cc_prn:cycle_opt:{pname}:{ext['key']}", active=True),
-                    )
-
-    insp.add_collapsible(
-        cc_panel,
-        "prn_sec_prefs",
-        t("cc_printers.sec_printing_prefs"),
-        _build_prefs,
-        summary=prefs_summary,
-    )
-
-    # --- Collapsible 2: Quick Print Job Composer ---
+    # --- Collapsible 1: Quick Print Job Composer ---
     qp = get_quick_print_draft()
     qp_summary = (
         t("cc_printers.qp_summary_ready", p0=os.path.basename(qp["file"]), p1=qp["copies"])
@@ -560,4 +418,5 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
     )
 
     cards.append(insp)
+    cards.append(build_printer_preferences_card(cc_panel, canvas, sel, opts, supplies))
     return cards
