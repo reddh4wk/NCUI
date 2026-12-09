@@ -9,5 +9,12 @@
   "popup_enabled": true,
   "popup_timeout": 5,
   "popup_position": "top-center",
-  "popup_effect": "slide_fade"
+  "popup_effect": "slide_fade",
+  "sound_enabled": true,
+  "sound_preset": "chime",
+  "sound_file": "",
+  "sound_volume": 70,
+  "bar_glow_mode": "glow",
+  "bar_glow_duration": 2.4,
+  "bar_glow_interval": 0.0
 }

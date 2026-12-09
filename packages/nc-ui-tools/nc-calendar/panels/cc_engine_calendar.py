@@ -286,7 +286,7 @@ def _resolve_notify_script() -> str:
 def dispatch_nc_notification(title: str, body: str) -> None:
     script = _resolve_notify_script()
     if script:
-        probe.spawn_bg(["bash", script, "--title", str(title), "--body", str(body)])
+        probe.spawn_bg([script, "--title", str(title), "--body", str(body)])
         return
     notif_hist = _notif_hist_file()
     legacy_hist = os.path.join(os.path.dirname(get_cache_dir()), "nc_notifications.json")

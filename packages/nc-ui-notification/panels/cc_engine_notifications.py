@@ -5,19 +5,23 @@
 import datetime
 import glob
 import json
+import math
 import os
 import re
 import shlex
 import shutil
 import socket
+import struct
 import sys
 import time
+import wave
 from core import probe
 from core.config import (
     _xdg_base,
     get_cache_dir,
     get_config_dir,
     get_sys_notif_opacity,
+    reload_active_bar,
     set_sys_notif_opacity_pct,
 )
 from core.i18n import t
@@ -27,6 +31,217 @@ from core.state import STATE
 _COMMON_APPS = ["discord", "slack", "firefox", "thunderbird", "spotify", "chromium", "steam"]
 _POPUP_POSITIONS = ("top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right")
 _POPUP_EFFECTS = ("slide", "fade", "slide_fade", "none")
+_SOUND_PRESETS = ("chime", "ping", "pulse", "bell", "custom")
+_SOUND_EXTS = (".wav", ".ogg", ".oga", ".flac", ".mp3")
+_GLOW_MODES = ("glow", "static")
+
+
+def format_glow_sec(val: float) -> str:
+    r = round(float(val), 1)
+    return f"{int(r)}s" if r.is_integer() else f"{r:.1f}s"
+
+
+def _parse_glow_sec(raw: str, lo: float, hi: float, allow_zero: bool = False) -> float | None:
+    s = str(raw or "").strip().lower().rstrip("s").strip().replace(",", ".")
+    if not s:
+        return None
+    try:
+        v = float(s)
+    except ValueError:
+        return None
+    if not math.isfinite(v):
+        return None
+    if allow_zero and v == 0.0:
+        return 0.0
+    if lo <= v <= hi:
+        return round(v, 1)
+    return None
+_SWAYNC_MUTE_KEYS = (
+    ("ncui-mute-low", "Low"),
+    ("ncui-mute-normal", "Normal"),
+    ("ncui-mute-critical", "Critical"),
+)
+
+
+def _swaync_config_path() -> str:
+    return os.path.join(_xdg_base("XDG_CONFIG_HOME", "~/.config"), "swaync", "config.json")
+
+
+def is_swaync_native_suppressed() -> bool:
+    cfg_p = _swaync_config_path()
+    if not os.path.isfile(cfg_p):
+        return False
+    try:
+        data = json.load(open(cfg_p, "r", encoding="utf-8"))
+        vis = data.get("notification-visibility") if isinstance(data, dict) else None
+        if not isinstance(vis, dict):
+            return False
+        for key, _urg in _SWAYNC_MUTE_KEYS:
+            entry = vis.get(key)
+            if not isinstance(entry, dict) or entry.get("state") != "muted":
+                return False
+        scripts = data.get("scripts") if isinstance(data, dict) else None
+        rec = scripts.get("nc-recorder") if isinstance(scripts, dict) else None
+        return isinstance(rec, dict) and "nc-record-notification" in str(rec.get("exec") or "")
+    except Exception:
+        return False
+
+
+def sync_swaync_config(suppress_native: bool = True) -> tuple[bool, str]:
+    """Ensure SwayNC routes events to nc-record-notification without drawing native banners."""
+    cfg_p = _swaync_config_path()
+    data: dict = {}
+    if os.path.isfile(cfg_p):
+        try:
+            loaded = json.load(open(cfg_p, "r", encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception as e:
+            return False, f"invalid swaync config: {e}"
+
+    rec_bin = find_bin("nc-record-notification") or "/usr/bin/nc-record-notification"
+    scripts = dict(data.get("scripts") or {}) if isinstance(data.get("scripts"), dict) else {}
+    scripts["nc-recorder"] = {"exec": rec_bin, "app-name": ".*", "run-on": "receive"}
+    data["scripts"] = scripts
+
+    old_vis = dict(data.get("notification-visibility") or {}) if isinstance(data.get("notification-visibility"), dict) else {}
+    mute_names = {k for k, _ in _SWAYNC_MUTE_KEYS}
+    new_vis: dict = {}
+    if suppress_native:
+        for key, urg in _SWAYNC_MUTE_KEYS:
+            new_vis[key] = {"state": "muted", "urgency": urg, "app-name": ".*"}
+    for k, v in old_vis.items():
+        if k not in mute_names:
+            new_vis[k] = v
+    if new_vis:
+        data["notification-visibility"] = new_vis
+
+    if not _atomic_write_text(cfg_p, json.dumps(data, indent=2, ensure_ascii=False) + "\n"):
+        return False, t("cc_notifications.save_failed")
+
+    if os.environ.get("DBUS_SESSION_BUS_ADDRESS") and probe.has_bin("swaync-client"):
+        ok_live, _, _ = probe.run_cmd_full(["swaync-client", "-D"], timeout=0.6)
+        if ok_live:
+            ok_r, _, err_r = probe.run_cmd_full(["swaync-client", "-R"], timeout=1.5)
+            if not ok_r:
+                return False, err_r or "swaync-client -R failed"
+    return True, ""
+
+
+def _sounds_cache_dir() -> str:
+    return os.path.join(get_cache_dir(), "sounds")
+
+
+def _synth_samples(preset: str, sr: int = 44100) -> list[int]:
+    """Synthesize clean click-free PCM16 notification tones using Python stdlib only."""
+    # (start_s, dur_s, [(freq_hz, weight), ...], decay_rate)
+    specs = {
+        "chime": (
+            0.32,
+            [
+                (0.00, 0.16, [(1046.50, 0.78), (2093.00, 0.22)], 18.0),
+                (0.075, 0.24, [(1318.51, 0.80), (2637.02, 0.20)], 14.0),
+            ],
+        ),
+        "ping": (
+            0.25,
+            [
+                (0.00, 0.24, [(880.00, 0.76), (1760.00, 0.24)], 18.0),
+            ],
+        ),
+        "pulse": (
+            0.21,
+            [
+                (0.00, 0.068, [(1174.66, 0.86), (2349.32, 0.14)], 34.0),
+                (0.095, 0.105, [(1567.98, 0.86), (3135.96, 0.14)], 26.0),
+            ],
+        ),
+        "bell": (
+            0.42,
+            [
+                (0.00, 0.41, [(783.99, 0.65), (1567.98, 0.24), (2349.32, 0.11)], 9.5),
+            ],
+        ),
+    }
+    total_s, notes = specs.get(preset, specs["chime"])
+    n_total = int(sr * total_s)
+    buf = [0.0] * n_total
+    attack = 0.005
+    for start_s, dur_s, partials, decay in notes:
+        i0 = int(start_s * sr)
+        i1 = min(n_total, int((start_s + dur_s) * sr))
+        for i in range(i0, i1):
+            lt = (i - i0) / sr
+            env = math.exp(-decay * lt)
+            if lt < attack:
+                env *= 0.5 - 0.5 * math.cos(math.pi * lt / attack)
+            tail = dur_s - lt
+            if tail < 0.01:
+                env *= max(0.0, tail / 0.01)
+            val = sum(wt * math.sin(math.tau * freq * lt) for freq, wt in partials)
+            buf[i] += val * env
+    peak = max((abs(x) for x in buf), default=1.0) or 1.0
+    scale = 23000.0 / max(1.0, peak)
+    return [max(-32767, min(32767, int(x * scale))) for x in buf]
+
+
+def _ensure_builtin_sound(preset: str) -> str:
+    name = preset if preset in ("chime", "ping", "pulse", "bell") else "chime"
+    sdir = _sounds_cache_dir()
+    dst = os.path.join(sdir, f"ncui_{name}_v1.wav")
+    if os.path.isfile(dst) and os.path.getsize(dst) > 44:
+        return dst
+    os.makedirs(sdir, exist_ok=True)
+    tmp = f"{dst}.{os.getpid()}.tmp"
+    samples = _synth_samples(name)
+    try:
+        with wave.open(tmp, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(44100)
+            wf.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+        os.replace(tmp, dst)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return ""
+    return dst
+
+
+def resolve_notification_sound(rules: dict, preset_override: str = "") -> tuple[str, bool]:
+    preset = str(preset_override or rules.get("sound_preset") or "chime").strip().lower()
+    if preset == "custom":
+        raw = str(rules.get("sound_file") or "").strip()
+        path = os.path.expanduser(raw) if raw else ""
+        return path, bool(path and os.path.isfile(path))
+    path = _ensure_builtin_sound(preset)
+    return path, bool(path and os.path.isfile(path))
+
+
+def play_notification_sound(rules: dict | None = None, force: bool = False, preset_override: str = "") -> tuple[bool, str]:
+    """Play the configured notification sound non-blocking via PipeWire (`pw-play`) or `paplay`."""
+    r = rules if rules is not None else _load_rules(check_swaync=False)
+    if not force:
+        if not r.get("sound_enabled"):
+            return False, ""
+        if r.get("dnd") or is_in_quiet_hours(r):
+            return False, ""
+    vol_pct = max(0, min(100, int(r.get("sound_volume", 70))))
+    if vol_pct <= 0:
+        return False, t("cc_notifications.sound_muted_vol")
+    path, ok_f = resolve_notification_sound(r, preset_override=preset_override)
+    if not ok_f:
+        return False, t("cc_notifications.sound_file_missing")
+    if probe.has_bin("pw-play"):
+        probe.spawn_bg(["pw-play", "--media-role=Notification", f"--volume={vol_pct / 100.0:.2f}", path])
+        return True, ""
+    if probe.has_bin("paplay"):
+        pa_vol = int(round((vol_pct / 100.0) * 65536))
+        probe.spawn_bg(["paplay", "--property=media.role=event", f"--volume={pa_vol}", path])
+        return True, ""
+    return False, t("cc_notifications.sound_player_missing")
 
 
 def _rules_file() -> str:
@@ -73,6 +288,7 @@ def get_delivery_status() -> dict:
         "has_notify_send": has_notify_send,
         "has_swaync": has_swaync,
         "swaync_live": swaync_live,
+        "swaync_suppressed": is_swaync_native_suppressed(),
         "has_notify_bin": bool(_resolve_notify_bin()),
     }
 
@@ -232,10 +448,17 @@ def _load_rules(check_swaync: bool = True) -> dict:
         "muted_apps": [],
         "clickable_apps": {},
         "group_by_app": False,
-        "popup_enabled": False,
+        "popup_enabled": True,
         "popup_timeout": 5,
         "popup_position": "top-right",
         "popup_effect": "slide",
+        "sound_enabled": False,
+        "sound_preset": "chime",
+        "sound_file": "",
+        "sound_volume": 70,
+        "bar_glow_mode": "glow",
+        "bar_glow_duration": 2.4,
+        "bar_glow_interval": 0.0,
     }
     rpath = _rules_file()
     if os.path.exists(rpath):
@@ -253,7 +476,7 @@ def _load_rules(check_swaync: bool = True) -> dict:
     base["quiet_enabled"] = bool(base.get("quiet_enabled", False))
     if not isinstance(base.get("quiet_window"), str) or not base.get("quiet_window"):
         base["quiet_window"] = "23:00-07:00"
-    base["popup_enabled"] = bool(base.get("popup_enabled", False))
+    base["popup_enabled"] = bool(base.get("popup_enabled", True))
     try:
         base["popup_timeout"] = max(0, min(120, int(base.get("popup_timeout", 5))))
     except Exception:
@@ -262,6 +485,28 @@ def _load_rules(check_swaync: bool = True) -> dict:
         base["popup_position"] = "top-right"
     if base.get("popup_effect") not in _POPUP_EFFECTS:
         base["popup_effect"] = "slide"
+    base["sound_enabled"] = bool(base.get("sound_enabled", False))
+    if str(base.get("sound_preset") or "").strip().lower() not in _SOUND_PRESETS:
+        base["sound_preset"] = "chime"
+    else:
+        base["sound_preset"] = str(base["sound_preset"]).strip().lower()
+    base["sound_file"] = str(base.get("sound_file") or "").strip()
+    try:
+        base["sound_volume"] = max(0, min(100, int(base.get("sound_volume", 70))))
+    except Exception:
+        base["sound_volume"] = 70
+    gm = str(base.get("bar_glow_mode") or "glow").strip().lower()
+    base["bar_glow_mode"] = gm if gm in _GLOW_MODES else "glow"
+    try:
+        gd = float(base.get("bar_glow_duration", 2.4))
+        base["bar_glow_duration"] = round(max(0.4, min(30.0, gd)), 1) if math.isfinite(gd) else 2.4
+    except Exception:
+        base["bar_glow_duration"] = 2.4
+    try:
+        gi = float(base.get("bar_glow_interval", 0.0))
+        base["bar_glow_interval"] = 0.0 if (not math.isfinite(gi) or gi <= 0.0) else round(max(0.4, min(300.0, gi)), 1)
+    except Exception:
+        base["bar_glow_interval"] = 0.0
     if check_swaync and os.environ.get("DBUS_SESSION_BUS_ADDRESS") and probe.has_bin("swaync-client"):
         ok, out, _ = probe.run_cmd_full(["swaync-client", "-D"], timeout=0.8)
         if ok and out.strip().lower() in ("true", "false"):
@@ -655,10 +900,15 @@ def handle_cc_notifications_link(cc_panel, uri: str) -> bool:
             _fb(True, t("cc_notifications.fb_group_on") if val else t("cc_notifications.fb_group_off"))
         else:
             _fb(False, t("cc_notifications.save_failed"))
+    elif cmd == "swaync_mute":
+        ok_s, err_s = sync_swaync_config(suppress_native=True)
+        _fb(ok_s, t("cc_notifications.fb_swaync_muted") if ok_s else t("cc_notifications.swaync_failed", p0=err_s))
     elif cmd == "popup_en" and arg in ("0", "1"):
         val = (arg == "1")
         rules["popup_enabled"] = val
         if _save_rules(rules):
+            if val and not is_swaync_native_suppressed():
+                sync_swaync_config(suppress_native=True)
             _fb(True, t("cc_notifications.fb_popup_en", p0=t("common.enabled").lower() if val else t("common.disabled").lower()))
         else:
             _fb(False, t("cc_notifications.save_failed"))
@@ -713,9 +963,106 @@ def handle_cc_notifications_link(cc_panel, uri: str) -> bool:
             force=True,
         )
         if ok_p:
+            if rules.get("sound_enabled"):
+                play_notification_sound(rules, force=True)
             _fb(True, t("cc_notifications.fb_popup_preview"))
         else:
             _fb(False, t("cc_notifications.popup_bin_missing"))
+    elif cmd == "sound_en" and arg in ("0", "1"):
+        val = (arg == "1")
+        rules["sound_enabled"] = val
+        if _save_rules(rules):
+            _fb(True, t("cc_notifications.fb_sound_en", p0=t("common.enabled").lower() if val else t("common.disabled").lower()))
+        else:
+            _fb(False, t("cc_notifications.save_failed"))
+    elif cmd == "sound_preset" and arg in ("chime", "ping", "pulse", "bell"):
+        rules["sound_preset"] = arg
+        rules["sound_enabled"] = True
+        if _save_rules(rules):
+            play_notification_sound(rules, force=True)
+            _fb(True, t("cc_notifications.fb_sound_preset", p0=t(f"cc_notifications.sound_p_{arg}")))
+        else:
+            _fb(False, t("cc_notifications.save_failed"))
+    elif cmd == "sound_pick_file" and cc_panel:
+        cur_f = str(rules.get("sound_file") or "").strip() or "~/"
+        cc_panel.request_prompt(
+            "cc_notif_sound_file",
+            t("cc_notifications.sound_file_placeholder"),
+            cur_f,
+            title=t("cc_notifications.sound_file_title"),
+            required=True,
+            completion=("path_ext", list(_SOUND_EXTS)),
+        )
+        return True
+    elif cmd == "sound_vol":
+        try:
+            rules["sound_volume"] = max(0, min(100, int(round(float(arg)))))
+            _save_rules(rules)
+        except Exception:
+            pass
+        if cc_panel:
+            cc_panel.request_throttled_refresh()
+        return True
+    elif cmd == "sound_test":
+        ok_s, err_s = play_notification_sound(rules, force=True)
+        _fb(ok_s, t("cc_notifications.fb_sound_test") if ok_s else err_s)
+    elif cmd == "glow_mode" and arg in _GLOW_MODES:
+        rules["bar_glow_mode"] = arg
+        if _save_rules(rules):
+            reload_active_bar(css_only=True)
+            _fb(True, t("cc_notifications.fb_glow_mode", p0=t(f"cc_notifications.glow_mode_{arg}")))
+        else:
+            _fb(False, t("cc_notifications.save_failed"))
+    elif cmd == "glow_dur":
+        val_s = _parse_glow_sec(arg, 0.4, 30.0)
+        if val_s is None:
+            _fb(False, t("cc_notifications.fb_glow_dur_err"))
+        else:
+            rules["bar_glow_duration"] = val_s
+            if _save_rules(rules):
+                reload_active_bar(css_only=True)
+                _fb(True, t("cc_notifications.fb_glow_dur_set", p0=format_glow_sec(val_s)))
+            else:
+                _fb(False, t("cc_notifications.save_failed"))
+    elif cmd == "inline_glow_dur" and cc_panel:
+        start_inline_input(
+            "cc_notif_glow_dur",
+            shell=cc_panel.shell,
+            trigger_uri=uri,
+            initial_text=format_glow_sec(rules.get("bar_glow_duration", 2.4)).rstrip("s"),
+            max_len=6,
+            validator=lambda s: _parse_glow_sec(s, 0.4, 30.0) is not None,
+            on_commit=lambda s: handle_cc_notifications_prompt(cc_panel, "cc_notif_glow_dur", s),
+        )
+        return True
+    elif cmd == "glow_int":
+        val_s = _parse_glow_sec(arg, 0.4, 300.0, allow_zero=True)
+        if val_s is None:
+            _fb(False, t("cc_notifications.fb_glow_int_err"))
+        else:
+            rules["bar_glow_interval"] = val_s
+            if _save_rules(rules):
+                reload_active_bar(css_only=True)
+                _fb(
+                    True,
+                    t("cc_notifications.fb_glow_int_cont")
+                    if val_s == 0.0
+                    else t("cc_notifications.fb_glow_int_set", p0=format_glow_sec(val_s)),
+                )
+            else:
+                _fb(False, t("cc_notifications.save_failed"))
+    elif cmd == "inline_glow_int" and cc_panel:
+        cur_iv = float(rules.get("bar_glow_interval", 0.0))
+        start_inline_input(
+            "cc_notif_glow_int",
+            shell=cc_panel.shell,
+            trigger_uri=uri,
+            initial_text="0" if cur_iv == 0.0 else format_glow_sec(cur_iv).rstrip("s"),
+            max_len=6,
+            validator=lambda s: _parse_glow_sec(s, 0.4, 300.0, allow_zero=True) is not None,
+            on_commit=lambda s: handle_cc_notifications_prompt(cc_panel, "cc_notif_glow_int", s),
+        )
+        return True
     elif cmd == "del" and arg:
         if delete_notif(arg):
             _fb(True, t("cc_notifications.fb_notif_dismissed"))
@@ -849,6 +1196,52 @@ def handle_cc_notifications_prompt(cc_panel, action_id: str, text: str) -> bool:
             _fb(True, t("cc_notifications.added_suppression_rule_for", p0=app))
         else:
             _fb(False, t("cc_notifications.save_failed"))
+    elif action_id == "cc_notif_glow_dur":
+        val_s = _parse_glow_sec(text, 0.4, 30.0)
+        if val_s is not None:
+            rules = _load_rules(check_swaync=False)
+            rules["bar_glow_duration"] = val_s
+            if _save_rules(rules):
+                reload_active_bar(css_only=True)
+                _fb(True, t("cc_notifications.fb_glow_dur_set", p0=format_glow_sec(val_s)))
+            else:
+                _fb(False, t("cc_notifications.save_failed"))
+        else:
+            _fb(False, t("cc_notifications.fb_glow_dur_err"))
+    elif action_id == "cc_notif_glow_int":
+        val_s = _parse_glow_sec(text, 0.4, 300.0, allow_zero=True)
+        if val_s is not None:
+            rules = _load_rules(check_swaync=False)
+            rules["bar_glow_interval"] = val_s
+            if _save_rules(rules):
+                reload_active_bar(css_only=True)
+                _fb(
+                    True,
+                    t("cc_notifications.fb_glow_int_cont")
+                    if val_s == 0.0
+                    else t("cc_notifications.fb_glow_int_set", p0=format_glow_sec(val_s)),
+                )
+            else:
+                _fb(False, t("cc_notifications.save_failed"))
+        else:
+            _fb(False, t("cc_notifications.fb_glow_int_err"))
+    elif action_id == "cc_notif_sound_file":
+        raw = text.strip()
+        exp = os.path.expanduser(raw)
+        if not exp or not os.path.isfile(exp):
+            _fb(False, t("cc_notifications.sound_file_missing"))
+        elif os.path.splitext(exp)[1].lower() not in _SOUND_EXTS:
+            _fb(False, t("cc_notifications.sound_file_bad_ext", p0=", ".join(_SOUND_EXTS)))
+        else:
+            rules = _load_rules(check_swaync=False)
+            rules["sound_file"] = raw
+            rules["sound_preset"] = "custom"
+            rules["sound_enabled"] = True
+            if _save_rules(rules):
+                play_notification_sound(rules, force=True)
+                _fb(True, t("cc_notifications.fb_sound_file_set", p0=os.path.basename(exp)))
+            else:
+                _fb(False, t("cc_notifications.save_failed"))
     elif action_id.startswith("cc_notif_click_cmd|"):
         app_name = action_id.split("|", 1)[1].strip()
         custom_cmd = str(text or "").strip()

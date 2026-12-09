@@ -56,6 +56,9 @@ pub struct BarStyle {
     pub network_show_bar_speed: bool,
     pub audio_show_bar_pct: bool,
     pub ups_target: String,
+    pub notif_glow_mode: String,
+    pub notif_glow_duration_s: f64,
+    pub notif_glow_interval_s: f64,
 }
 
 impl Default for BarStyle {
@@ -108,6 +111,9 @@ impl Default for BarStyle {
             network_show_bar_speed: false,
             audio_show_bar_pct: false,
             ups_target: String::new(),
+            notif_glow_mode: "glow".into(),
+            notif_glow_duration_s: 2.4,
+            notif_glow_interval_s: 0.0,
         }
     }
 }
@@ -259,6 +265,26 @@ pub fn load_bar_style() -> BarStyle {
     if let Some(v) = get_c_str("ups", "target").or_else(|| get_c_str("nut", "target")) {
         s.ups_target = v;
     }
+    if let Ok(raw) = fs::read_to_string(ncui_config_dir().join("notifications_rules.json")) {
+        if let Ok(nr) = serde_json::from_str::<Value>(&raw) {
+            if let Some(m) = nr.get("bar_glow_mode").and_then(Value::as_str) {
+                let low = m.trim().to_ascii_lowercase();
+                if low == "glow" || low == "static" {
+                    s.notif_glow_mode = low;
+                }
+            }
+            if let Some(d) = nr.get("bar_glow_duration").and_then(Value::as_f64) {
+                if d.is_finite() {
+                    s.notif_glow_duration_s = d.clamp(0.4, 30.0);
+                }
+            }
+            if let Some(iv) = nr.get("bar_glow_interval").and_then(Value::as_f64) {
+                if iv.is_finite() {
+                    s.notif_glow_interval_s = if iv <= 0.0 { 0.0 } else { iv.clamp(0.4, 300.0) };
+                }
+            }
+        }
+    }
     s
 }
 
@@ -362,11 +388,85 @@ fn glow_rule(
     }
     if let Some((name, dur)) = anim {
         out.push_str(&format!(
-            "    animation-name: {name};\n    animation-duration: {dur};\n    animation-timing-function: steps(12, end);\n    animation-iteration-count: infinite;\n"
+            "    animation-name: {name};\n    animation-duration: {dur};\n    animation-timing-function: ease-in-out;\n    animation-iteration-count: infinite;\n"
         ));
     }
     out.push('}');
     out
+}
+
+fn build_notif_glow_css(
+    pill_rgba: (u8, u8, u8, f64),
+    rgb: (u8, u8, u8),
+    focus_hex: &str,
+    animations: bool,
+    mode: &str,
+    duration_s: f64,
+    interval_s: f64,
+) -> String {
+    let (ar, ag, ab) = rgb;
+    if !animations || mode == "static" {
+        return glow_rule(
+            &["#custom-notifications.nc-glow"],
+            rgb,
+            focus_hex,
+            "0.42",
+            "0 0 2px 0 rgba({c}, 0.55), inset 0 0 6px 0 rgba({c}, 0.60)",
+            Some(("0.72", "0.34", "0.10")),
+            Some((6, "0.85")),
+            None,
+        )
+        .replace("\n}", "\n    animation: none;\n}");
+    }
+    let dur = duration_s.clamp(0.4, 30.0);
+    let gapped = interval_s > dur + 0.01;
+    let total = if gapped { interval_s.clamp(dur, 300.0) } else { dur };
+    let (rr, rg, rb, ra) = if gapped { (ar, ag, ab, 0.14) } else { pill_rgba };
+    let (rest_ir, rest_ia) = if gapped { (3.0, 0.38) } else { (0.0, 0.0) };
+    let lerp = |a: f64, b: f64, w: f64| a + (b - a) * w;
+    let lerp_u8 = |a: u8, b: u8, w: f64| lerp(a as f64, b as f64, w).round().clamp(0.0, 255.0) as u8;
+    let frame = |w: f64| {
+        format!(
+            "background-color: rgba({}, {}, {}, {:.3}); background-image: radial-gradient(ellipse closest-side at center, rgba({ar}, {ag}, {ab}, {:.3}) 0%, rgba({ar}, {ag}, {ab}, {:.3}) 65%, rgba({ar}, {ag}, {ab}, {:.3}) 100%); box-shadow: 0 0 {:.2}px 0 rgba({ar}, {ag}, {ab}, {:.3}), inset 0 0 {:.2}px 0 rgba({ar}, {ag}, {ab}, {:.3}); text-shadow: 0 0 {:.2}px rgba({ar}, {ag}, {ab}, {:.3});",
+            lerp_u8(rr, ar, w), lerp_u8(rg, ag, w), lerp_u8(rb, ab, w), lerp(ra, 0.58, w),
+            0.90 * w, 0.50 * w, 0.12 * w,
+            2.0 * w, 0.72 * w, lerp(rest_ir, 8.0, w), lerp(rest_ia, 0.78, w),
+            8.0 * w, w,
+        )
+    };
+    let anim_name = format!(
+        "nc-notif-pulse-{}-{}-{ar:02x}{ag:02x}{ab:02x}",
+        (dur * 10.0).round() as u32,
+        (total * 10.0).round() as u32,
+    );
+    // GTK4 eases the entire cycle clock instead of each keyframe segment, and caches
+    // active animations strictly by name; linear + cosine-sampled stops keep timing exact.
+    let steps = 12usize;
+    let span_pct = (dur / total) * 100.0;
+    let mut kf = format!("@keyframes {anim_name} {{\n");
+    for i in 0..=steps {
+        let u = i as f64 / steps as f64;
+        let w = 0.5 * (1.0 - (std::f64::consts::TAU * u).cos());
+        let pct = if i == 0 { "0%".into() } else if !gapped && i == steps { "100%".into() } else { format!("{:.3}%", u * span_pct) };
+        kf.push_str(&format!("    {pct} {{ {} }}\n", frame(w)));
+    }
+    if gapped {
+        kf.push_str(&format!("    100% {{ {} }}\n", frame(0.0)));
+    }
+    kf.push_str("}\n");
+    let dur_str = format!("{total:.2}s");
+    let rule = glow_rule(
+        &["#custom-notifications.nc-glow"],
+        rgb,
+        focus_hex,
+        "0.45",
+        "0 0 2px 0 rgba({c}, 0.60), inset 0 0 6px 0 rgba({c}, 0.65)",
+        Some(("0.78", "0.38", "0.10")),
+        Some((8, "0.95")),
+        Some((&anim_name, &dur_str)),
+    )
+    .replace("animation-timing-function: ease-in-out;", "animation-timing-function: linear;");
+    format!("{kf}{rule}")
 }
 
 pub fn build_bar_css(s: &BarStyle, bar_cfg: &Value) -> String {
@@ -522,9 +622,18 @@ pub fn build_bar_css(s: &BarStyle, bar_cfg: &Value) -> String {
     }
 
     let keyframes_css = format!(
-        "@keyframes nc-glow-pulse {{\n    0% {{ background-color: {pill_bg}; background-image: radial-gradient(ellipse closest-side at center, rgba({ar}, {ag}, {ab}, 0.0) 0%, rgba({ar}, {ag}, {ab}, 0.0) 100%); box-shadow: 0 0 0 0 rgba({ar}, {ag}, {ab}, 0.0), inset 0 0 0 0 rgba({ar}, {ag}, {ab}, 0.0); text-shadow: 0 0 0 rgba({ar}, {ag}, {ab}, 0.0); }}\n    50% {{ background-color: rgba({ar}, {ag}, {ab}, 0.58); background-image: radial-gradient(ellipse closest-side at center, rgba({ar}, {ag}, {ab}, 0.90) 0%, rgba({ar}, {ag}, {ab}, 0.50) 65%, rgba({ar}, {ag}, {ab}, 0.12) 100%); box-shadow: 0 0 2px 0 rgba({ar}, {ag}, {ab}, 0.72), inset 0 0 8px 0 rgba({ar}, {ag}, {ab}, 0.78); text-shadow: 0 0 8px rgba({ar}, {ag}, {ab}, 1.0); }}\n    100% {{ background-color: {pill_bg}; background-image: radial-gradient(ellipse closest-side at center, rgba({ar}, {ag}, {ab}, 0.0) 0%, rgba({ar}, {ag}, {ab}, 0.0) 100%); box-shadow: 0 0 0 0 rgba({ar}, {ag}, {ab}, 0.0), inset 0 0 0 0 rgba({ar}, {ag}, {ab}, 0.0); text-shadow: 0 0 0 rgba({ar}, {ag}, {ab}, 0.0); }}\n}}\n@keyframes nc-glow-crit {{\n    0% {{ background-color: rgba({cr}, {cg}, {cb}, 0.14); box-shadow: inset 0 0 0 1px rgba({cr}, {cg}, {cb}, 0.40); }}\n    50% {{ background-color: rgba({cr}, {cg}, {cb}, 0.42); box-shadow: 0 0 3px 0 rgba({cr}, {cg}, {cb}, 0.65), inset 0 0 7px 0 rgba({cr}, {cg}, {cb}, 0.60); }}\n    100% {{ background-color: rgba({cr}, {cg}, {cb}, 0.14); box-shadow: inset 0 0 0 1px rgba({cr}, {cg}, {cb}, 0.40); }}\n}}\n"
+        "@keyframes nc-glow-pulse {{\n    0% {{ background-color: {pill_bg}; background-image: radial-gradient(ellipse closest-side at center, rgba({ar}, {ag}, {ab}, 0.0) 0%, rgba({ar}, {ag}, {ab}, 0.0) 65%, rgba({ar}, {ag}, {ab}, 0.0) 100%); box-shadow: 0 0 0 0 rgba({ar}, {ag}, {ab}, 0.0), inset 0 0 0 0 rgba({ar}, {ag}, {ab}, 0.0); text-shadow: 0 0 0 rgba({ar}, {ag}, {ab}, 0.0); }}\n    50% {{ background-color: rgba({ar}, {ag}, {ab}, 0.58); background-image: radial-gradient(ellipse closest-side at center, rgba({ar}, {ag}, {ab}, 0.90) 0%, rgba({ar}, {ag}, {ab}, 0.50) 65%, rgba({ar}, {ag}, {ab}, 0.12) 100%); box-shadow: 0 0 2px 0 rgba({ar}, {ag}, {ab}, 0.72), inset 0 0 8px 0 rgba({ar}, {ag}, {ab}, 0.78); text-shadow: 0 0 8px rgba({ar}, {ag}, {ab}, 1.0); }}\n    100% {{ background-color: {pill_bg}; background-image: radial-gradient(ellipse closest-side at center, rgba({ar}, {ag}, {ab}, 0.0) 0%, rgba({ar}, {ag}, {ab}, 0.0) 65%, rgba({ar}, {ag}, {ab}, 0.0) 100%); box-shadow: 0 0 0 0 rgba({ar}, {ag}, {ab}, 0.0), inset 0 0 0 0 rgba({ar}, {ag}, {ab}, 0.0); text-shadow: 0 0 0 rgba({ar}, {ag}, {ab}, 0.0); }}\n}}\n@keyframes nc-glow-crit {{\n    0% {{ background-color: rgba({cr}, {cg}, {cb}, 0.14); box-shadow: 0 0 0 0 rgba({cr}, {cg}, {cb}, 0.0), inset 0 0 0 1px rgba({cr}, {cg}, {cb}, 0.40); }}\n    50% {{ background-color: rgba({cr}, {cg}, {cb}, 0.42); box-shadow: 0 0 3px 0 rgba({cr}, {cg}, {cb}, 0.65), inset 0 0 7px 0 rgba({cr}, {cg}, {cb}, 0.60); }}\n    100% {{ background-color: rgba({cr}, {cg}, {cb}, 0.14); box-shadow: 0 0 0 0 rgba({cr}, {cg}, {cb}, 0.0), inset 0 0 0 1px rgba({cr}, {cg}, {cb}, 0.40); }}\n}}\n"
     );
-    let glow_css = format!("{keyframes_css}{}", [
+    let notif_glow_css = build_notif_glow_css(
+        (pr, pg, pb, pill_alpha),
+        (ar, ag, ab),
+        &s.focus,
+        s.animations,
+        &s.notif_glow_mode,
+        s.notif_glow_duration_s,
+        s.notif_glow_interval_s,
+    );
+    let glow_css = format!("{keyframes_css}{}\n{notif_glow_css}", [
         glow_rule(&[".module-nc.nc-glow", ".module-nc.module-nc-alert"], (ar, ag, ab), &s.focus, "0.45", "0 0 2px 0 rgba({c}, 0.60), inset 0 0 6px 0 rgba({c}, 0.65)", Some(("0.78", "0.38", "0.10")), Some((8, "0.95")), if s.animations { Some(("nc-glow-pulse", "2.4s")) } else { None }),
         glow_rule(&[".module-nc.nc-glow-static"], (ar, ag, ab), &s.focus, "0.42", "0 0 2px 0 rgba({c}, 0.55), inset 0 0 6px 0 rgba({c}, 0.60)", Some(("0.72", "0.34", "0.10")), Some((6, "0.85")), None),
         glow_rule(&[".module-nc.nc-glow-subtle"], (ar, ag, ab), &s.focus, "0.16", "inset 0 0 0 1px rgba({c}, 0.48), inset 0 0 4px 0 rgba({c}, 0.25)", None, None, None),
@@ -768,5 +877,29 @@ mod tests {
         assert_eq!(format_custom_text("{}", "5%", "", 0, None), "5%");
         let icons = json!({"default": "X", "muted": "M"});
         assert_eq!(format_custom_text("{icon} {text}", "40%", "muted", 40, Some(&icons)), "M 40%");
+    }
+
+    #[test]
+    fn notif_glow_smooth_and_timing() {
+        let cfg = json!({"height": 36});
+        let s_cont = BarStyle { notif_glow_mode: "glow".into(), notif_glow_duration_s: 2.4, notif_glow_interval_s: 0.0, ..Default::default() };
+        let css_cont = build_bar_css(&s_cont, &cfg);
+        assert!(!css_cont.contains("steps(12"));
+        assert!(css_cont.contains("animation-timing-function: ease-in-out;"));
+        assert!(css_cont.contains("animation-duration: 2.40s;"));
+        assert!(css_cont.contains("nc-notif-pulse-24-24-"));
+
+        let s_gap = BarStyle { notif_glow_mode: "glow".into(), notif_glow_duration_s: 2.0, notif_glow_interval_s: 5.0, ..Default::default() };
+        let css_gap = build_bar_css(&s_gap, &cfg);
+        assert!(css_gap.contains("animation-duration: 5.00s;"));
+        assert!(css_gap.contains("animation-timing-function: linear;"));
+        assert!(css_gap.contains("nc-notif-pulse-20-50-"));
+        assert!(css_gap.contains("20.000%"));
+        assert!(css_gap.contains("40.000%"));
+
+        let s_stat = BarStyle { notif_glow_mode: "static".into(), ..Default::default() };
+        let css_stat = build_bar_css(&s_stat, &cfg);
+        assert!(css_stat.contains("#custom-notifications.nc-glow"));
+        assert!(!css_stat.contains("@keyframes nc-notif-pulse"));
     }
 }

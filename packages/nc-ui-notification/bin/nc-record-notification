@@ -32,14 +32,16 @@ from panels.cc_engine_notifications import (
     _get_max_notifications,
     _load_rules,
     is_in_quiet_hours,
+    is_swaync_native_suppressed,
     load_notifs,
+    play_notification_sound,
     save_notifs,
     spawn_notification_popup,
 )
 
 
 def _dispatch_popup(item: dict) -> None:
-    if probe.has_bin("swaync-client"):
+    if not is_swaync_native_suppressed() and probe.has_bin("swaync-client"):
         probe.spawn_bg(["swaync-client", "--hide-latest"])
     spawn_notification_popup(item)
 
@@ -100,8 +102,11 @@ def record_notification(app_name: str, summary: str, body: str, urgency: str = "
     notifs = notifs[:max_n]
     save_notifs(notifs)
 
-    if rules.get("popup_enabled") and not rules.get("dnd") and not is_in_quiet_hours(rules, now):
-        _dispatch_popup(new_item)
+    if not rules.get("dnd") and not is_in_quiet_hours(rules, now):
+        if rules.get("popup_enabled"):
+            _dispatch_popup(new_item)
+        if rules.get("sound_enabled"):
+            play_notification_sound(rules)
 
 
 def main():

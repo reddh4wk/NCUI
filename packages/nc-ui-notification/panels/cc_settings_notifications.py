@@ -10,12 +10,14 @@ from panels.cc_engine_notifications import (
     _get_app_icon,
     _get_max_notifications,
     _load_rules,
+    format_glow_sec,
     get_active_notifs,
     get_app_click_config,
     get_archive_unique_apps,
     get_delivery_status,
     load_notifs,
     resolve_app_launch_cmd,
+    resolve_notification_sound,
 )
 
 _TIMEOUT_PRESETS = (3, 5, 8, 12, 0)
@@ -40,6 +42,14 @@ _URG_DEFS = (
     ("normal", "cc_notifications.urg_normal", "\uf0f3"),
     ("critical", "cc_notifications.urg_critical", "\uf071"),
 )
+_SOUND_PRESET_DEFS = (
+    ("chime", "cc_notifications.sound_p_chime"),
+    ("ping", "cc_notifications.sound_p_ping"),
+    ("pulse", "cc_notifications.sound_p_pulse"),
+    ("bell", "cc_notifications.sound_p_bell"),
+)
+_GLOW_DUR_PRESETS = (1.0, 1.5, 2.4, 4.0)
+_GLOW_INT_PRESETS = (0.0, 3.0, 5.0, 10.0, 15.0, 30.0)
 
 
 def _build_delivery_box(rules: dict, max_n: int, active: list, total: list) -> Box:
@@ -59,9 +69,14 @@ def _build_delivery_box(rules: dict, max_n: int, active: list, total: list) -> B
         missing_badge = Badge(t("cc_notifications.missing_notify_send"), style="warn")
     elif not st["has_swaync"]:
         missing_badge = Badge(t("ui.missing", p0="swaync-client"), style="warn")
+    elif st["swaync_live"] and not st["swaync_suppressed"]:
+        missing_badge = ActionBtn(f"\uf1f6 {t('cc_notifications.silence_swaync_btn')}", "cc_notif:swaync_mute", tone="apply")
+    backend_val = StateBadge(st["swaync_live"], t("cc_notifications.daemon_swaync"), t("cc_notifications.daemon_local_only"), on_tone="ok")
+    if st["swaync_live"] and st["swaync_suppressed"]:
+        backend_val = f"{backend_val}  {Txt(t('cc_notifications.swaync_headless_meta'), role='schema')}"
     b.add_kv(
         t("cc_notifications.delivery_backend"),
-        StateBadge(st["swaync_live"], t("cc_notifications.daemon_swaync"), t("cc_notifications.daemon_local_only"), on_tone="ok"),
+        backend_val,
         right_markup=missing_badge,
         icon="\uf233",
     )
@@ -96,7 +111,7 @@ def _build_delivery_box(rules: dict, max_n: int, active: list, total: list) -> B
 
 
 def _build_popup_box(rules: dict) -> Box:
-    p_on = bool(rules.get("popup_enabled", False))
+    p_on = bool(rules.get("popup_enabled", True))
     p_to = int(rules.get("popup_timeout", 5))
     p_pos = str(rules.get("popup_position", "top-right"))
     p_eff = str(rules.get("popup_effect", "slide"))
@@ -145,6 +160,124 @@ def _build_popup_box(rules: dict) -> Box:
 
     op_sl = Slider(get_sys_notif_opacity_pct(), "cc_notif:popup_op", min_val=0, max_val=100, width=22, show_pct=True, step=5)
     box.add_kv(t("cc_notifications.popup_opacity"), op_sl, icon="\uf042")
+    return box
+
+
+def _build_sound_box(canvas: Canvas, rules: dict) -> Box:
+    s_on = bool(rules.get("sound_enabled", False))
+    s_preset = str(rules.get("sound_preset", "chime")).lower()
+    s_file = str(rules.get("sound_file", "")).strip()
+    s_vol = int(rules.get("sound_volume", 70))
+
+    box = Box(
+        t("cc_notifications.sound_box_title"),
+        icon="\uf028",
+        actions=[
+            StateBadge(s_on, t("cc_notifications.sound_on_badge"), t("cc_notifications.sound_off_badge"), on_tone="ok"),
+            ActionBtn(f"\uf04b {t('cc_notifications.sound_test_btn')}", "cc_notif:sound_test", tone="neutral"),
+        ],
+        highlighted=False,
+    )
+    en_on = SelectPill(f"\uf028 {t('common.on')}", "cc_notif:sound_en:1", selected=s_on)
+    en_off = SelectPill(f"\uf6a9 {t('common.off')}", "cc_notif:sound_en:0", selected=not s_on)
+    box.add_kv(t("cc_notifications.sound_alert_lbl"), f"{en_on} {en_off}", icon="\uf028")
+
+    p_pills = [
+        SelectPill(t(lk), f"cc_notif:sound_preset:{key}", selected=(s_preset == key))
+        for key, lk in _SOUND_PRESET_DEFS
+    ]
+    p_pills.append(SelectPill(t("cc_notifications.sound_p_custom"), "cc_notif:sound_pick_file", selected=(s_preset == "custom")))
+    box.add_kv(t("cc_notifications.sound_preset_lbl"), " ".join(p_pills), icon="\uf001")
+
+    if s_preset == "custom" or s_file:
+        _path, ok_f = resolve_notification_sound(rules, preset_override="custom")
+        disp = canvas.truncate_plain(s_file, 38) if s_file else "-"
+        file_mk = Txt(disp, role="val" if ok_f else "fault")
+        if s_file and not ok_f:
+            file_mk = f"{file_mk}  {Badge(t('cc_notifications.sound_missing_badge'), style='crit')}"
+        box.add_kv(
+            t("cc_notifications.sound_file_lbl"),
+            file_mk,
+            right_markup=ActionBtn(f"\u270e {t('cc_notifications.sound_browse_btn')}", "cc_notif:sound_pick_file", tone="neutral"),
+            icon="\uf1c7",
+        )
+
+    vol_sl = Slider(s_vol, "cc_notif:sound_vol", min_val=0, max_val=100, width=22, show_pct=True, step=5, enabled=s_on)
+    box.add_kv(t("cc_notifications.sound_volume_lbl"), vol_sl, icon="\uf027")
+    return box
+
+
+def _build_bar_indicator_box(rules: dict) -> Box:
+    mode = str(rules.get("bar_glow_mode", "glow")).lower()
+    dur = float(rules.get("bar_glow_duration", 2.4))
+    iv = float(rules.get("bar_glow_interval", 0.0))
+    is_glow = (mode == "glow")
+
+    if is_glow:
+        b_lbl = (
+            f"{t('cc_notifications.glow_badge_short')} · {format_glow_sec(dur)} / {format_glow_sec(iv)}"
+            if iv > dur
+            else f"{t('cc_notifications.glow_badge_short')} · {format_glow_sec(dur)}"
+        )
+    else:
+        b_lbl = t("cc_notifications.static_badge_short")
+
+    box = Box(
+        t("cc_notifications.bar_ind_title"),
+        icon="\uf0eb",
+        actions=[StateBadge(True, b_lbl, on_tone="ok")],
+        highlighted=False,
+    )
+    p_glow = SelectPill(f"\uf005 {t('cc_notifications.glow_mode_glow')}", "cc_notif:glow_mode:glow", selected=is_glow)
+    p_stat = SelectPill(f"\uf0eb {t('cc_notifications.glow_mode_static')}", "cc_notif:glow_mode:static", selected=not is_glow)
+    box.add_kv(t("cc_notifications.bar_ind_style_lbl"), f"{p_glow} {p_stat}", icon="\uf0eb")
+
+    if is_glow:
+        dur_custom = all(abs(dur - p) > 0.05 for p in _GLOW_DUR_PRESETS)
+        dur_pills = [
+            SelectPill(format_glow_sec(p), f"cc_notif:glow_dur:{p:g}", selected=(abs(dur - p) <= 0.05))
+            for p in _GLOW_DUR_PRESETS
+        ]
+        dur_pills.append(
+            InlineField(
+                "cc_notif_glow_dur",
+                "cc_notif:inline_glow_dur",
+                value=format_glow_sec(dur) if dur_custom else "",
+                empty_label=t("cc_notifications.popup_custom"),
+                placeholder="2.4",
+                width=6,
+                icon="\u270e",
+                tone="neutral",
+                selected=dur_custom,
+            )
+        )
+        box.add_kv(t("cc_notifications.glow_dur_lbl"), " ".join(dur_pills), icon="\uf252")
+
+        iv_custom = all(abs(iv - p) > 0.05 for p in _GLOW_INT_PRESETS)
+        iv_pills = [
+            SelectPill(
+                t("cc_notifications.glow_continuous") if p == 0.0 else format_glow_sec(p),
+                f"cc_notif:glow_int:{p:g}",
+                selected=(abs(iv - p) <= 0.05),
+            )
+            for p in _GLOW_INT_PRESETS
+        ]
+        iv_pills.append(
+            InlineField(
+                "cc_notif_glow_int",
+                "cc_notif:inline_glow_int",
+                value=format_glow_sec(iv) if iv_custom else "",
+                empty_label=t("cc_notifications.popup_custom"),
+                placeholder="10",
+                width=6,
+                icon="\u270e",
+                tone="neutral",
+                selected=iv_custom,
+            )
+        )
+        iv_note = Txt(t("cc_notifications.glow_eff_continuous"), role="schema") if (0.0 < iv <= dur) else ""
+        box.add_kv(t("cc_notifications.glow_int_lbl"), " ".join(iv_pills), right_markup=iv_note, icon="\uf01e")
+
     return box
 
 
@@ -301,6 +434,8 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
     cards = feedback_cards("notifications", "cc_notifications.status_title")
     cards.append(_build_delivery_box(rules, max_n, active, total))
     cards.append(_build_popup_box(rules))
+    cards.append(_build_sound_box(canvas, rules))
+    cards.append(_build_bar_indicator_box(rules))
     cards.append(_build_rules_box(cc_panel, canvas, rules, unique_apps))
     cards.append(_build_archive_box(canvas, rules, active, max_n))
     return cards
