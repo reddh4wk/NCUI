@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Microsoft Teams (Isolated)
+Comment=Run Microsoft Teams in an isolated Brave Wayland app window
+Exec=/usr/bin/w365 teams
+Icon=internet-chat
+Terminal=false
+StartupWMClass=w365-teams
+Categories=Network;Chat;

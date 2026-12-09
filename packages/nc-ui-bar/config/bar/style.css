@@ -1,0 +1,328 @@
+* {
+    font-family: 'Courier', 'DejaVu Sans Mono', 'Liberation Mono', monospace, 'Symbols Nerd Font';
+    font-size: 13px;
+    font-weight: 600;
+}
+
+window#nc-bar {
+    background-color: rgba(8, 10, 9, 0.60);
+    border-radius: 50px;
+    color: #e0dce8;
+    transition: background-color 0.16s ease, color 0.16s ease, border-radius 0.16s ease;
+}
+
+tooltip {
+    opacity: 0;
+    background: transparent;
+    border: none;
+    padding: 0;
+    margin: 0;
+    min-width: 0;
+    min-height: 0;
+}
+
+@keyframes nc-glow-pulse {
+    0% {
+        background-color: rgba(23, 20, 29, 0.62);
+        background-image: radial-gradient(ellipse closest-side at center, rgba(255, 184, 0, 0.0) 0%, rgba(255, 184, 0, 0.0) 65%, rgba(255, 184, 0, 0.0) 100%);
+        box-shadow:
+            0 0 0 0 rgba(255, 184, 0, 0.0),
+            inset 0 0 0 0 rgba(255, 184, 0, 0.0);
+        text-shadow: 0 0 0 rgba(255, 184, 0, 0.0);
+    }
+
+    50% {
+        background-color: rgba(255, 184, 0, 0.58);
+        background-image: radial-gradient(ellipse closest-side at center, rgba(255, 184, 0, 0.90) 0%, rgba(255, 184, 0, 0.50) 65%, rgba(255, 184, 0, 0.12) 100%);
+        box-shadow:
+            0 0 2px 0 rgba(255, 184, 0, 0.70),
+            inset 0 0 8px 0 rgba(255, 184, 0, 0.78);
+        text-shadow: 0 0 8px rgba(255, 184, 0, 1.0);
+    }
+
+    100% {
+        background-color: rgba(23, 20, 29, 0.62);
+        background-image: radial-gradient(ellipse closest-side at center, rgba(255, 184, 0, 0.0) 0%, rgba(255, 184, 0, 0.0) 65%, rgba(255, 184, 0, 0.0) 100%);
+        box-shadow:
+            0 0 0 0 rgba(255, 184, 0, 0.0),
+            inset 0 0 0 0 rgba(255, 184, 0, 0.0);
+        text-shadow: 0 0 0 rgba(255, 184, 0, 0.0);
+    }
+}
+
+#workspaces {
+    background-color: rgba(23, 20, 29, 0.85);
+    border-radius: 999px;
+    padding: 2px 6px;
+    margin: 4px 4px;
+}
+
+#workspaces button {
+    border-radius: 999px;
+    background-clip: padding-box;
+    background-image: none;
+    background-color: transparent;
+    border: none;
+    outline: none;
+    min-width: 18px;
+    min-height: 18px;
+    padding: 2px 6px;
+    margin: 3px 4px;
+    color: #9a94ab;
+    transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+#workspaces button.ws-single {
+    padding: 2px 10px;
+}
+
+#workspaces.ws-single-mode {
+    background-color: transparent;
+    padding: 0;
+    margin: 0;
+    border-radius: 0;
+}
+
+#workspaces.ws-single-mode button.ws-single {
+    margin: 3px 4px;
+    padding: 0 14px;
+    min-height: 0;
+}
+
+#workspaces button:hover {
+    background-image: none;
+    background-color: rgba(55, 50, 50, 0.71);
+    color: #f7f5fa;
+    box-shadow: inset 0 0 0 1px rgba(255, 234, 178, 0.11);
+}
+
+#clock,
+#cpu,
+#memory,
+.module-nc {
+    padding: 0 16px;
+    margin: 3px 4px;
+    border-radius: 50px;
+    color: #e0dce8;
+    font-weight: 600;
+    background-image: none;
+    background-color: rgba(23, 20, 29, 0.62);
+    transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+#clock:hover,
+#cpu:hover,
+#memory:hover,
+.module-nc:hover,
+widget>box:hover>#clock,
+widget>box:hover>#cpu,
+widget>box:hover>#memory,
+widget>box:hover>.module-nc {
+    background-image: none;
+    background-color: rgba(55, 50, 50, 0.71);
+    color: #f7f5fa;
+    box-shadow: inset 0 0 0 1px rgba(255, 234, 178, 0.11);
+}
+
+#window {
+    color: #e0dce8;
+    font-weight: 600;
+    padding: 0 16px;
+    margin: 3px 4px;
+    border-radius: 50px;
+}
+
+#wireplumber.muted {
+    color: #ff1e38;
+    background-color: rgba(255, 30, 56, 0.15);
+}
+
+#tray,
+#tray * {
+    padding: 0;
+    margin: 0;
+    min-width: 0;
+    min-height: 0;
+    border: none;
+    background: transparent;
+    box-shadow: none;
+    opacity: 0;
+}
+
+#custom-calendar {
+    margin: 3px 10px;
+}
+
+#custom-nc-spacer-l,
+#custom-nc-spacer-r {
+    padding: 0;
+    margin: 0;
+    min-width: 0;
+    font-size: 1px;
+    color: transparent;
+    background: transparent;
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+#workspaces button.active,
+#workspaces button.focused {
+    background-clip: padding-box;
+    color: #f7f5fa;
+    background-color: rgba(255, 184, 0, 0.58);
+    background-image: radial-gradient(ellipse closest-side at center, rgba(255, 184, 0, 0.90) 0%, rgba(255, 184, 0, 0.52) 65%, rgba(255, 184, 0, 0.14) 100%);
+    box-shadow:
+        0 0 2px 0 rgba(255, 184, 0, 0.70), inset 0 0 8px 0 rgba(255, 184, 0, 0.75);
+    text-shadow: 0 0 8px rgba(255, 184, 0, 1.0);
+}
+
+.nc-glow,
+.module-nc.nc-glow,
+#custom-notifications.nc-glow,
+.module-nc-alert,
+#custom-notifications.module-nc-alert {
+    background-clip: padding-box;
+    color: #f7f5fa;
+    background-color: rgba(255, 184, 0, 0.45);
+    background-image: radial-gradient(ellipse closest-side at center, rgba(255, 184, 0, 0.78) 0%, rgba(255, 184, 0, 0.38) 65%, rgba(255, 184, 0, 0.10) 100%);
+    box-shadow: 0 0 2px 0 rgba(255, 184, 0, 0.60), inset 0 0 6px 0 rgba(255, 184, 0, 0.65);
+    text-shadow: 0 0 8px rgba(255, 184, 0, 0.95);
+    animation-name: nc-glow-pulse;
+    animation-duration: 2.4s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+}
+
+.nc-glow-static,
+.module-nc.nc-glow-static {
+    background-clip: padding-box;
+    color: #f7f5fa;
+    background-color: rgba(255, 184, 0, 0.42);
+    background-image: radial-gradient(ellipse closest-side at center, rgba(255, 184, 0, 0.72) 0%, rgba(255, 184, 0, 0.34) 65%, rgba(255, 184, 0, 0.10) 100%);
+    box-shadow: 0 0 2px 0 rgba(255, 184, 0, 0.55), inset 0 0 6px 0 rgba(255, 184, 0, 0.60);
+    text-shadow: 0 0 6px rgba(255, 184, 0, 0.85);
+}
+
+.nc-glow-subtle,
+.module-nc.nc-glow-subtle {
+    background-clip: padding-box;
+    color: #f7f5fa;
+    background-color: rgba(255, 184, 0, 0.16);
+    background-image: none;
+    box-shadow: inset 0 0 0 1px rgba(255, 184, 0, 0.48), inset 0 0 4px 0 rgba(255, 184, 0, 0.25);
+}
+
+.module-nc-media,
+#custom-media {
+    color: #e0dce8;
+    background: transparent;
+    background-color: transparent;
+    box-shadow: none;
+    font-weight: 600;
+    padding: 0 16px;
+    margin: 3px 4px;
+}
+
+@keyframes nc-glow-crit {
+    0% {
+        background-color: rgba(23, 20, 29, 0.62);
+        background-image: radial-gradient(ellipse closest-side at center, rgba(255, 30, 56, 0.0) 0%, rgba(255, 30, 56, 0.0) 65%, rgba(255, 30, 56, 0.0) 100%);
+        box-shadow: 0 0 0 0 rgba(255, 30, 56, 0.0), inset 0 0 0 0 rgba(255, 30, 56, 0.0);
+        text-shadow: 0 0 0 rgba(255, 30, 56, 0.0);
+    }
+
+    50% {
+        background-color: rgba(255, 30, 56, 0.28);
+        background-image: radial-gradient(ellipse closest-side at center, rgba(255, 30, 56, 0.48) 0%, rgba(255, 30, 56, 0.18) 65%, rgba(255, 30, 56, 0.0) 100%);
+        box-shadow:
+            0 0 2.5px 0 rgba(255, 30, 56, 0.50),
+            inset 0 0 5px 0 rgba(255, 30, 56, 0.50);
+        text-shadow: 0 0 6px rgba(255, 30, 56, 0.90);
+    }
+
+    100% {
+        background-color: rgba(23, 20, 29, 0.62);
+        background-image: radial-gradient(ellipse closest-side at center, rgba(255, 30, 56, 0.0) 0%, rgba(255, 30, 56, 0.0) 65%, rgba(255, 30, 56, 0.0) 100%);
+        box-shadow: 0 0 0 0 rgba(255, 30, 56, 0.0), inset 0 0 0 0 rgba(255, 30, 56, 0.0);
+        text-shadow: 0 0 0 rgba(255, 30, 56, 0.0);
+    }
+}
+
+#custom-ups.online {
+    color: #00e65c;
+}
+
+#custom-ups.on-battery {
+    color: #ff7b1c;
+    background-color: rgba(255, 123, 28, 0.18);
+    box-shadow: inset 0 0 4px rgba(255, 123, 28, 0.45);
+}
+
+.nc-glow-crit,
+.module-nc.nc-glow-crit,
+#custom-cpu.nc-glow-crit,
+#custom-ram.nc-glow-crit,
+#custom-gpu.nc-glow-crit,
+#custom-ups.low-battery {
+    color: #f7f5fa;
+    background-color: rgba(255, 30, 56, 0.24);
+    background-image: radial-gradient(ellipse closest-side at center, rgba(255, 30, 56, 0.42) 0%, rgba(255, 30, 56, 0.16) 65%, rgba(255, 30, 56, 0.0) 100%);
+    box-shadow: 0 0 2.5px 0 rgba(255, 30, 56, 0.45), inset 0 0 5px 0 rgba(255, 30, 56, 0.45);
+    text-shadow: 0 0 6px rgba(255, 30, 56, 0.85);
+    animation-name: nc-glow-crit;
+    animation-duration: 1.8s;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+}
+
+.nc-glow-crit-static,
+.module-nc.nc-glow-crit-static {
+    background-clip: padding-box;
+    color: #f7f5fa;
+    background-color: rgba(255, 30, 56, 0.28);
+    background-image: radial-gradient(ellipse closest-side at center, rgba(255, 30, 56, 0.44) 0%, rgba(255, 30, 56, 0.18) 65%, rgba(255, 30, 56, 0.0) 100%);
+    box-shadow: 0 0 2px 0 rgba(255, 30, 56, 0.45), inset 0 0 5px 0 rgba(255, 30, 56, 0.48);
+    text-shadow: 0 0 6px rgba(255, 30, 56, 0.85);
+}
+
+#custom-ups.offline {
+    color: #ff1e38;
+    background-color: rgba(255, 30, 56, 0.14);
+}
+
+#custom-printers.printing {
+    color: #ffb800;
+}
+
+#custom-disk_sync.flushing {
+    background-color: rgba(255, 184, 0, 0.14);
+    box-shadow: inset 0 0 0 1px rgba(255, 184, 0, 0.34);
+}
+
+#custom-disk_sync.sync-wait {
+    background-color: rgba(255, 184, 0, 0.22);
+    box-shadow: inset 0 0 0 1px rgba(255, 184, 0, 0.56);
+}
+
+#custom-printers.warn {
+    color: #ff7b1c;
+    background-color: rgba(255, 123, 28, 0.18);
+    box-shadow: inset 0 0 4px rgba(255, 123, 28, 0.45);
+}
+
+#custom-printers.crit,
+#custom-printers.offline {
+    color: #ff1e38;
+    background-color: rgba(255, 30, 56, 0.14);
+}
+
+.module-nc-empty,
+.module-nc.module-nc-empty,
+.module-nc-media-empty,
+#custom-media.module-nc-media-empty,
+.module-nc.empty {
+    padding: 0;
+    margin: 0;
+    min-width: 0;
+}

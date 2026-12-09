@@ -1,0 +1,139 @@
+# NC-UI Catalogo Descrizioni Azioni — Italiano (Strumenti & Utility)
+# Copre: cc_windows_w365.py, cc_engine_windows.py, plugin_w365.py
+
+["cc_w365:connect"]
+title = "Connetti a Windows 365"
+short = "Avvia FreeRDP 3 con la topologia monitor attiva (nella sessione Niri o nella TTY dedicata) e ottimizzazione Teams VDI."
+
+["w365:connect"]
+title = "Connetti a Windows 365"
+short = "Avvia FreeRDP 3 con la topologia monitor configurata e Teams VDI."
+
+["cc_w365:reconnect"]
+title = "Riconnetti Windows 365"
+short = "Termina la sessione FreeRDP/TTY attiva e avvia subito una nuova connessione con le impostazioni correnti."
+
+["w365:reconnect"]
+title = "Riconnetti Windows 365"
+short = "Riavvia la sessione Windows 365 applicando le impostazioni correnti."
+
+["cc_w365:disconnect"]
+title = "Disconnetti Windows 365"
+short = "Chiude i processi `sdl-freerdp3`/`xfreerdp3` attivi e arresta `nc-w365-tty.service` se avviato su TTY dedicata."
+
+["w365:disconnect"]
+title = "Disconnetti Windows 365"
+short = "Termina la sessione RDP Windows 365 attiva."
+
+["cc_w365:switch_tty"]
+title = "Passa alla TTY Windows 365"
+short = "Attiva la console virtuale dedicata in cui gira Windows 365 (`Ctrl+Alt+F<N>` riporta subito a NC-UI)."
+
+["w365:switch_tty"]
+title = "Passa alla TTY Windows 365"
+short = "Porta in primo piano la TTY isolata con Windows 365."
+
+["cc_w365:auth_tty"]
+title = "Autorizza Helper TTY Dedicata"
+short = "Installa `/usr/lib/ncui/sbin/nc-w365-tty` di proprietà root e la regola granulare `/etc/sudoers.d/ncui-w365_tty`."
+
+["cc_w365:teams"]
+title = "Apri Microsoft Teams Isolato"
+short = "Avvia Microsoft Teams Web in un profilo Brave Wayland separato (`~/.local/share/w365/brave-teams`)."
+
+["w365:teams"]
+title = "Apri Microsoft Teams Isolato"
+short = "Apre Microsoft Teams nella finestra Brave Wayland dedicata."
+
+["cc_w365:logout"]
+title = "Logout SSO & Pulizia Token"
+short = "Cancella i refresh token Microsoft Entra e i cookie WebKit persistenti per ripetere il login al prossimo avvio."
+
+["w365:logout"]
+title = "Logout SSO & Pulizia Token"
+short = "Cancella token OAuth Entra ID e sessione WebKit salvata."
+
+["cc_w365:mode:map"]
+title = "Modalità Mappa Monitor / Multimonitor"
+short = "Usa `sdl-freerdp3` con `libw365_multimon_fix.so` per esporre monitor fisici e split virtuali ultrawide direttamente a Windows."
+
+["cc_w365:mode:tiled"]
+title = "Modalità Finestra Tiled Niri"
+short = "Usa `xfreerdp3` in una normale finestra Niri ridimensionabile dinamicamente invece del fullscreen multi-monitor."
+
+["cc_w365:tty_en:0"]
+title = "Avvia nello Spazio Niri Corrente"
+short = "Esegue Windows 365 all'interno del desktop Wayland NC-UI condividendo i workspace con le finestre Linux."
+
+["cc_w365:tty_en:1"]
+title = "Avvia Multi-Monitor su TTY Dedicata"
+short = "Avvia un compositor Niri isolato su una console virtuale libera (`tty2`..`tty6`) mantenendo Linux e Windows completamente separati."
+verbose = "Pre-autentica il token Microsoft Entra nella sessione grafica attiva, avvia `niri` minimale sulla TTY scelta tramite `nc-w365-tty` (`systemd-run`) e torna automaticamente alla TTY di NC-UI alla disconnessione."
+
+["cc_w365:tty_num:*"]
+title = "Scegli TTY Dedicata"
+short = "Seleziona su quale console virtuale libera avviare Windows 365. La TTY di NC-UI e quelle già occupate non sono selezionabili."
+
+["cc_w365:sel:*"]
+title = "Seleziona Monitor o Slice"
+short = "Seleziona un monitor fisico o uno split virtuale sulla mappa per configurarne inclusione, divisione o ruolo primario."
+
+["cc_w365:out_en:*"]
+title = "Includi / Escludi Monitor da RDP"
+short = "Include o esclude questo monitor fisico dal layout multi-monitor di Windows 365."
+
+["cc_w365:split:*"]
+title = "Split Virtuale Ultrawide"
+short = "Suddivide monitor ultrawide in 2 o 3 monitor virtuali visti da Windows mantenendo un'unica superficie Wayland."
+
+["cc_w365:primary:*"]
+title = "Imposta Monitor Primario Windows"
+short = "Imposta il monitor o slice selezionato come Primario (`★`) all'origine `(0, 0)` per barra delle applicazioni e finestre."
+
+["cc_w365:winsize*"]
+title = "Dimensione Finestra Niri"
+short = "Sceglie una dimensione predefinita o personalizzata (`LxA`) per la modalità Finestra Niri."
+
+["cc_w365:teams_mode:*"]
+title = "Ottimizzazione Teams VDI"
+short = "Configura la redirezione WebRTC `/dvc:teams-redir` (`Audio`, `Audio + Video` o `Off`)."
+
+["cc_w365:codec:*"]
+title = "Codec Video RDP"
+short = "Alterna tra `AVC420` (più veloce) e `AVC444` (testo e chroma 4:4:4 nitidi)."
+
+["cc_w365:scale:*"]
+title = "Scala Desktop DPI"
+short = "Imposta il fattore `/scale-desktop` (`100%`–`200%`) inviato a Windows 365."
+
+["cc_w365:mic:*"]
+title = "Redirezione Microfono Locale"
+short = "Abilita o disabilita l'inoltro del microfono `/microphone:sys:pulse` dentro Windows 365."
+
+["cc_w365:share*"]
+title = "Cartella Linux Condivisa"
+short = "Espone `~/Downloads` (o una cartella scelta) su `\\\\tsclient\\<nome>` se consentito dalle policy GPO aziendali."
+
+["cc_w365:sec:*"]
+title = "Protocollo Sicurezza RDP"
+short = "Seleziona rilevamento `Auto` dal file `.rdp`, forzatura `Entra AAD` (`/sec:aad`) oppure `NLA` (`/sec:nla`)."
+
+["cc_w365:auth_persist:*"]
+title = "Persistenza Login & MFA"
+short = "Sceglie quanto conservare token Entra ID e cookie SSO: `A scadenza`, `24h`, `Al riavvio` (RAM), oppure `Ogni sessione` (richiede una sola volta per avvio W365, mai due volte di fila; nel limite delle policy aziendali)."
+
+["w365:auth_persist:*"]
+title = "Persistenza Login & MFA"
+short = "Sceglie quanto conservare token Entra ID e cookie SSO (`A scadenza`, `24h`, `Al riavvio` o `Ogni sessione` — una sola volta per avvio)."
+
+["cc_w365:target*"]
+title = "Filtro Cloud PC Target"
+short = "Indice o sottostringa opzionale per selezionare automaticamente una specifica risorsa dal feed Windows 365 / AVD."
+
+["cc_w365:tenant*"]
+title = "Tenant Microsoft Entra"
+short = "Specifica il tenant OAuth (`organizations` di default, oppure dominio/ID tenant aziendale)."
+
+["cc_w365:copy_bridge"]
+title = "Copia Comando Link-Bridge Teams"
+short = "Copia negli appunti il comando PowerShell (`\\\\tsclient\\bridge\\setup-teams-bridge.ps1`) per instradare i link `msteams://` verso Brave Linux."

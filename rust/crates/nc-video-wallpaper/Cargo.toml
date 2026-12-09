@@ -1,0 +1,13 @@
+[package]
+name = "nc-video-wallpaper"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+libc.workspace = true
+nc-common = { path = "../nc-common" }
+regex-lite.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+pkg-config.workspace = true

@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""Static AST/i18n/Golden-Standard audit gate for NC-UI."""
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import os
+import py_compile
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCALES_DIR = ROOT / "packages/nc-ui-core/locales"
+BAR_CFG_FILE = ROOT / "packages/nc-ui-bar/config/bar/config.jsonc"
+BAR_CSS_FILE = ROOT / "packages/nc-ui-bar/config/bar/style.css"
+
+RAW_SPAN_RE = re.compile(r"""<span\b[^>]*\bcolor\s*=\s*['"]#[0-9a-fA-F]{3,8}['"]""")
+BAR_PILL_FORBIDDEN_SPAN_RE = re.compile(
+    r"""<span\b[^>]*\b(?:color|foreground|font_family|rise|baseline_shift)\s*=""",
+    re.IGNORECASE,
+)
+PLUGIN_MOD_ID_RE = re.compile(r"^custom/[a-z0-9_]{1,15}$")
+JSONC_COMMENT_RE = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.DOTALL)
+STATIC_BRACKETS_RE = re.compile(r"^\[.*\]$")
+
+FORBIDDEN_BTN_TONES = frozenset({"intent", "select", "accent", "info"})
+FORBIDDEN_BADGE_STYLES = frozenset({"intent", "select", "info"})
+FORBIDDEN_STATE_TONES = frozenset({"intent", "select"})
+
+
+def _flatten_toml(data: dict, prefix: str = "") -> set[str]:
+    out: set[str] = set()
+    for k, v in data.items():
+        full = f"{prefix}.{k}" if prefix else k
+        if isinstance(v, dict):
+            out |= _flatten_toml(v, full)
+        else:
+            out.add(full)
+    return out
+
+
+def _load_locales() -> tuple[set[str], set[str]]:
+    en_keys = _flatten_toml(tomllib.loads((LOCALES_DIR / "en.toml").read_text(encoding="utf-8")))
+    it_keys = _flatten_toml(tomllib.loads((LOCALES_DIR / "it.toml").read_text(encoding="utf-8")))
+    return en_keys, it_keys
+
+
+def _call_name(node: ast.Call) -> str:
+    if isinstance(node.func, ast.Name):
+        return node.func.id
+    if isinstance(node.func, ast.Attribute):
+        return node.func.attr
+    return ""
+
+
+def _const_str(node: ast.AST | None) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _const_int(node: ast.AST | None) -> int | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+        return node.value
+    return None
+
+
+def _kw_arg(call: ast.Call, name: str, pos: int | None = None) -> ast.AST | None:
+    for kw in call.keywords:
+        if kw.arg == name:
+            return kw.value
+    if pos is not None and pos < len(call.args):
+        return call.args[pos]
+    return None
+
+
+def _is_lang_ternary(node: ast.IfExp) -> bool:
+    test = node.test
+    if isinstance(test, ast.Name) and test.id == "is_it":
+        return True
+    if isinstance(test, ast.Compare) and isinstance(test.left, ast.Call):
+        if _call_name(test.left) == "get_active_language":
+            return True
+    return False
+
+
+class _PanelAuditor(ast.NodeVisitor):
+    def __init__(self, rel: str, en_keys: set[str], it_keys: set[str], is_panel: bool) -> None:
+        self.rel = rel
+        self.en_keys = en_keys
+        self.it_keys = it_keys
+        self.is_panel = is_panel
+        self.errors: list[str] = []
+        self._fn_stack: list[str] = []
+        self._cls_stack: list[str] = []
+
+    def _err(self, line: int, rule: str, msg: str) -> None:
+        self.errors.append(f"{self.rel}:{line} [{rule}] {msg}")
+
+    def _in_bar_pill(self) -> bool:
+        return "get_bar_pill" in self._fn_stack
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._cls_stack.append(node.name)
+        self.generic_visit(node)
+        self._cls_stack.pop()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._fn_stack.append(node.name)
+        self.generic_visit(node)
+        self._fn_stack.pop()
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_IfExp(self, node: ast.IfExp) -> None:
+        if _is_lang_ternary(node):
+            self._err(node.lineno, "i18n", "forbidden inline language ternary; use t('section.key')")
+        self.generic_visit(node)
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if any(isinstance(t, ast.Name) and t.id == "PLUGIN_META" for t in node.targets):
+            try:
+                meta = ast.literal_eval(node.value)
+            except Exception:
+                meta = None
+            if not isinstance(meta, dict):
+                self._err(node.lineno, "BAR_STANDARD", "PLUGIN_META must be a static dict literal")
+            else:
+                mod_id = str(meta.get("module_id") or "")
+                if not PLUGIN_MOD_ID_RE.fullmatch(mod_id):
+                    self._err(node.lineno, "BAR_STANDARD", f"PLUGIN_META['module_id'] '{mod_id}' must match custom/[a-z0-9_]{{1,15}}")
+                if not str(meta.get("icon") or "").strip():
+                    self._err(node.lineno, "BAR_STANDARD", "PLUGIN_META['icon'] must be a non-empty Nerd Font glyph")
+                bar_d = meta.get("bar")
+                if bar_d is not None:
+                    if not isinstance(bar_d, dict):
+                        self._err(node.lineno, "BAR_STANDARD", "PLUGIN_META['bar'] must be a dict")
+                    else:
+                        cls_val = bar_d.get("class")
+                        cls_tokens = cls_val.split() if isinstance(cls_val, str) else (list(cls_val) if isinstance(cls_val, list) else [])
+                        if "module-nc" not in cls_tokens and "module-nc-media" not in cls_tokens:
+                            self._err(node.lineno, "BAR_STANDARD", "PLUGIN_META['bar']['class'] must include 'module-nc'")
+        self.generic_visit(node)
+
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if isinstance(node.value, str):
+            if self._in_bar_pill():
+                if BAR_PILL_FORBIDDEN_SPAN_RE.search(node.value):
+                    self._err(
+                        node.lineno,
+                        "BAR_STANDARD",
+                        "forbidden inline color/font_family/rise span in get_bar_pill(); use .module-nc CSS classes or <span alpha='...%'>",
+                    )
+            elif self.is_panel and RAW_SPAN_RE.search(node.value):
+                self._err(node.lineno, "GOLDEN_STANDARD", "hardcoded <span color='#...'>; use ui/kit.py helpers")
+
+    def visit_Call(self, node: ast.Call) -> None:
+        name = _call_name(node)
+
+        if name == "t" and node.args:
+            key = _const_str(node.args[0])
+            if key is not None:
+                if key not in self.en_keys:
+                    self._err(node.lineno, "i18n:EN", f"missing key '{key}' in locales/en.toml")
+                if key not in self.it_keys:
+                    self._err(node.lineno, "i18n:IT", f"missing key '{key}' in locales/it.toml")
+
+        if (
+            self.rel == "packages/nc-ui-bar/bar/modules.py"
+            and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "Gtk"
+        ):
+            if node.func.attr == "Label":
+                self._err(
+                    node.lineno,
+                    "BAR_CENTERING",
+                    "use BarPillLabel instead of raw Gtk.Label so bar modules stay vertically centered",
+                )
+            elif node.func.attr == "Button" and (
+                node.args or any(kw.arg == "label" for kw in node.keywords)
+            ):
+                self._err(
+                    node.lineno,
+                    "BAR_CENTERING",
+                    "construct Gtk.Button() and add a BarPillLabel child instead of Gtk.Button(label=...)",
+                )
+
+        if self._in_bar_pill() and name == "Txt":
+            self._err(
+                node.lineno,
+                "BAR_STANDARD",
+                "do not call Txt() inside get_bar_pill(); emit plain text so CSS bar_fg, :hover, and solid kbd-focus control color",
+            )
+
+        if self.is_panel:
+            if name == "ActionBtn":
+                active_node = _kw_arg(node, "active", pos=3)
+                if isinstance(active_node, ast.Constant) and active_node.value is True:
+                    self._err(node.lineno, "GOLDEN_STANDARD", "ActionBtn(..., active=True) is forbidden at rest")
+                tone = _const_str(_kw_arg(node, "tone", pos=2))
+                if tone and tone in FORBIDDEN_BTN_TONES:
+                    self._err(node.lineno, "GOLDEN_STANDARD", f"ActionBtn(tone='{tone}') violates Cyan purity")
+
+            elif name == "StateBadge":
+                on_tone = _const_str(_kw_arg(node, "on_tone", pos=3))
+                if on_tone and on_tone in FORBIDDEN_STATE_TONES:
+                    self._err(node.lineno, "GOLDEN_STANDARD", f"StateBadge(on_tone='{on_tone}') violates Cyan purity")
+
+            elif name == "Badge":
+                style = _const_str(_kw_arg(node, "style", pos=1))
+                if style and style in FORBIDDEN_BADGE_STYLES:
+                    self._err(node.lineno, "GOLDEN_STANDARD", f"Badge(style='{style}') violates Cyan purity")
+                txt = _const_str(_kw_arg(node, "text", pos=0))
+                if txt and STATIC_BRACKETS_RE.match(txt.strip()):
+                    self._err(node.lineno, "GOLDEN_STANDARD", f"Badge('{txt}') must not wrap static text in [...]")
+
+            elif name == "Txt":
+                txt = _const_str(_kw_arg(node, "text", pos=0))
+                role = _const_str(_kw_arg(node, "role", pos=1))
+                bg_node = _kw_arg(node, "bg", pos=2)
+                is_cal_cell = (
+                    role in ("intent", "sel")
+                    and isinstance(bg_node, ast.Constant)
+                    and bg_node.value is True
+                    and txt is not None
+                    and len(txt.strip()) <= 6
+                )
+                if txt and not is_cal_cell and STATIC_BRACKETS_RE.match(txt.strip()):
+                    self._err(node.lineno, "GOLDEN_STANDARD", f"Txt('{txt}') must not wrap static text in [...]")
+
+            if name in ("ActionBtn", "SelectPill", "Badge", "StateBadge"):
+                mc = _const_int(_kw_arg(node, "min_chars"))
+                if mc is not None and mc > 24:
+                    self._err(node.lineno, "GOLDEN_STANDARD", f"{name}(min_chars={mc}) exceeds tight column cap (<=24)")
+
+        self.generic_visit(node)
+
+
+def _is_panel_file(path: Path) -> bool:
+    if path.name.startswith("cc_engine_"):
+        return False
+    return path.name.startswith(("cc_", "plugin_")) or path.parent.name == "panels"
+
+
+def audit_file(path: Path, en_keys: set[str], it_keys: set[str]) -> list[str]:
+    rel = str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
+    try:
+        py_compile.compile(str(path), doraise=True)
+    except py_compile.PyCompileError as exc:
+        return [f"{rel}:1 [SYNTAX] {exc.msg}"]
+
+    src = path.read_text(encoding="utf-8")
+    try:
+        tree = ast.parse(src, filename=str(path))
+    except SyntaxError as exc:
+        return [f"{rel}:{exc.lineno or 1} [SYNTAX] {exc.msg}"]
+
+    auditor = _PanelAuditor(rel, en_keys, it_keys, is_panel=_is_panel_file(path))
+    auditor.visit(tree)
+
+    # Python 3.11 compatibility check (Debian 12 Bookworm / LTS distros)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            for val in node.values:
+                if isinstance(val, ast.FormattedValue):
+                    seg = ast.get_source_segment(src, val)
+                    if seg and "\\" in seg:
+                        auditor.errors.append(
+                            f"{rel}:{val.lineno} [PY311] backslash inside f-string expression breaks Python 3.11"
+                        )
+        elif hasattr(ast, "TypeAlias") and isinstance(node, ast.TypeAlias):
+            auditor.errors.append(f"{rel}:{node.lineno} [PY311] PEP 695 `type` statement breaks Python 3.11")
+
+    return auditor.errors
+
+
+def audit_bar_assets() -> list[str]:
+    errs: list[str] = []
+    if BAR_CFG_FILE.is_file():
+        rel_cfg = str(BAR_CFG_FILE.relative_to(ROOT))
+        try:
+            raw = JSONC_COMMENT_RE.sub(lambda m: m.group(1) or "", BAR_CFG_FILE.read_text(encoding="utf-8"))
+            cfg = json.loads(raw)
+            for k, v in cfg.items():
+                if k.startswith("custom/") and k not in ("custom/nc-spacer-l", "custom/nc-spacer-r") and isinstance(v, dict):
+                    cls_val = v.get("class")
+                    tokens = cls_val.split() if isinstance(cls_val, str) else (list(cls_val) if isinstance(cls_val, list) else [])
+                    want = "module-nc-media" if k == "custom/media" else "module-nc"
+                    if want not in tokens:
+                        errs.append(f"{rel_cfg}:1 [BAR_STANDARD] '{k}' must declare \"class\": \"{want}\"")
+        except Exception as exc:
+            errs.append(f"{rel_cfg}:1 [BAR_STANDARD] invalid JSONC: {exc}")
+
+    if BAR_CSS_FILE.is_file():
+        rel_css = str(BAR_CSS_FILE.relative_to(ROOT))
+        css_lines = BAR_CSS_FILE.read_text(encoding="utf-8").splitlines()
+        allowed_custom_bare = {"#custom-calendar", "#custom-media", "#custom-nc-spacer-l", "#custom-nc-spacer-r"}
+        for lineno, ln in enumerate(css_lines, start=1):
+            for m in re.finditer(r"#custom-[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+|:hover)?", ln):
+                tok = m.group(0)
+                if "." in tok:
+                    continue
+                base_tok = tok.split(":", 1)[0]
+                if base_tok not in allowed_custom_bare:
+                    errs.append(
+                        f"{rel_css}:{lineno} [BAR_STANDARD] forbidden per-module selector '{tok}'; style bar pills uniformly via .module-nc"
+                    )
+    return errs
+
+
+def audit_rust_workspace() -> list[str]:
+    manifest = ROOT / "rust" / "Cargo.toml"
+    if not manifest.is_file() or not shutil.which("cargo"):
+        return []
+    cache_home = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    env = os.environ.copy()
+    env.setdefault("CARGO_TARGET_DIR", str(cache_home / "ncui-rust-target"))
+    env.setdefault("TMPDIR", str(cache_home / "ncui-tmp"))
+    Path(env["CARGO_TARGET_DIR"]).mkdir(parents=True, exist_ok=True)
+    Path(env["TMPDIR"]).mkdir(parents=True, exist_ok=True)
+    res = subprocess.run(
+        [
+            "cargo", "clippy", "--offline", "--quiet",
+            "--manifest-path", str(manifest),
+            "--workspace", "--all-targets", "--", "-D", "warnings",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "cargo clippy failed").strip()
+        return [f"rust/Cargo.toml:1 [RUST_CLIPPY] {detail}"]
+    return []
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Static AST/i18n/Golden-Standard audit gate for NC-UI.")
+    parser.add_argument("files", nargs="*", help="Python/Rust files to audit (default: all packages/**/panels/*.py)")
+    parser.add_argument("--all", action="store_true", help="Audit all Python files under packages/ and Rust workspace")
+    parser.add_argument("--check-locales", action="store_true", help="Also report key mismatches between en.toml and it.toml")
+    args = parser.parse_args(argv)
+
+    en_keys, it_keys = _load_locales()
+    errors: list[str] = []
+
+    if args.check_locales:
+        for k in sorted(en_keys - it_keys):
+            errors.append(f"packages/nc-ui-core/locales/it.toml:1 [i18n:DIFF] missing key '{k}' (present in en.toml)")
+        for k in sorted(it_keys - en_keys):
+            errors.append(f"packages/nc-ui-core/locales/en.toml:1 [i18n:DIFF] missing key '{k}' (present in it.toml)")
+
+    if args.files:
+        targets = [Path(f).resolve() if not Path(f).is_absolute() else Path(f) for f in args.files]
+    elif args.all:
+        targets = sorted(ROOT.glob("packages/**/*.py"))
+    else:
+        targets = sorted(ROOT.glob("packages/**/panels/*.py"))
+
+    audited = 0
+    has_rust = False
+    for target in targets:
+        if target.is_file() and target.suffix == ".rs":
+            has_rust = True
+            audited += 1
+            continue
+        if not target.is_file() or target.suffix != ".py":
+            continue
+        audited += 1
+        errors.extend(audit_file(target, en_keys, it_keys))
+
+    if not args.files:
+        errors.extend(audit_bar_assets())
+    if args.all or has_rust:
+        errors.extend(audit_rust_workspace())
+
+    if errors:
+        print("\n".join(errors))
+        print(f"\nFAILED: {len(errors)} issue(s) across {audited} file(s).", file=sys.stderr)
+        return 1
+
+    print(f"OK: audited {audited} file(s) (py_compile + i18n en/it + Golden Standard AST checks).")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

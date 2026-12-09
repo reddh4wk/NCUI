@@ -1,0 +1,183 @@
+# Catalogo Aiuto Azioni NC-UI — Extra Inattività/Risveglio & UPS NUT (IT)
+
+# ==============================================================================
+# ENERGIA -> INATTIVITÀ, BLOCCO, DPMS & SOSPENSIONE (`panels/cc_power_idle.py`)
+# ==============================================================================
+["cc_pwr:dim_idle:1"]
+title = "Attiva Attenuazione Schermo in Inattività"
+short = "Abbassa la luminosità al 10% (`brightnessctl -s set 10%`) prima del blocco schermo e la ripristina al risveglio."
+verbose = "Calcola il timer a metà del timeout di auto-blocco (minimo 60s, oppure 150s se il blocco è disattivato) e rigenera la configurazione di `swayidle` o `~/.config/hypr/hypridle.conf`."
+
+["cc_pwr:dim_idle:0"]
+title = "Disattiva Attenuazione Schermo"
+short = "Mantiene invariata la luminosità fino allo spegnimento DPMS del monitor o al blocco sessione."
+verbose = "Rimuove il listener `brightnessctl` da `swayidle` / `hypridle` e riavvia subito il demone di inattività."
+
+["cc_pwr:idle_min:*"]
+title = "Imposta Timeout Auto-Blocco"
+short = "Imposta i minuti di inattività prima di eseguire il comando di blocco schermo (`0` / `Off` disattiva il blocco)."
+verbose = "Salva `idle_lock_min` nello stato e riavvia `swayidle` (o aggiorna `~/.config/hypr/hypridle.conf` e riavvia `hypridle`) con il locker configurato."
+
+["cc_pwr:dpms_min:*"]
+title = "Imposta Timeout Spegnimento Schermo (DPMS)"
+short = "Imposta i minuti prima di spegnere i monitor Wayland (`niri msg action power-off-monitors`, `0` = Off)."
+verbose = "Configura `swayidle` / `hypridle` per spegnere le uscite video dopo l'attesa scelta e chiamare `niri msg action power-on-monitors` alla ripresa."
+
+["cc_pwr:caffeine:on"]
+title = "Attiva Modalità Caffeina (Resta Sveglio)"
+short = "Acquisisce un blocco `systemd-inhibit --what=idle` (unità utente `ncui-caffeine`) impedendo blocco, DPMS e sospensione."
+verbose = "Avvia un inibitore transitorio tramite `systemd-run --user --unit=ncui-caffeine` (o `systemd-inhibit` in background) per mantenere il sistema attivo durante presentazioni o lavori lunghi."
+
+["cc_pwr:caffeine:off"]
+title = "Disattiva Modalità Caffeina"
+short = "Rilascia il blocco `ncui-caffeine` (`systemd-inhibit`) ripristinando i normali timer di attenuazione, blocco, DPMS e sospensione."
+
+["cc_pwr:lock_now"]
+title = "Blocca Schermo Ora"
+short = "Avvia immediatamente il comando di blocco schermo configurato (es. `swaylock` o `hyprlock`)."
+
+["cc_pwr:susp_ac:*"]
+title = "Imposta Auto-Sospensione su Rete (AC)"
+short = "Imposta i minuti di inattività prima della sospensione (`systemd-ac-power && systemctl suspend`) su alimentazione AC (`0` = Mai)."
+verbose = "Aggiorna il listener condizionato AC in `swayidle` / `hypridle` così il sistema sospende dopo questo intervallo solo quando è collegato alla rete elettrica."
+
+["cc_pwr:susp_bat:*"]
+title = "Imposta Auto-Sospensione su Batteria"
+short = "Imposta i minuti di inattività prima della sospensione (`systemd-ac-power || systemctl suspend`) su batteria (`0` = Mai)."
+verbose = "Aggiorna il listener condizionato su batteria in `swayidle` / `hypridle` per sospendere solo a batteria o quando i due timeout coincidono."
+
+["cc_pwr:pwr_btn:*"]
+title = "Configura Pulsante Accensione Hardware"
+short = "Scrive `HandlePowerKey=` (`poweroff`, `suspend`, `hibernate` o `ignore`) in `/etc/systemd/logind.conf.d/ncui.conf`."
+verbose = "Salva il drop-in tramite l'helper sudoers `power_logind` (o `pkexec`) e verifica su disco la direttiva `HandlePowerKey`."
+
+# ==============================================================================
+# ENERGIA -> UPS / NUT (`panels/cc_power_ups.py`, `panels/plugin_ups.py`)
+# ==============================================================================
+["cc_pwr:nut_en:1"]
+title = "Attiva Monitor UPS NUT"
+short = "Abilita il polling `upsc` per l'UPS configurato e ricarica la barra per mostrare la pillola UPS."
+
+["cc_pwr:nut_en:0"]
+title = "Disattiva Monitor UPS NUT"
+short = "Disabilita il polling `upsc` e ricarica la barra per nascondere il modulo UPS dalla barra."
+
+["cc_pwr:inline_host"]
+title = "Modifica Host / IP Server NUT.."
+short = "Apre l'input inline per impostare hostname o indirizzo IP del demone `upsd` (default `127.0.0.1`)."
+
+["cc_pwr:inline_port"]
+title = "Modifica Porta TCP Server NUT.."
+short = "Apre l'input numerico (`1..65535`) per la porta TCP di `upsd` (la porta standard NUT è `3493`)."
+
+["cc_pwr:inline_ups"]
+title = "Modifica Nome Target UPS.."
+short = "Apre l'input inline per l'identificativo UPS NUT (supporta `nome` oppure `nome@host:porta`, es. `ecoflow`)."
+
+["cc_pwr:discover"]
+title = "Rileva Automaticamente UPS NUT"
+short = "Interroga `upsc -l <host>:<porta>` in background per elencare tutti gli UPS esposti dal server NUT."
+verbose = "Esegue `upsc -l` sull'endpoint configurato, memorizza le unità trovate come pillole di selezione rapida e seleziona la prima se nessuna è ancora impostata."
+
+["cc_pwr:sel_ups:*"]
+title = "Seleziona Unità UPS Rilevata"
+short = "Imposta questo identificativo UPS NUT come target attivo di telemetria per Control Center e barra di stato."
+
+["cc_pwr:poll:*"]
+title = "Imposta Intervallo Polling UPS"
+short = "Regola la frequenza con cui NC-UI e il modulo barra interrogano `upsc` (`2s`, `5s`, `10s`, `15s` o `30s`)."
+
+["cc_pwr:inline_poll"]
+title = "Modifica Intervallo Polling Custom.."
+short = "Apre l'input numerico inline (`1..3600` secondi) per un intervallo di polling `upsc` personalizzato."
+
+["cc_pwr:wb_fld:*"]
+title = "Attiva/Nascondi Riga Popup UPS Barra"
+short = "Mostra o nasconde questo campo telemetrico (`status`, `charge`, `runtime`, `load`, `power`, `voltage`, `model`, `mfr`, `serial`, `temp`) nel popup UPS."
+
+["cc_pwr:ups_low:*"]
+title = "Imposta Soglia Batteria Bassa UPS"
+short = "Imposta la percentuale di carica (`10%..50%`) sotto la quale NC-UI segnala stato critico e avvisi di batteria scarica."
+
+["cc_pwr:ups_test_notify"]
+title = "Invia Notifica di Test UPS"
+short = "Invia una notifica desktop di prova con `notify-send` per verificare gli avvisi critici dell'UPS."
+
+["ups:refresh"]
+title = "Aggiorna Telemetria UPS Ora"
+short = "Invalida la cache `upsc` ed esegue subito una nuova lettura nel popup UPS della barra."
+
+# ==============================================================================
+# ARCHIVIAZIONE & DISCHI (`panels/cc_disks_*.py`)
+# ==============================================================================
+["cc_sys:usb_fmt_ptable:*"]
+title = "Seleziona Tabella Partizioni"
+short = "Sceglie GPT (consigliata per UEFI e dischi moderni) o MBR/DOS (compatibilità BIOS legacy) durante la formattazione USB."
+
+["cc_sys:usb_fmt_wipe:*"]
+title = "Modalità Pulizia Pre-Formattazione"
+short = "Rapida cancella le firme via `wipefs`; Azzera Header sovrascrive i primi 16 MiB prima di ripartizionare."
+
+["cc_sys:disk_smart_test:*"]
+title = "Esegui Auto-Test S.M.A.R.T."
+short = "Avvia o interrompe un self-test hardware `smartctl` Breve (~2m) o Esteso sul disco selezionato."
+
+["cc_sys:disk_sched:*"]
+title = "Cambia Scheduler I/O del Kernel"
+short = "Applica lo scheduler Linux blk-mq (`none`, `mq-deadline`, `kyber` o `bfq`) in `/sys/block/<disco>/queue/scheduler`."
+
+["cc_sys:disks_trim_all"]
+title = "Esegui TRIM su Tutti gli SSD"
+short = "Lancia `fstrim -av` su tutti i filesystem montati che supportano TRIM per liberare i blocchi flash inutilizzati."
+
+["cc_sys:disk_bench:*"]
+title = "Esegui Benchmark Lettura Sequenziale"
+short = "Misura il throughput di lettura diretta non distruttivo (`dd if=/dev/... of=/dev/null iflag=direct`) sul disco selezionato."
+
+["cc_sys:disk_pt_backup:*"]
+title = "Salva Backup Tabella Partizioni"
+short = "Esporta lo schema esatto tramite `sfdisk -d` in `~/.local/share/ncui/disk-backups/` prima di operazioni rischiose."
+
+["cc_sys:vol_luks_dump:*"]
+title = "Ispeziona Header LUKS2"
+short = "Esegue `cryptsetup luksDump` in sola lettura per leggere versione LUKS, cifrario, slot chiave e token TPM2."
+
+["cc_sys:vol_fsck_repair:*"]
+title = "Ripara Filesystem Smontato"
+short = "Apre un terminale con conferma esplicita per eseguire la riparazione (`e2fsck`, `fsck.vfat`, `ntfsfix`, `btrfs check`, `xfs_repair`)."
+
+["cc_sys:disk_recovery_tool:*"]
+title = "Avvia Tool di Recupero Dati"
+short = "Lancia `testdisk`, `photorec` o `ddrescue` in un terminale integrato interattivo sul dispositivo selezionato."
+
+["cc_sys:disk_gparted:*"]
+title = "Apri in GParted"
+short = "Avvia GParted autenticato sulla sessione grafica puntando al dispositivo selezionato."
+
+["cc_rec:run:ddrescue_p1"]
+title = "ddrescue Pass 1 — Clonazione Rapida Riprendibile"
+short = "Copia i settori sani in `.img` + `.map` con `-n -d` saltando le aree danneggiate per salvare prima i dati buoni senza stressare il disco."
+
+["cc_rec:run:ddrescue_p2"]
+title = "ddrescue Pass 2 — Raschiamento Profondo Inverso"
+short = "Riprende il `.map` esistente con `-r 3 -R` (lettura inversa) per tentare il recupero dei soli settori rimasti."
+
+["cc_rec:run:photorec"]
+title = "Avvia Scansione PhotoRec Preimpostata"
+short = "Esegue PhotoRec in modalità scriptata con il solo profilo file scelto e salva nella cartella di lavoro su un disco separato."
+
+["cc_rec:out_prompt"]
+title = "Imposta Cartella Output Forensics"
+short = "Definisce dove salvare `.img`, `.map` e file recuperati; bloccato automaticamente se punta allo stesso disco fisico sorgente."
+
+["cc_rec:loop_attach:*"]
+title = "Esponi Partizioni .img in Sola Lettura"
+short = "Esegue `losetup --read-only --partscan` rendendo accessibili le partizioni dell'immagine come `/dev/loopXpY` per `btrfs restore`, `ntfsundelete` o lettura file."
+
+["cc_rec:run:ntfsundelete_recover"]
+title = "Recupera File Eliminati NTFS"
+short = "Estrae i file recuperabili corrispondenti al profilo attivo (`>= 80%` integrità) dentro `ntfs_out/` ripristinando i permessi utente."
+
+["cc_sys:disk_badblocks:*"]
+title = "Scansione Superficie Sola Lettura (`badblocks`)"
+short = "Esegue `badblocks -sv -b 4096` su dischi smontati sani salvando il log in `~/.local/share/ncui/`. Non usare su dischi morenti da recuperare."

@@ -1,0 +1,107 @@
+[typography]
+font_family = "Courier"
+font_size = 12
+font_weight = "bold"
+cursor_theme = "NCUI Cursor"
+cursor_size = 16
+cursor_archive = ""
+
+[geometry]
+compact_cols = 44
+expanded_cols = 96
+popup_gap_top = 4
+popup_max_height = 900
+window_border_width = 1
+window_border_radius = 16
+panel_padding = 10
+card_spacing = 6
+screen_margin = 4
+default_key_width = 20
+row_gap = 2
+
+[ascii]
+box_style = "rounded"
+title_brackets = ["[ ", " ]"]
+button_brackets = ["[", "]"]
+slider_brackets = ["▐", "▌"]
+slider_fill = "█"
+slider_empty = "░"
+sparkline_chars = "▁▂▃▄▅▆▇█"
+pill_dots = ["◆", "◇"]
+tab_caps = ["▏", "▕"]
+collapsible_icons = ["▼", "▶"]
+table_rule = "─"
+kv_separator = ":"
+search_prefix = "/ >"
+search_brackets = ["▏", "▕"]
+search_cursor = "│"
+sys_notif_style = "tactical"
+toast_style = "clean"
+hover_help_style = "cyberpunk"
+volume_overdrive_style = "reverse_sweep"
+
+[colors]
+surface_bg = "#080a09"
+window_opacity = 0.6
+box_opacity = 0.8
+toast_opacity = 0.8
+sys_notif_opacity = 0.8
+hover_help_opacity = 1.0
+bar_sync_opacity = true
+bar_sync_color = true
+window_bg = "rgba(8, 10, 9, 0.60)"
+window_border = "#3c4540"
+background = "#06080c"
+structure = "#3c4540"
+structure_bg = "#131715"
+inactive = "#59665f"
+schema = "#8f9e96"
+focus = "#f5f7f6"
+focus_val = "#dce3df"
+intent = "#00ff73"
+intent_soft = "#24c96e"
+intent_bg = "#002611"
+vitality = "#00e5c3"
+vitality_soft = "#26b39e"
+vitality_bg = "#002b26"
+attention = "#ffd026"
+attention_soft = "#c7a324"
+attention_bg = "#332800"
+interrupt = "#ff3355"
+interrupt_rest = "#c9495b"
+interrupt_bg = "#38060e"
+fault = "#ff1e38"
+fault_soft = "#c73849"
+fault_bg = "#3b050c"
+bar_bg = "#080a09"
+bar_pill_bg = "#131715"
+bar_fg = "#dce3df"
+bar_accent = "#00ff73"
+bar_active = "#00e5c3"
+bar_warn = "#ffd026"
+bar_crit = "#ff1e38"
+primary = "#f5f7f6"
+secondary = "#8f9e96"
+muted = "#59665f"
+accent = "#00ff73"
+info = "#00ff73"
+box_inactive = "#3c4540"
+
+[colors.thresholds]
+normal = "#00e5c3"
+warning = "#ffd026"
+alert = "#ff3355"
+critical = "#ff1e38"
+
+[ascii.chars]
+tl = "╭"
+tr = "╮"
+bl = "╰"
+br = "╯"
+h = "─"
+v = "│"
+ml = "├"
+mr = "┤"
+mt = "┬"
+mb = "┴"
+mc = "┼"

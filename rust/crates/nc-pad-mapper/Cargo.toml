@@ -1,0 +1,19 @@
+[package]
+name = "nc-pad-mapper"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "nc-pad-mapper"
+path = "src/bin/nc-pad-mapper.rs"
+
+[[bin]]
+name = "nc-macro-play"
+path = "src/bin/nc-macro-play.rs"
+
+[dependencies]
+libc.workspace = true
+nc-common = { path = "../nc-common" }
+regex-lite.workspace = true
+serde.workspace = true
+serde_json.workspace = true

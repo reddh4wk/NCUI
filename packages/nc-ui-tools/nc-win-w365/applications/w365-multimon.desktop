@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Windows 365 Cloud PC (Multi-Monitor)
+Comment=Connect to Windows 365 across all monitors via FreeRDP 3
+Exec=/usr/bin/w365 connect --multimon
+Icon=video-display
+Terminal=true
+Categories=Network;RemoteAccess;

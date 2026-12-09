@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+UPSTREAM_REPO="https://github.com/vchegwidden/freerdp-teams-redir.git"
+UPSTREAM_REF="13e3e37"
+
+SCRIPT_DIR="$(cd "$(dirname "$(realpath "$0")")" && pwd)"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+
+W365_DATA="${DATA_HOME}/w365"
+MODEL_DIR="${W365_DATA}/models"
+MODEL_PATH="${MODEL_DIR}/rvm_mobilenetv3_fp32.onnx"
+MODEL_URL="https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx"
+SYS_MODEL_PATH="/usr/share/ncui/w365/rvm_mobilenetv3_fp32.onnx"
+ORT_USER_DIR="${W365_DATA}/onnxruntime"
+
+BUILD_ROOT="${CACHE_HOME}/w365-teams-redir-build"
+SRC_DIR="${BUILD_ROOT}/src"
+BUILD_DIR="${BUILD_ROOT}/build"
+TMP_DIR="${BUILD_ROOT}/tmp"
+STAMP_FILE="${BUILD_ROOT}/.build-stamp"
+
+PATCH_CANDIDATES=(
+    "$(realpath -m "${SCRIPT_DIR}/../share/w365/teams-redir-background-effects.patch")"
+    "$(realpath -m "${SCRIPT_DIR}/../../share/w365/teams-redir-background-effects.patch")"
+    "/usr/share/ncui/w365/teams-redir-background-effects.patch"
+)
+
+DO_INSTALL=0
+FORCE_REBUILD=0
+STAGE_DIR=""
+while (($# > 0)); do
+    case "$1" in
+        --install) DO_INSTALL=1 ;;
+        --rebuild) FORCE_REBUILD=1 ;;
+        --stage-pkg)
+            shift
+            STAGE_DIR="${1:-}"
+            [[ -n "$STAGE_DIR" ]] || { echo "--stage-pkg requires a directory" >&2; exit 2; }
+            ;;
+        --stage-pkg=*)
+            STAGE_DIR="${1#--stage-pkg=}"
+            [[ -n "$STAGE_DIR" ]] || { echo "--stage-pkg requires a directory" >&2; exit 2; }
+            ;;
+        -h|--help)
+            echo "Usage: ${0##*/} [--install] [--stage-pkg DIR] [--rebuild]"
+            echo "Builds patched freerdp-teams-redir (with RVM ONNX background effects) and runs ctest."
+            echo "  --install        Install libteams-redir-client.so and teams-redir-video into /usr/lib/freerdp3/"
+            echo "  --stage-pkg DIR  Stage binaries, ONNX model and standalone CPU ONNX Runtime libs into DIR"
+            echo "  --rebuild        Force clean re-clone and full Release rebuild"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
+
+PATCH_FILE=""
+for cand in "${PATCH_CANDIDATES[@]}"; do
+    if [[ -f "$cand" ]]; then
+        PATCH_FILE="$cand"
+        break
+    fi
+done
+if [[ -z "$PATCH_FILE" ]]; then
+    echo "Missing teams-redir-background-effects.patch" >&2
+    exit 1
+fi
+
+mkdir -p -m 0700 "$MODEL_DIR" "$BUILD_ROOT" "$TMP_DIR"
+
+if [[ ! -s "$MODEL_PATH" ]] || [[ $(stat -c%s "$MODEL_PATH") -lt 14000000 ]]; then
+    if [[ -s "$SYS_MODEL_PATH" ]] && [[ $(stat -c%s "$SYS_MODEL_PATH") -ge 14000000 ]]; then
+        echo "==> Reusing packaged RVM ONNX model -> $MODEL_PATH"
+        install -Dm600 "$SYS_MODEL_PATH" "$MODEL_PATH"
+    else
+        echo "==> Downloading RVM ONNX model -> $MODEL_PATH"
+        curl -fsSL -o "${MODEL_PATH}.tmp" "$MODEL_URL"
+        mv -f "${MODEL_PATH}.tmp" "$MODEL_PATH"
+        chmod 0600 "$MODEL_PATH"
+    fi
+fi
+
+NEED_USER_ORT=0
+if [[ -n "$STAGE_DIR" ]]; then
+    NEED_USER_ORT=1
+elif [[ ! -f /usr/include/onnxruntime/onnxruntime_c_api.h && ! -f /usr/include/onnxruntime/core/session/onnxruntime_c_api.h ]] \
+     || [[ ! -e /usr/lib/libonnxruntime.so ]]; then
+    NEED_USER_ORT=1
+fi
+
+if (( NEED_USER_ORT )); then
+    if [[ ! -e "${ORT_USER_DIR}/usr/lib/libonnxruntime.so" ]] \
+       || [[ ! -e "${ORT_USER_DIR}/usr/lib/libcpuinfo.so" ]] \
+       || [[ ! -f "${ORT_USER_DIR}/usr/include/onnxruntime/onnxruntime_c_api.h" ]]; then
+        echo "==> Provisioning standalone CPU ONNX Runtime -> $ORT_USER_DIR"
+        mkdir -p "$ORT_USER_DIR"
+        for pkg_url in $(pacman -Sp onnxruntime-cpu); do
+            curl -fsSL "$pkg_url" | bsdtar -xf - -C "$ORT_USER_DIR"
+        done
+    fi
+fi
+
+if [[ -f "${ORT_USER_DIR}/usr/include/onnxruntime/onnxruntime_c_api.h" ]]; then
+    export TEAMS_REDIR_ORT_INCLUDE="${ORT_USER_DIR}/usr/include/onnxruntime"
+fi
+
+PLUGIN_SO="${BUILD_DIR}/libteams-redir-client.so"
+VIDEO_BIN="${BUILD_DIR}/cargo/release/teams-redir-video"
+STAMP_VAL="${UPSTREAM_REF}:$(sha256sum "$PATCH_FILE" | awk '{print $1}')"
+
+if (( ! FORCE_REBUILD )) \
+   && [[ -f "$STAMP_FILE" && "$(cat "$STAMP_FILE")" == "$STAMP_VAL" ]] \
+   && [[ -s "$PLUGIN_SO" && -x "$VIDEO_BIN" ]]; then
+    echo "==> Reusing cached Release build ($BUILD_DIR)"
+else
+    echo "==> Preparing patched freerdp-teams-redir source -> $SRC_DIR"
+    rm -rf "$SRC_DIR" "$BUILD_DIR" "$STAMP_FILE"
+    git clone "$UPSTREAM_REPO" "$SRC_DIR"
+    git -C "$SRC_DIR" checkout -q "$UPSTREAM_REF"
+    git -C "$SRC_DIR" apply "$PATCH_FILE"
+
+    echo "==> Building Release plugin & video helper -> $BUILD_DIR"
+    export TMPDIR="$TMP_DIR"
+    cmake -S "$SRC_DIR" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$BUILD_DIR" -j"$(nproc)"
+
+    echo "==> Running FreeRDP shim_test (ctest)"
+    ctest --test-dir "$BUILD_DIR" --output-on-failure
+    printf '%s\n' "$STAMP_VAL" > "$STAMP_FILE"
+fi
+
+if [[ -n "$STAGE_DIR" ]]; then
+    echo "==> Staging package artifacts -> $STAGE_DIR"
+    rm -rf "$STAGE_DIR"
+    mkdir -p "$STAGE_DIR/onnxruntime"
+    install -Dm755 "$PLUGIN_SO" "$STAGE_DIR/libteams-redir-client.so"
+    install -Dm755 "$VIDEO_BIN" "$STAGE_DIR/teams-redir-video"
+    install -Dm644 "$MODEL_PATH" "$STAGE_DIR/rvm_mobilenetv3_fp32.onnx"
+
+    ORT_REAL="$(realpath "${ORT_USER_DIR}/usr/lib/libonnxruntime.so")"
+    ORT_BASE="$(basename "$ORT_REAL")"
+    install -Dm755 "$ORT_REAL" "$STAGE_DIR/onnxruntime/$ORT_BASE"
+    ln -s "$ORT_BASE" "$STAGE_DIR/onnxruntime/libonnxruntime.so.1"
+    ln -s "libonnxruntime.so.1" "$STAGE_DIR/onnxruntime/libonnxruntime.so"
+    install -Dm755 "${ORT_USER_DIR}/usr/lib/libcpuinfo.so" "$STAGE_DIR/onnxruntime/libcpuinfo.so"
+    if [[ -e "${ORT_USER_DIR}/usr/lib/libonnxruntime_providers_shared.so" ]]; then
+        install -Dm755 "${ORT_USER_DIR}/usr/lib/libonnxruntime_providers_shared.so" \
+            "$STAGE_DIR/onnxruntime/libonnxruntime_providers_shared.so"
+    fi
+fi
+
+if (( DO_INSTALL )); then
+    echo "==> Installing into /usr/lib/freerdp3/"
+    sudo install -Dm755 "$PLUGIN_SO" /usr/lib/freerdp3/libteams-redir-client.so
+    sudo install -Dm755 "$VIDEO_BIN" /usr/lib/freerdp3/teams-redir-video
+    echo "Installed /usr/lib/freerdp3/libteams-redir-client.so and teams-redir-video."
+elif [[ -z "$STAGE_DIR" ]]; then
+    echo "Build complete. To install system-wide:"
+    echo "  sudo install -Dm755 \"$PLUGIN_SO\" /usr/lib/freerdp3/libteams-redir-client.so && sudo install -Dm755 \"$VIDEO_BIN\" /usr/lib/freerdp3/teams-redir-video"
+fi

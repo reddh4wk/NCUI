@@ -1,0 +1,1688 @@
+#!/usr/bin/env python3
+"""Native Windows 365 (FreeRDP 3) + isolated Brave Teams launcher for Linux & NC-UI."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+import pty
+import re
+import secrets
+import select
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+for _w365_root in (str(Path(__file__).resolve().parent.parent), "/usr/lib/ncui"):
+    if os.path.isfile(os.path.join(_w365_root, "core", "w365_common.py")):
+        if _w365_root not in sys.path:
+            sys.path.insert(0, _w365_root)
+        break
+
+from core.w365_common import (  # noqa: E402
+    AUTH_PERSISTENCE_MODES,
+    CONFIG_HOME,
+    DATA_DIR,
+    PENDING_NLA_FILE,
+    TEAMS_PLUGIN_SO,
+    clear_all_auth_stores,
+    clear_auth_store,
+    clear_nla_passwords,
+    consume_pending_nla,
+    detect_tty_context,
+    find_active_w365_pids,
+    is_auth_expired,
+    load_nla_password,
+    load_w365_config,
+    nla_keyring_available,
+    resolve_auth_paths,
+    resolve_topology,
+    save_nla_password,
+    write_pending_nla,
+)
+
+NCUI_MAIN_CONFIG_FILE = CONFIG_HOME / "ncui" / "config.toml"
+RDP_DIR = DATA_DIR / "rdp"
+BRAVE_TEAMS_DIR = DATA_DIR / "brave-teams"
+SHIM_LIB_DIR = DATA_DIR / "lib"
+LOG_FILE = DATA_DIR / "session.log"
+TEAMS_STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", "").strip() or (Path.home() / ".local/state")) / "teams-redir"
+BRIDGE_DIR = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/w365-{os.getuid()}")) / "w365-bridge"
+
+CLIENT_ID = "a85cf173-4192-42f8-81fa-777a763e6e2c"
+AUTHORITY = "login.microsoftonline.com"
+REDIRECT_URI = "https://login.microsoftonline.com/common/oauth2/nativeclient"
+SCOPE = "https://www.wvd.microsoft.com/.default offline_access openid profile"
+DISCOVERY_URL = "https://rdweb.wvd.microsoft.com/api/arm/feeddiscovery"
+MS_USER_AGENT = "com.microsoft.rdc.html/2.0.79.2 rdhtml-sdk/2.0.4"
+ACCEPT_DISCOVERY = "application/x-msts-radc-discovery+xml,text/xml"
+ACCEPT_FEED = "application/x-msts-radc+xml;radc_schema_version=2.0,text/xml"
+TRUSTED_SUFFIXES = (".microsoft.com", ".microsoftonline.com")
+
+ALLOWED_TEAMS_HOSTS = ("teams.microsoft.com", "teams.cloud.microsoft", "teams.live.com")
+DEFAULT_TEAMS_URL = "https://teams.microsoft.com/v2/"
+SCRIPT_DIR = Path(__file__).resolve().parent
+
+
+def _login_base(tenant: str = "") -> str:
+    clean_t = (os.environ.get("W365_TENANT") or tenant or "organizations").strip()
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", clean_t):
+        clean_t = "organizations"
+    return f"https://{AUTHORITY}/{clean_t}/oauth2/v2.0"
+
+
+def ensure_dir(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(path, 0o700)
+    return path
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def is_aad_login_url(url: str) -> bool:
+    try:
+        p = urllib.parse.urlparse(url)
+        return p.scheme == "https" and (p.hostname or "").lower() == AUTHORITY
+    except ValueError:
+        return False
+
+
+def is_trusted_ms_url(url: str) -> bool:
+    try:
+        p = urllib.parse.urlparse(url)
+        host = (p.hostname or "").lower()
+    except ValueError:
+        return False
+    return p.scheme == "https" and any(host == s[1:] or host.endswith(s) for s in TRUSTED_SUFFIXES)
+
+
+def http_post_form(url: str, data: dict) -> tuple[int, dict]:
+    body = urllib.parse.urlencode(data).encode("utf-8")
+    req = urllib.request.Request(url, data=body, method="POST")
+    req.add_header("Content-Type", "application/x-www-form-urlencoded")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as err:
+        return err.code, json.loads(err.read().decode("utf-8", errors="replace"))
+
+
+def http_get(url: str, token: str, accept: str = "*/*") -> tuple[int, str]:
+    if not is_trusted_ms_url(url):
+        raise ValueError(f"Refusing to send token to untrusted URL: {url}")
+    req = urllib.request.Request(url, method="GET")
+    req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("Accept", accept)
+    req.add_header("User-Agent", MS_USER_AGENT)
+    req.add_header("X-MS-User-Agent", MS_USER_AGENT)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as err:
+        return err.code, err.read().decode("utf-8", errors="replace")
+
+
+def _write_json_0600(path: Path, data: object) -> None:
+    ensure_dir(path.parent)
+    payload = json.dumps(data, indent=2) + "\n"
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{path.stem}-", dir=path.parent)
+    try:
+        os.chmod(tmp_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload)
+        os.replace(tmp_path, path)
+    except Exception:
+        Path(tmp_path).unlink(missing_ok=True)
+        raise
+
+
+def load_tokens(mode: str = "until_expired") -> dict:
+    tok_f, _, _ = resolve_auth_paths(mode)
+    try:
+        data = json.loads(tok_f.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_tokens(
+    refresh_token: str,
+    upn: str,
+    mode: str = "until_expired",
+    tenant_id: str = "",
+    auth_ts: int | None = None,
+) -> None:
+    tok_f, _, _ = resolve_auth_paths(mode)
+    ts_val = int(time.time()) if auth_ts is None else int(auth_ts)
+    _write_json_0600(
+        tok_f,
+        {"refresh_token": refresh_token, "upn": upn, "tenant_id": tenant_id, "auth_ts": ts_val},
+    )
+
+
+def _decode_jwt_claims(jwt_token: str) -> dict:
+    if not jwt_token or jwt_token.count(".") < 2:
+        return {}
+    try:
+        part = jwt_token.split(".")[1]
+        part += "=" * (-len(part) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(part).decode("utf-8", errors="replace"))
+        return claims if isinstance(claims, dict) else {}
+    except Exception:
+        return {}
+
+
+def upn_from_id_token(tok: dict, fallback: str = "") -> str:
+    claims = _decode_jwt_claims(tok.get("id_token") or "")
+    return (
+        claims.get("preferred_username")
+        or claims.get("upn")
+        or claims.get("unique_name")
+        or claims.get("email")
+        or fallback
+    )
+
+
+def tid_from_id_token(tok: dict, fallback: str = "") -> str:
+    claims = _decode_jwt_claims(tok.get("id_token") or "")
+    tid = str(claims.get("tid") or "").strip()
+    return tid if re.fullmatch(r"[A-Za-z0-9._-]+", tid) else fallback
+
+
+def rdp_tenant_id(rdp_path: Path | None = None) -> str:
+    target = rdp_path or (RDP_DIR / "session.rdp")
+    try:
+        if not target.is_file():
+            return ""
+        raw = target.read_bytes()
+        text = raw.decode("utf-16" if b"\x00" in raw[:64] else "utf-8-sig", errors="replace")
+        for ln in text.splitlines():
+            parts = ln.split(":", 2)
+            if len(parts) == 3 and parts[0].strip().lower() == "aadtenantid":
+                tid = parts[2].strip()
+                if re.fullmatch(r"[A-Za-z0-9._-]+", tid):
+                    return tid
+    except Exception:
+        pass
+    return ""
+
+
+def effective_tenant(cfg_tenant: str = "", saved_tid: str = "") -> str:
+    raw = (os.environ.get("W365_TENANT") or cfg_tenant or "organizations").strip()
+    if raw and raw.lower() not in ("organizations", "common") and re.fullmatch(r"[A-Za-z0-9._-]+", raw):
+        return raw
+    for cand in (saved_tid, rdp_tenant_id()):
+        c = str(cand or "").strip()
+        if c and re.fullmatch(r"[A-Za-z0-9._-]+", c):
+            return c
+    return raw if (raw and re.fullmatch(r"[A-Za-z0-9._-]+", raw)) else "organizations"
+
+
+def get_ncui_primary_output(outputs_data: dict[str, dict] | None = None) -> str:
+    """Return configured NC-UI primary display if active, else largest active output."""
+    cfg_prim = ""
+    try:
+        data = tomllib.loads(NCUI_MAIN_CONFIG_FILE.read_text(encoding="utf-8"))
+        raw = ((data.get("display") or {}).get("primary_output") or "").strip()
+        if raw:
+            cfg_prim = raw
+    except (OSError, tomllib.TOMLDecodeError, AttributeError):
+        pass
+
+    outs = outputs_data if outputs_data is not None else query_niri_outputs()
+    if cfg_prim and cfg_prim in outs and isinstance((outs[cfg_prim] or {}).get("logical"), dict):
+        return cfg_prim
+    best_name = ""
+    best_area = -1
+    for name in sorted(outs.keys()):
+        lg = (outs[name] or {}).get("logical")
+        if not isinstance(lg, dict):
+            continue
+        area = int(lg.get("width") or 0) * int(lg.get("height") or 0)
+        if area > best_area:
+            best_area = area
+            best_name = name
+    return best_name or cfg_prim
+
+
+def _serialize_soup_cookies(cookies: list, now: float | None = None) -> list[dict]:
+    cur_ts = time.time() if now is None else float(now)
+    out: list[dict] = []
+    for ck in cookies or ():
+        name = ck.get_name()
+        domain = ck.get_domain()
+        if not name or not domain:
+            continue
+        exp_dt = ck.get_expires()
+        exp_unix = int(exp_dt.to_unix()) if exp_dt is not None else None
+        if exp_unix is not None and exp_unix <= cur_ts:
+            continue
+        out.append(
+            {
+                "name": name,
+                "value": ck.get_value() or "",
+                "domain": domain,
+                "path": ck.get_path() or "/",
+                "expires": exp_unix,
+                "secure": bool(ck.get_secure()),
+                "http_only": bool(ck.get_http_only()),
+                "same_site": int(ck.get_same_site_policy()),
+            }
+        )
+    return out
+
+
+def _deserialize_soup_cookies(raw_list: list, now: float | None = None) -> list:
+    import gi
+
+    gi.require_version("Soup", "3.0")
+    from gi.repository import GLib, Soup
+
+    cur_ts = time.time() if now is None else float(now)
+    cookies = []
+    for item in raw_list or ():
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "")
+        domain = str(item.get("domain") or "")
+        if not name or not domain:
+            continue
+        exp_unix = item.get("expires")
+        if exp_unix is not None:
+            try:
+                exp_unix = int(exp_unix)
+            except (TypeError, ValueError):
+                continue
+            if exp_unix <= cur_ts:
+                continue
+        ck = Soup.Cookie.new(
+            name,
+            str(item.get("value") or ""),
+            domain,
+            str(item.get("path") or "/"),
+            -1,
+        )
+        ck.set_secure(bool(item.get("secure", False)))
+        ck.set_http_only(bool(item.get("http_only", False)))
+        try:
+            ck.set_same_site_policy(Soup.SameSitePolicy(int(item.get("same_site", 0))))
+        except (TypeError, ValueError):
+            pass
+        if exp_unix is not None:
+            dt = GLib.DateTime.new_from_unix_utc(exp_unix)
+            if dt is not None:
+                ck.set_expires(dt)
+        cookies.append(ck)
+    return cookies
+
+
+def run_oauth_webview(url: str, show_immediately: bool = False, mode: str = "until_expired") -> str | None:
+    """Capture Microsoft Entra redirect URI using GTK4 + WebKit 6.0 with SSO cookie persistence."""
+    if not is_aad_login_url(url):
+        print(f"Refusing non-Microsoft AAD login URL: {url}", file=sys.stderr)
+        return None
+    import gi
+
+    try:
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("WebKit", "6.0")
+        gi.require_version("Soup", "3.0")
+        from gi.repository import GLib, Gtk, WebKit
+    except (ImportError, ValueError) as exc:
+        print(f"GTK4 / webkitgtk-6.0 unavailable: {exc}", file=sys.stderr)
+        return None
+
+    GLib.set_prgname("w365-signin")
+    _, webkit_dir, cookie_file = resolve_auth_paths(mode)
+    ensure_dir(webkit_dir)
+    session = WebKit.NetworkSession.new(str(webkit_dir), str(webkit_dir / "cache"))
+    cm = session.get_cookie_manager()
+    cm.set_accept_policy(WebKit.CookieAcceptPolicy.ALWAYS)
+    cm.set_persistent_storage(
+        str(webkit_dir / "cookies.sqlite"),
+        WebKit.CookiePersistentStorage.SQLITE,
+    )
+
+    wv = WebKit.WebView(network_session=session)
+    win = Gtk.Window(title="Windows 365 Sign-In")
+    win.set_default_size(520, 660)
+    win.set_child(wv)
+
+    loop = GLib.MainLoop()
+    state = {"uri": None, "done": False, "started": False, "quitting": False}
+
+    def _finish_quit() -> bool:
+        if not state["quitting"]:
+            state["quitting"] = True
+            if loop.is_running():
+                loop.quit()
+        return False
+
+    def _on_got_cookies(manager, res) -> None:
+        try:
+            cookies = manager.get_all_cookies_finish(res)
+            serialized = _serialize_soup_cookies(cookies)
+            if serialized:
+                _write_json_0600(cookie_file, serialized)
+        except Exception:
+            pass
+        _finish_quit()
+
+    def _flush_cookies_and_quit() -> bool:
+        GLib.timeout_add(1500, _finish_quit)
+        try:
+            cm.get_all_cookies(None, _on_got_cookies)
+        except Exception:
+            _finish_quit()
+        return False
+
+    def on_decide(_view, decision, dtype):
+        if state["done"]:
+            decision.ignore()
+            return True
+        if dtype == WebKit.PolicyDecisionType.NAVIGATION_ACTION:
+            uri = decision.get_navigation_action().get_request().get_uri()
+            if ("nativeclient" in uri and ("code=" in uri or "error=" in uri)) or uri.lower().startswith(
+                "ms-appx-web://"
+            ):
+                state["done"] = True
+                state["uri"] = uri
+                decision.ignore()
+                GLib.timeout_add(150, _flush_cookies_and_quit)
+                return True
+        return False
+
+    def _show_fullscreen():
+        if state["done"]:
+            return False
+        prim = get_ncui_primary_output()
+        if prim and shutil.which("niri"):
+            try:
+                subprocess.run(
+                    ["niri", "msg", "action", "focus-monitor", prim],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=1.5,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        win.fullscreen()
+        win.present()
+        return False
+
+    def _start_load() -> bool:
+        if state["started"]:
+            return False
+        state["started"] = True
+        wv.load_uri(url)
+        if show_immediately:
+            _show_fullscreen()
+        else:
+            GLib.timeout_add(1200, _show_fullscreen)
+        return False
+
+    wv.connect("decide-policy", on_decide)
+    win.connect("close-request", lambda *_: (_finish_quit(), False)[1])
+
+    seed_cookies = []
+    try:
+        if cookie_file.is_file():
+            raw = json.loads(cookie_file.read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                seed_cookies = _deserialize_soup_cookies(raw)
+    except Exception:
+        seed_cookies = []
+
+    if seed_cookies:
+        pending = {"n": len(seed_cookies)}
+
+        def _on_cookie_added(manager, res) -> None:
+            try:
+                manager.add_cookie_finish(res)
+            except Exception:
+                pass
+            pending["n"] -= 1
+            if pending["n"] <= 0:
+                _start_load()
+
+        GLib.timeout_add(800, _start_load)
+        for ck in seed_cookies:
+            cm.add_cookie(ck, None, _on_cookie_added)
+    else:
+        _start_load()
+
+    loop.run()
+    return state["uri"]
+
+
+def invoke_oauth_subprocess(url: str, immediate: bool = False, mode: str = "until_expired") -> str | None:
+    cmd = [sys.executable, str(Path(__file__).resolve()), "_oauth", "--mode", mode]
+    if immediate:
+        cmd.append("--immediate")
+    cmd.append(url)
+    env = os.environ.copy()
+    env.setdefault("GSK_RENDERER", "cairo")
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, env=env, text=True, check=False)
+    out = res.stdout.strip()
+    return out if res.returncode == 0 and out else None
+
+
+def invoke_nla_prompt_subprocess(
+    account: str = "",
+    resource: str = "",
+    mode: str = "until_expired",
+    error_msg: str = "",
+) -> dict | None:
+    """Open the NC-UI styled GTK4 NLA password dialog in a clean subprocess."""
+    cmd = [
+        sys.executable,
+        str(Path(__file__).resolve()),
+        "_nla-prompt",
+        "--mode",
+        mode,
+        "--account",
+        account or "",
+        "--resource",
+        resource or "",
+        "--error",
+        error_msg or "",
+    ]
+    env = os.environ.copy()
+    env.setdefault("GSK_RENDERER", "cairo")
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, env=env, text=True, check=False)
+    if res.returncode != 0 or not res.stdout.strip():
+        return None
+    try:
+        data = json.loads(res.stdout.strip())
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not data.get("password"):
+        return None
+    return data
+
+
+def _nla_logon_error_text() -> str:
+    for cand in (str(Path(__file__).resolve().parents[2] / "nc-ui-core"), "/usr/lib/ncui"):
+        if os.path.isfile(os.path.join(cand, "core", "i18n.py")) and cand not in sys.path:
+            sys.path.insert(0, cand)
+    try:
+        from core.i18n import t
+
+        return t("cc_w365.nla_err_logon")
+    except Exception:
+        return "Logon failed — check or update your Windows password"
+
+
+def get_token(tenant: str = "", mode: str = "until_expired") -> tuple[str, str]:
+    token_file, webkit_dir, cookie_file = resolve_auth_paths(mode)
+    saved = load_tokens(mode)
+    if is_auth_expired(mode, saved, token_file, cookie_file):
+        clear_auth_store(mode)
+        saved = {}
+
+    rt = str(saved.get("refresh_token") or "")
+    upn = str(saved.get("upn") or "")
+    saved_tid = str(saved.get("tenant_id") or "")
+    saved_ts = saved.get("auth_ts")
+    login_base = _login_base(effective_tenant(tenant, saved_tid))
+
+    if rt:
+        st, tok = http_post_form(
+            f"{login_base}/token",
+            {
+                "grant_type": "refresh_token",
+                "client_id": CLIENT_ID,
+                "scope": SCOPE,
+                "refresh_token": rt,
+            },
+        )
+        if st == 200 and "access_token" in tok:
+            new_upn = upn_from_id_token(tok, upn)
+            new_tid = tid_from_id_token(tok, saved_tid)
+            save_tokens(
+                tok.get("refresh_token", rt),
+                new_upn,
+                mode=mode,
+                tenant_id=new_tid,
+                auth_ts=saved_ts,
+            )
+            return tok["access_token"], new_upn
+
+    has_sso_cache = cookie_file.is_file() or (webkit_dir / "cookies.sqlite").is_file()
+    verifier = _b64url(secrets.token_bytes(64))
+    challenge = _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
+    state = secrets.token_urlsafe(16)
+    params = {
+        "client_id": CLIENT_ID,
+        "response_type": "code",
+        "redirect_uri": REDIRECT_URI,
+        "scope": SCOPE,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "state": state,
+    }
+    if mode == "every_connect" and not has_sso_cache:
+        params["prompt"] = "login"
+    elif upn:
+        params["login_hint"] = upn
+
+    auth_url = f"{login_base}/authorize?{urllib.parse.urlencode(params)}"
+    landed = invoke_oauth_subprocess(auth_url, immediate=not has_sso_cache, mode=mode)
+    if not landed:
+        sys.exit("Sign-in cancelled or failed.")
+
+    parsed = urllib.parse.urlparse(landed)
+    qs = urllib.parse.parse_qs(parsed.query or parsed.fragment)
+    if "error" in qs:
+        desc = (qs.get("error_description") or qs["error"])[0]
+        sys.exit(f"Entra ID auth error: {desc}")
+    if qs.get("state", [None])[0] != state:
+        sys.exit("OAuth state mismatch; aborting.")
+    code = qs.get("code", [None])[0]
+    if not code:
+        sys.exit("No authorization code in redirect URL.")
+
+    st, tok = http_post_form(
+        f"{login_base}/token",
+        {
+            "grant_type": "authorization_code",
+            "client_id": CLIENT_ID,
+            "code": code,
+            "redirect_uri": REDIRECT_URI,
+            "scope": SCOPE,
+            "code_verifier": verifier,
+        },
+    )
+    if st != 200 or "access_token" not in tok:
+        sys.exit(f"Token exchange failed ({st}): {tok.get('error_description', tok)}")
+    new_upn = upn_from_id_token(tok, upn)
+    new_tid = tid_from_id_token(tok, saved_tid)
+    save_tokens(
+        tok.get("refresh_token", ""),
+        new_upn,
+        mode=mode,
+        tenant_id=new_tid,
+        auth_ts=int(time.time()),
+    )
+    return tok["access_token"], new_upn
+
+
+def cmd_rdsaad_token(scope: str, req_cnf: str) -> int:
+    cfg = load_w365_config()
+    mode = cfg.get("auth_persistence", "until_expired")
+    token_file, _, cookie_file = resolve_auth_paths(mode)
+    saved = load_tokens(mode)
+    if is_auth_expired(mode, saved, token_file, cookie_file):
+        return 1
+    rt = str(saved.get("refresh_token") or "")
+    if not rt:
+        return 1
+
+    saved_tid = str(saved.get("tenant_id") or "")
+    login_base = _login_base(effective_tenant(cfg.get("tenant", "organizations"), saved_tid))
+    clean_scope = urllib.parse.unquote(scope or "").strip()
+    clean_req_cnf = urllib.parse.unquote(req_cnf or "").strip()
+    if not clean_scope or not clean_req_cnf:
+        return 1
+    if "offline_access" not in clean_scope.split():
+        clean_scope = f"{clean_scope} offline_access"
+
+    st, tok = http_post_form(
+        f"{login_base}/token",
+        {
+            "grant_type": "refresh_token",
+            "client_id": CLIENT_ID,
+            "scope": clean_scope,
+            "refresh_token": rt,
+            "req_cnf": clean_req_cnf,
+        },
+    )
+    if st == 200 and tok.get("access_token"):
+        upn = upn_from_id_token(tok, str(saved.get("upn") or ""))
+        new_tid = tid_from_id_token(tok, saved_tid)
+        save_tokens(
+            tok.get("refresh_token", rt),
+            upn,
+            mode=mode,
+            tenant_id=new_tid,
+            auth_ts=saved.get("auth_ts"),
+        )
+        print(tok["access_token"])
+        return 0
+    err = str(tok.get("error") or "failed")
+    print(f"rdsaad silent refresh fallback ({st}): {err}", file=sys.stderr)
+    return 1
+
+
+def _tag(el: ET.Element) -> str:
+    return el.tag.split("}")[-1]
+
+
+def parse_discovery_xml(xml_text: str) -> list[dict]:
+    root = ET.fromstring(xml_text)
+    return [dict(el.attrib) for el in root.iter() if _tag(el) == "TenantFeedURL" and el.attrib.get("FeedURL")]
+
+
+def parse_feed_xml(xml_text: str, feed_meta: dict | None = None) -> list[dict]:
+    feed_meta = feed_meta or {}
+    root = ET.fromstring(xml_text)
+    resources = []
+    for res in root.iter():
+        if _tag(res) != "Resource":
+            continue
+        rf = next((c for c in res.iter() if _tag(c) == "ResourceFile"), None)
+        resources.append(
+            {
+                "id": res.attrib.get("ID", ""),
+                "title": res.attrib.get("Title", "?"),
+                "type": res.attrib.get("Type", "?"),
+                "workspace": feed_meta.get("WorkspaceName") or feed_meta.get("TenantDisplayName", ""),
+                "rdp_url": rf.attrib.get("URL") if rf is not None else None,
+            }
+        )
+    return resources
+
+
+def discover_resources(token: str) -> list[dict]:
+    st, body = http_get(DISCOVERY_URL, token, ACCEPT_DISCOVERY)
+    if st != 200:
+        sys.exit(f"Feed discovery failed ({st}): {body[:400]}")
+    feeds = parse_discovery_xml(body)
+    if not feeds:
+        sys.exit("No TenantFeedURL entries found for this account.")
+    resources = []
+    for feed in feeds:
+        st, fbody = http_get(feed["FeedURL"], token, ACCEPT_FEED)
+        if st != 200:
+            print(f"Warning: feed {feed.get('TenantDisplayName', '?')} failed ({st})", file=sys.stderr)
+            continue
+        resources.extend(parse_feed_xml(fbody, feed))
+    return resources
+
+
+def decode_rdp_bytes(raw: bytes) -> str:
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")) or b"\x00" in raw[:64]:
+        return raw.decode("utf-16", errors="replace")
+    return raw.decode("utf-8-sig", errors="replace")
+
+
+def read_rdp_properties(path: Path) -> dict[str, tuple[str, str]]:
+    text = decode_rdp_bytes(path.read_bytes())
+    props: dict[str, tuple[str, str]] = {}
+    for line in text.splitlines():
+        parts = line.split(":", 2)
+        if len(parts) == 3:
+            props[parts[0].strip().lower()] = (parts[1].strip().lower(), parts[2].strip())
+    return props
+
+
+def prepare_rdp_file(
+    rdp_path: Path,
+    fullscreen: bool = False,
+    multimon: bool = False,
+    enable_bridge_drive: bool = True,
+    sec_mode: str = "aad",
+) -> None:
+    lines = decode_rdp_bytes(rdp_path.read_bytes()).splitlines()
+    if multimon:
+        overrides = {"use multimon": ("i", "1"), "screen mode id": ("i", "2")}
+    elif fullscreen:
+        overrides = {"use multimon": ("i", "0"), "screen mode id": ("i", "2")}
+    else:
+        overrides = {"smart sizing": ("i", "0"), "screen mode id": ("i", "1"), "use multimon": ("i", "0")}
+    if enable_bridge_drive:
+        overrides["drivestoredirect"] = ("s", "*")
+    overrides["enablerdsaadauth"] = ("i", "1" if sec_mode == "aad" else "0")
+
+    out = [
+        ln
+        for ln in lines
+        if ln.split(":", 1)[0].strip().lower() not in overrides and ln.strip() != ""
+    ]
+    for k, (kind, val) in overrides.items():
+        out.append(f"{k}:{kind}:{val}")
+    rdp_path.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+
+def detect_sec_mode(rdp_path: Path, requested_sec: str = "auto") -> str:
+    if requested_sec in ("aad", "nla"):
+        return requested_sec
+    props = read_rdp_properties(rdp_path)
+    is_aad = props.get("enablerdsaadauth") == ("i", "1") or props.get("targetisaadjoined") == ("i", "1")
+    return "aad" if is_aad else "nla"
+
+
+def query_niri_outputs() -> dict[str, dict]:
+    if not shutil.which("niri"):
+        return {}
+    try:
+        res = subprocess.run(
+            ["niri", "msg", "-j", "outputs"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return {}
+        data = json.loads(res.stdout)
+        return {k: v for k, v in data.items() if isinstance(v, dict) and v.get("logical")}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def parse_window_size(raw: str) -> tuple[int, int]:
+    m = re.fullmatch(r"\s*(\d{3,5})[xX](\d{3,5})\s*", str(raw or ""))
+    if not m:
+        return (2540, 1390)
+    return max(800, min(7680, int(m.group(1)))), max(600, min(4320, int(m.group(2))))
+
+
+def find_multimon_shim() -> Path | None:
+    candidates = [
+        Path("/usr/lib/ncui/libw365_multimon_fix.so"),
+        SHIM_LIB_DIR / "libw365_multimon_fix.so",
+        SCRIPT_DIR.parent / "src" / "libw365_multimon_fix.so",
+    ]
+    return next((c for c in candidates if c.is_file()), None)
+
+
+def find_aad_auth_shim() -> Path | None:
+    candidates = [
+        Path("/usr/lib/ncui/libw365_aad_auth.so"),
+        SHIM_LIB_DIR / "libw365_aad_auth.so",
+        SCRIPT_DIR.parent / "src" / "libw365_aad_auth.so",
+    ]
+    return next((c for c in candidates if c.is_file()), None)
+
+
+def find_freerdp_bin(multimon: bool = False, client: str = "auto") -> str:
+    if env_bin := os.environ.get("W365_FREERDP"):
+        return env_bin
+    want_sdl = client == "sdl" or (client == "auto" and multimon)
+    candidates = (
+        ("sdl-freerdp3", "sdl-freerdp", "xfreerdp3")
+        if want_sdl
+        else ("xfreerdp3", "sdl-freerdp3", "wlfreerdp3")
+    )
+    for name in candidates:
+        if path := shutil.which(name):
+            return path
+    sys.exit("FreeRDP 3 not found. Install with: sudo pacman -S freerdp")
+
+
+def teams_plugin_installed() -> bool:
+    return TEAMS_PLUGIN_SO.is_file()
+
+
+def freerdp_env(
+    multimon: bool = False,
+    fullscreen: bool = False,
+    teams_opt: bool = False,
+    teams_video: bool = False,
+    bg_profile: str = "auto",
+    use_shim: bool = False,
+    topology_env: str = "",
+) -> dict[str, str]:
+    env = os.environ.copy()
+    if env.get("WAYLAND_DISPLAY"):
+        env.setdefault("SDL_VIDEODRIVER", "wayland")
+    if not Path("/usr/lib/libsndio.so.9").exists() and (SHIM_LIB_DIR / "libsndio.so.9").exists():
+        cur = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = f"{SHIM_LIB_DIR}:{cur}" if cur else str(SHIM_LIB_DIR)
+    if teams_opt:
+        if "TEAMS_REDIR_TRANSCRIPTS" not in env:
+            env["TEAMS_REDIR_TRANSCRIPTS"] = (
+                str(TEAMS_STATE_DIR / "transcripts")
+                if (TEAMS_STATE_DIR / "sessioninfo-patch.json").is_file()
+                else "off"
+            )
+        if teams_video:
+            env.setdefault("TEAMS_REDIR_VIDEO_KEEP_MS", "8000")
+            if bg_profile in ("auto", "quality", "fast"):
+                env.setdefault("TEAMS_REDIR_BG_PROFILE", bg_profile)
+            if not (multimon or fullscreen):
+                env.setdefault("TEAMS_REDIR_OVERLAY", "off")
+            if env.get("W365_IN_DEDICATED_TTY") == "1":
+                env.setdefault("W365_BORDERLESS_FS", "1")
+        else:
+            env["TEAMS_REDIR_VIDEO"] = "off"
+    if topology_env:
+        env["W365_TOPOLOGY"] = topology_env
+    preloads = []
+    aad_shim = find_aad_auth_shim()
+    if aad_shim is not None:
+        preloads.append(str(aad_shim))
+        env["W365_AAD_HELPER"] = str(Path(__file__).resolve())
+        env["W365_AAD_SILENT"] = "1"
+    shim = find_multimon_shim()
+    if (multimon or use_shim or topology_env) and shim is not None:
+        preloads.append(str(shim))
+    if preloads:
+        cur_preload = env.get("LD_PRELOAD", "")
+        joined = ":".join(preloads)
+        env["LD_PRELOAD"] = f"{joined}:{cur_preload}" if cur_preload else joined
+    return env
+
+
+def build_freerdp_argv(
+    binary: str,
+    rdp_path: Path,
+    sec_mode: str,
+    access_token: str = "",
+    upn: str = "",
+    fullscreen: bool = False,
+    multimon: bool = False,
+    mic: bool = False,
+    scale: int = 100,
+    bridge_dir: Path | None = None,
+    hq: bool = False,
+    share_dir: Path | None = None,
+    teams_opt: bool = False,
+    window_size: tuple[int, int] = (2540, 1390),
+    use_stdin_auth: bool = False,
+) -> list[str]:
+    gw = f"type:arm,bearer:{access_token}" if access_token else "type:arm"
+    argv = [binary, str(rdp_path), f"/gateway:{gw}", f"/sec:{sec_mode}"]
+    if sec_mode == "nla":
+        argv.append("/d:")
+        if use_stdin_auth:
+            argv.append("/from-stdin:force")
+    if upn:
+        argv.append(f"/u:{upn}")
+    bin_name = Path(binary).name
+    if bin_name.startswith("xfreerdp"):
+        argv.append("/wm-class:w365-rdp")
+    elif bin_name.startswith("sdl-freerdp"):
+        argv.append("-sdl-connection-dialog")
+    gfx_mode = "AVC444:on,frame-ack:off" if hq else "AVC420:on,frame-ack:off"
+    argv += [
+        f"/gfx:{gfx_mode}",
+        "/gdi:hw",
+        "+async-update",
+        "/network:auto",
+        "/clipboard:direction-to:all,files-to:all",
+        "/sound:sys:pulse",
+        "/cert:tofu",
+        f"/scale-desktop:{scale}",
+        "+compression",
+        "+fonts",
+        "+auto-reconnect",
+        "/auto-reconnect-max-retries:10",
+        "/prevent-session-lock:120",
+    ]
+    if teams_opt:
+        argv.append("/dvc:teams-redir")
+    if mic:
+        argv.append("/microphone:sys:pulse")
+    if bridge_dir is not None:
+        argv.append(f"/drive:bridge,{bridge_dir}")
+    if share_dir is not None and share_dir.is_dir():
+        argv.append(f"/drive:{share_dir.name or 'Linux'},{share_dir}")
+    if multimon:
+        argv += ["/f", "/multimon"]
+    elif fullscreen:
+        argv += ["/f", "/multimon:off", "+dynamic-resolution"]
+    else:
+        win_w, win_h = window_size
+        argv += [f"/w:{win_w}", f"/h:{win_h}", "+dynamic-resolution", "/multimon:off"]
+    return argv
+
+
+def normalize_teams_url(raw: str) -> str | None:
+    text = raw.strip()
+    if not text or text.startswith("-"):
+        return None
+    if "[internetshortcut]" in text.lower():
+        for line in text.splitlines():
+            if line.strip().lower().startswith("url="):
+                text = line.split("=", 1)[1].strip()
+                break
+        else:
+            return None
+    if any(ord(ch) < 32 for ch in text):
+        return None
+
+    low = text.lower()
+    if low.startswith("msteams://"):
+        rest = text[len("msteams://"):].lstrip("/")
+        first_host = rest.split("/", 1)[0].lower()
+        if first_host in ALLOWED_TEAMS_HOSTS:
+            text = f"https://{rest}"
+        else:
+            text = f"https://teams.microsoft.com/{rest}"
+    elif low.startswith("msteams:"):
+        rest = text[len("msteams:"):].lstrip("/")
+        text = f"https://teams.microsoft.com/{rest}"
+
+    try:
+        p = urllib.parse.urlparse(text)
+    except ValueError:
+        return None
+    if p.scheme != "https" or (p.hostname or "").lower() not in ALLOWED_TEAMS_HOSTS:
+        return None
+    return text
+
+
+def launch_isolated_brave_teams(url: str = DEFAULT_TEAMS_URL, settings: bool = False) -> None:
+    brave = shutil.which("brave") or shutil.which("brave-bin") or "/usr/bin/brave"
+    if not Path(brave).exists():
+        sys.exit("Brave browser not found.")
+    ensure_dir(BRAVE_TEAMS_DIR)
+    if settings:
+        target_flag = "brave://settings/shields"
+    else:
+        safe_url = normalize_teams_url(url)
+        if not safe_url:
+            sys.exit(f"Refusing non-Teams URL: {url}")
+        target_flag = f"--app={safe_url}"
+    cmd = [
+        brave,
+        f"--user-data-dir={BRAVE_TEAMS_DIR}",
+        "--ozone-platform=wayland",
+        "--enable-features=WebRTCPipeWireCapturer,VaapiVideoDecodeLinuxGL",
+        "--class=w365-teams",
+        "--no-first-run",
+        "--no-default-browser-check",
+        target_flag,
+    ]
+    subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
+def poll_bridge_dir(bridge_dir: Path, launcher_cb) -> int:
+    opened = 0
+    for url_file in sorted(bridge_dir.glob("*.url")):
+        try:
+            raw = url_file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            raw = ""
+        url_file.unlink(missing_ok=True)
+        norm = normalize_teams_url(raw)
+        if norm:
+            launcher_cb(norm)
+            opened += 1
+    return opened
+
+
+def stage_bridge_dir() -> Path:
+    ensure_dir(BRIDGE_DIR)
+    for stale in BRIDGE_DIR.glob("*.url"):
+        stale.unlink(missing_ok=True)
+    win_candidates = (
+        Path("/usr/share/ncui/w365/windows"),
+        SCRIPT_DIR.parent / "share" / "w365" / "windows",
+        SCRIPT_DIR / "windows",
+    )
+    win_dir = next((d for d in win_candidates if d.is_dir()), win_candidates[0])
+    for name in ("setup-teams-bridge.ps1", "open-clipboard-in-linux-teams.cmd"):
+        src = win_dir / name
+        if src.is_file():
+            shutil.copy2(src, BRIDGE_DIR / name)
+    return BRIDGE_DIR
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_BEARER_RE = re.compile(r"bearer:[^\s,;\"']+")
+_STDIN_USER_RE = re.compile(r"(?:^|\s)Username:$")
+_STDIN_DOMAIN_RE = re.compile(r"(?:^|\s)Domain:$")
+_STDIN_PASS_RE = re.compile(r"(?:^|\s)Password:$")
+_LOGON_FAIL_MARKERS = (
+    "RDSTLS_RESULT_LOGON_FAILURE",
+    "ERRCONNECT_LOGON_FAILURE",
+    "ERRCONNECT_AUTHENTICATION_FAILED",
+    "STATUS_LOGON_FAILURE",
+    "Logon failed.",
+)
+_AUTH_OK_MARKERS = ("gdi_init_ex", "tr_initialize", "Local framebuffer format")
+
+
+def _redact_output(text: str, access_token: str, secret_pw: str = "") -> str:
+    if access_token:
+        text = text.replace(access_token, "<REDACTED>")
+    if secret_pw:
+        text = text.replace(secret_pw, "<REDACTED>")
+    return _BEARER_RE.sub("bearer:<REDACTED>", text)
+
+
+def run_freerdp(
+    argv: list[str],
+    access_token: str,
+    bridge_dir: Path,
+    env: dict[str, str] | None = None,
+    auth_mode: str = "until_expired",
+    nla_password: str = "",
+    nla_user: str = "",
+    on_auth_ok=None,
+) -> tuple[int, bool]:
+    ensure_dir(DATA_DIR)
+    try:
+        if LOG_FILE.is_file() and LOG_FILE.stat().st_size > 0:
+            os.replace(LOG_FILE, LOG_FILE.with_name("session.prev.log"))
+    except OSError:
+        pass
+    log_fd = os.open(LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    log_fh = os.fdopen(log_fd, "w", encoding="utf-8", errors="replace")
+    log_fh.write(f"=== w365 session start {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n")
+    log_fh.flush()
+    to_journal = os.environ.get("W365_IN_DEDICATED_TTY") == "1"
+
+    def _emit(raw_text: str) -> str:
+        safe = _redact_output(raw_text, access_token, nla_password)
+        sys.stdout.write(safe)
+        sys.stdout.flush()
+        try:
+            log_fh.write(safe)
+            log_fh.flush()
+        except OSError:
+            pass
+        if to_journal:
+            try:
+                sys.stderr.write(safe)
+                sys.stderr.flush()
+            except OSError:
+                pass
+        return safe
+
+    master_fd, slave_fd = pty.openpty()
+    attrs = termios.tcgetattr(slave_fd)
+    attrs[3] &= ~termios.ECHO
+    termios.tcsetattr(slave_fd, termios.TCSANOW, attrs)
+    proc = subprocess.Popen(
+        argv,
+        stdin=slave_fd,
+        stdout=slave_fd,
+        stderr=slave_fd,
+        env=env if env is not None else freerdp_env(),
+        start_new_session=True,
+        close_fds=True,
+    )
+    os.close(slave_fd)
+
+    buf = ""
+    sent_user = False
+    sent_domain = False
+    sent_pass = False
+    auth_ok = False
+    logon_failed = False
+
+    def _inspect_line(clean_line: str) -> None:
+        nonlocal auth_ok, logon_failed
+        if not auth_ok and any(m in clean_line for m in _AUTH_OK_MARKERS):
+            auth_ok = True
+            if on_auth_ok is not None:
+                try:
+                    on_auth_ok()
+                except Exception:
+                    pass
+        if any(m in clean_line for m in _LOGON_FAIL_MARKERS):
+            logon_failed = True
+
+    try:
+        while True:
+            rlist, _, _ = select.select([master_fd], [], [], 0.35)
+            if master_fd in rlist:
+                try:
+                    chunk = os.read(master_fd, 4096)
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    break
+                text = _emit(chunk.decode("utf-8", errors="replace"))
+                buf += text
+                while "\n" in buf:
+                    line, buf = buf.split("\n", 1)
+                    clean_line = _ANSI_RE.sub("", line).strip()
+                    _inspect_line(clean_line)
+                    if "Browse to:" in clean_line:
+                        aad_url = clean_line.split("Browse to:", 1)[1].strip()
+                        redirect_uri = (
+                            invoke_oauth_subprocess(aad_url, immediate=False, mode=auth_mode)
+                            if is_aad_login_url(aad_url)
+                            else None
+                        )
+                        try:
+                            os.write(master_fd, ((redirect_uri or "") + "\n").encode("utf-8"))
+                        except OSError:
+                            pass
+                # FreeRDP /from-stdin writes `Password: ` without a trailing newline.
+                tail = _ANSI_RE.sub("", buf).strip()
+                if tail:
+                    if nla_password and not sent_pass and _STDIN_PASS_RE.search(tail):
+                        try:
+                            os.write(master_fd, (nla_password + "\n").encode("utf-8"))
+                        except OSError:
+                            pass
+                        sent_pass = True
+                        buf = ""
+                    elif not sent_user and _STDIN_USER_RE.search(tail):
+                        try:
+                            os.write(master_fd, ((nla_user or "") + "\n").encode("utf-8"))
+                        except OSError:
+                            pass
+                        sent_user = True
+                        buf = ""
+                    elif not sent_domain and _STDIN_DOMAIN_RE.search(tail):
+                        try:
+                            os.write(master_fd, b"\n")
+                        except OSError:
+                            pass
+                        sent_domain = True
+                        buf = ""
+            poll_bridge_dir(bridge_dir, launch_isolated_brave_teams)
+            if proc.poll() is not None:
+                while True:
+                    r2, _, _ = select.select([master_fd], [], [], 0.05)
+                    if not r2:
+                        break
+                    try:
+                        rem = os.read(master_fd, 4096)
+                    except OSError:
+                        break
+                    if not rem:
+                        break
+                    buf += _emit(rem.decode("utf-8", errors="replace"))
+                for rem_line in buf.splitlines():
+                    _inspect_line(_ANSI_RE.sub("", rem_line).strip())
+                break
+    finally:
+        os.close(master_fd)
+        log_fh.close()
+    return proc.wait(), logon_failed
+
+
+def pick_resource(resources: list[dict], selector: str | None) -> dict:
+    if not resources:
+        sys.exit("No resources returned by Windows 365 / AVD feed.")
+    if not selector:
+        return next((r for r in resources if r["type"].lower() == "desktop"), resources[0])
+    if selector.isdigit():
+        idx = int(selector)
+        if 0 <= idx < len(resources):
+            return resources[idx]
+        sys.exit(f"Index {idx} out of range (0..{len(resources) - 1}).")
+    low = selector.lower()
+    matches = [r for r in resources if low in r["title"].lower() or low in r["workspace"].lower()]
+    if not matches:
+        sys.exit(f"No resource matching {selector!r}.")
+    return matches[0]
+
+
+def resolve_target_tty(cfg: dict, cli_tty: int | None = None) -> tuple[int, int]:
+    """Return `(target_tty, return_tty)` avoiding `ncui_tty` and occupied VTs."""
+    ctx = detect_tty_context()
+    ncui_tty, used, active_tty = ctx["ncui_tty"], ctx["used_ttys"], ctx["active_tty"]
+    req = int(cli_tty) if (cli_tty is not None and cli_tty > 0) else int(cfg.get("tty_num") or 0)
+    if 1 <= req <= 6 and req != ncui_tty and (req not in used or req == active_tty):
+        return req, ncui_tty
+    order = list(range(ncui_tty + 1, 7)) + list(range(1, ncui_tty))
+    for cand in order:
+        if cand not in used or cand == active_tty:
+            return cand, ncui_tty
+    sys.exit(f"No free TTY found outside NC-UI TTY{ncui_tty}.")
+
+
+def _tty_helper_bin() -> str:
+    sys_sbin = Path("/usr/lib/ncui/sbin/nc-w365-tty")
+    if sys_sbin.is_file():
+        return str(sys_sbin)
+    repo_sbin = SCRIPT_DIR.parent / "libexec" / "ncui" / "nc-w365-tty"
+    return str(repo_sbin) if repo_sbin.is_file() else str(sys_sbin)
+
+
+def cmd_list() -> int:
+    cfg = load_w365_config()
+    auth_mode = cfg.get("auth_persistence", "until_expired")
+    token, _ = get_token(cfg.get("tenant", "organizations"), mode=auth_mode)
+    resources = discover_resources(token)
+    for i, r in enumerate(resources):
+        print(f"[{i}] {r['title']}  ({r['type']})  [{r['workspace']}]")
+    return 0
+
+
+def resolve_connect_options(args: argparse.Namespace, cfg: dict | None = None) -> dict:
+    cfg = cfg if cfg is not None else load_w365_config()
+    if args.tiled:
+        layout_mode = "tiled"
+    elif args.multimon:
+        layout_mode = "map"
+    elif args.fullscreen:
+        layout_mode = "fullscreen"
+    else:
+        layout_mode = cfg.get("layout_mode", "map")
+
+    teams_mode = cfg.get("teams_mode", "audio")
+    if args.no_teams_opt:
+        teams_opt = False
+        teams_video = False
+    elif args.teams_video:
+        teams_opt = teams_plugin_installed()
+        teams_video = True
+    else:
+        teams_opt = (teams_mode in ("audio", "av")) and teams_plugin_installed()
+        teams_video = teams_mode == "av"
+
+    hq = bool(args.hq) if args.hq is not None else (cfg.get("codec") == "avc444")
+    mic = bool(args.mic) if args.mic is not None else bool(cfg.get("mic", False))
+    scale = int(args.scale) if args.scale is not None else int(cfg.get("scale", 100))
+    default_share = cfg.get("share_dir") or str(Path.home() / "Downloads")
+    if args.no_share is True or (args.no_share is None and not cfg.get("share_downloads", True)):
+        share_dir = None
+    elif args.share:
+        share_dir = Path(args.share).expanduser()
+    else:
+        share_dir = Path(default_share).expanduser()
+    window_size = parse_window_size(cfg.get("window_size", "2540x1390"))
+    sec_req = args.sec if args.sec is not None else str(cfg.get("sec_mode") or "auto")
+    target = args.target if args.target is not None else (str(cfg.get("target") or "").strip() or None)
+
+    use_tty = False
+    if layout_mode == "map" and os.environ.get("W365_IN_DEDICATED_TTY") != "1" and not args.same_tty:
+        use_tty = (args.tty is not None) or bool(cfg.get("tty_enabled", False))
+
+    topology_env = args.topology or ""
+    use_shim = False
+    fullscreen = False
+    multimon = False
+    client = args.client
+
+    if layout_mode == "map":
+        if topology_env:
+            use_shim = True
+            total_slices = sum(
+                max(1, int(part.split(":")[1]))
+                for part in topology_env.split(";")
+                if ":" in part
+            )
+            multimon = total_slices > 1
+            fullscreen = not multimon
+            if client == "auto":
+                client = "sdl"
+        else:
+            topo = resolve_topology(cfg, query_niri_outputs())
+            if topo["virtual_count"] > 0:
+                topology_env = topo["topology_env"]
+                use_shim = True
+                multimon = topo["virtual_count"] > 1
+                fullscreen = not multimon
+                if client == "auto":
+                    client = "sdl"
+            else:
+                multimon = True
+    elif layout_mode == "fullscreen":
+        fullscreen = True
+
+    return {
+        "layout_mode": layout_mode,
+        "fullscreen": fullscreen,
+        "multimon": multimon,
+        "client": client,
+        "topology_env": topology_env,
+        "use_shim": use_shim,
+        "teams_opt": teams_opt,
+        "teams_video": teams_video,
+        "bg_profile": str(cfg.get("bg_profile") or "auto"),
+        "hq": hq,
+        "mic": mic,
+        "scale": scale,
+        "share_dir": share_dir,
+        "window_size": window_size,
+        "sec_req": sec_req,
+        "auth_persistence": str(cfg.get("auth_persistence") or "until_expired"),
+        "target": target,
+        "tenant": str(cfg.get("tenant") or "organizations"),
+        "use_tty": use_tty,
+    }
+
+
+def _fetch_rdp_session(token: str, target: str | None) -> tuple[Path, str]:
+    resources = discover_resources(token)
+    res = pick_resource(resources, target)
+    if not res["rdp_url"]:
+        sys.exit(f"Resource {res['title']!r} has no .rdp URL.")
+    st, rdp_text = http_get(res["rdp_url"], token)
+    if st != 200:
+        sys.exit(f"Failed to download .rdp ({st}): {rdp_text[:300]}")
+    rdp_path = RDP_DIR / "session.rdp"
+    rdp_path.write_text(rdp_text, encoding="utf-8")
+    os.chmod(rdp_path, 0o600)
+    print(f"Connecting to: {res['title']} ({res['workspace']})")
+    return rdp_path, str(res.get("title") or "")
+
+
+def cmd_connect(args: argparse.Namespace) -> int:
+    ensure_dir(RDP_DIR)
+    cfg = load_w365_config()
+    opts = resolve_connect_options(args, cfg)
+    auth_mode = opts["auth_persistence"]
+
+    if auth_mode == "every_connect" and os.environ.get("W365_IN_DEDICATED_TTY") != "1":
+        clear_auth_store("every_connect")
+        clear_auth_store("until_expired")
+        clear_nla_passwords()
+
+    if opts["use_tty"]:
+        if not args.rdp:
+            # Ensure refresh token is warm in current GUI session before VT switch.
+            tok, upn = get_token(opts["tenant"], mode=auth_mode)
+            if opts["sec_req"] != "aad":
+                rdp_path, res_title = _fetch_rdp_session(tok, opts["target"])
+                if detect_sec_mode(rdp_path, opts["sec_req"]) == "nla" and not load_nla_password(upn, auth_mode):
+                    prompt_res = invoke_nla_prompt_subprocess(account=upn, resource=res_title, mode=auth_mode)
+                    if not prompt_res:
+                        return 0
+                    write_pending_nla(
+                        str(prompt_res.get("account") or upn),
+                        str(prompt_res["password"]),
+                        bool(prompt_res.get("save", False)),
+                        auth_mode,
+                    )
+        target_tty, return_tty = resolve_target_tty(cfg, cli_tty=args.tty)
+        helper = _tty_helper_bin()
+        res = subprocess.run(
+            ["sudo", "-n", helper, "launch-stdin"],
+            input=json.dumps({"tty": target_tty, "return_tty": return_tty}),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            PENDING_NLA_FILE.unlink(missing_ok=True)
+            sys.exit(
+                f"Failed to launch Windows 365 on TTY{target_tty} ({(res.stdout or '').strip()}). "
+                "Authorize 'w365_tty' in NC-UI Authorization -> Sudoers."
+            )
+        print((res.stdout or "").strip() or f"Launched Windows 365 on TTY{target_tty}")
+        return 0
+
+    try:
+        token = ""
+        upn = ""
+        res_title = ""
+        if args.rdp:
+            src = Path(args.rdp).expanduser()
+            if not src.is_file():
+                sys.exit(f"RDP file not found: {src}")
+            rdp_path = RDP_DIR / "custom.rdp"
+            shutil.copy2(src, rdp_path)
+            os.chmod(rdp_path, 0o600)
+            props = read_rdp_properties(rdp_path)
+            res_title = (props.get("remotedesktopname") or ("", src.stem))[1]
+            if "gateway" in " ".join(props) or opts["sec_req"] != "nla":
+                try:
+                    token, upn = get_token(opts["tenant"], mode=auth_mode)
+                except SystemExit:
+                    pass
+        else:
+            token, upn = get_token(opts["tenant"], mode=auth_mode)
+            rdp_path, res_title = _fetch_rdp_session(token, opts["target"])
+
+        sec_mode = detect_sec_mode(rdp_path, opts["sec_req"])
+        prepare_rdp_file(
+            rdp_path,
+            fullscreen=opts["fullscreen"],
+            multimon=opts["multimon"],
+            enable_bridge_drive=True,
+            sec_mode=sec_mode,
+        )
+        bridge_dir = stage_bridge_dir()
+        freerdp_bin = find_freerdp_bin(multimon=opts["multimon"], client=opts["client"])
+        env = freerdp_env(
+            multimon=opts["multimon"],
+            fullscreen=opts["fullscreen"],
+            teams_opt=opts["teams_opt"],
+            teams_video=opts["teams_video"],
+            bg_profile=opts["bg_profile"],
+            use_shim=opts["use_shim"],
+            topology_env=opts["topology_env"],
+        )
+
+        if sec_mode != "nla":
+            argv = build_freerdp_argv(
+                freerdp_bin,
+                rdp_path,
+                sec_mode=sec_mode,
+                access_token=token,
+                upn=upn,
+                fullscreen=opts["fullscreen"],
+                multimon=opts["multimon"],
+                mic=opts["mic"],
+                scale=opts["scale"],
+                bridge_dir=bridge_dir,
+                hq=opts["hq"],
+                share_dir=opts["share_dir"],
+                teams_opt=opts["teams_opt"],
+                window_size=opts["window_size"],
+            )
+            rc, _ = run_freerdp(argv, access_token=token, bridge_dir=bridge_dir, env=env, auth_mode=auth_mode)
+            return rc
+
+        err_msg = ""
+        for attempt in range(3):
+            nla_pw: str | None = None
+            want_save = False
+            from_keyring = False
+            if attempt == 0:
+                nla_pw, want_save = consume_pending_nla(upn)
+                if not nla_pw:
+                    cached = load_nla_password(upn, auth_mode)
+                    if cached:
+                        nla_pw = cached
+                        from_keyring = True
+            if not nla_pw:
+                prompt_res = invoke_nla_prompt_subprocess(
+                    account=upn,
+                    resource=res_title,
+                    mode=auth_mode,
+                    error_msg=err_msg,
+                )
+                if not prompt_res:
+                    return 0
+                nla_pw = str(prompt_res["password"])
+                want_save = bool(prompt_res.get("save", False))
+                if not upn and prompt_res.get("account"):
+                    upn = str(prompt_res["account"]).strip()
+
+            argv = build_freerdp_argv(
+                freerdp_bin,
+                rdp_path,
+                sec_mode=sec_mode,
+                access_token=token,
+                upn=upn,
+                fullscreen=opts["fullscreen"],
+                multimon=opts["multimon"],
+                mic=opts["mic"],
+                scale=opts["scale"],
+                bridge_dir=bridge_dir,
+                hq=opts["hq"],
+                share_dir=opts["share_dir"],
+                teams_opt=opts["teams_opt"],
+                window_size=opts["window_size"],
+                use_stdin_auth=True,
+            )
+
+            def _persist_verified_pw(_acct=upn, _pw=nla_pw, _save=want_save, _cached=from_keyring) -> None:
+                if _save and not _cached:
+                    save_nla_password(_acct, _pw, auth_mode)
+
+            rc, logon_failed = run_freerdp(
+                argv,
+                access_token=token,
+                bridge_dir=bridge_dir,
+                env=env,
+                auth_mode=auth_mode,
+                nla_password=nla_pw,
+                nla_user=upn,
+                on_auth_ok=_persist_verified_pw,
+            )
+            if not logon_failed:
+                return rc
+            clear_nla_passwords(upn)
+            err_msg = _nla_logon_error_text()
+        return 1
+    finally:
+        if auth_mode == "every_connect":
+            clear_auth_store("every_connect")
+
+
+def cmd_tty_inner() -> int:
+    """Entry point invoked inside the dedicated TTY Niri compositor."""
+    deadline = time.monotonic() + 3.0
+    while time.monotonic() < deadline:
+        if query_niri_outputs():
+            break
+        time.sleep(0.15)
+    args = build_parser().parse_args(["connect", "--multimon", "--same-tty"])
+    try:
+        return cmd_connect(args)
+    finally:
+        if shutil.which("niri"):
+            subprocess.run(["niri", "msg", "action", "quit", "--skip-confirmation"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+def cmd_disconnect() -> int:
+    pids = find_active_w365_pids()
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            print(f"Sent SIGTERM to Windows 365 PID {pid}")
+        except ProcessLookupError:
+            pass
+    if Path("/run/nc-w365-tty.json").exists():
+        subprocess.run(["sudo", "-n", _tty_helper_bin(), "stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    if load_w365_config().get("auth_persistence") == "every_connect":
+        clear_auth_store("every_connect")
+    if not pids and not Path("/run/nc-w365-tty.json").exists():
+        print("No active Windows 365 RDP session found.")
+    return 0
+
+
+def cmd_logout() -> int:
+    clear_all_auth_stores()
+    print("Cleared cached Windows 365 tokens and WebKit sign-in sessions.")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="w365", description="Native Windows 365 + isolated Brave Teams launcher.")
+    sub = p.add_subparsers(dest="cmd")
+
+    pc = sub.add_parser("connect", help="Connect to Windows 365 via FreeRDP 3 (default)")
+    pc.add_argument("target", nargs="?", default=None, help="Resource index or name substring (defaults to first Desktop)")
+    pc.add_argument("--rdp", help="Use an existing local .rdp/.rdpw file")
+    pc.add_argument("--fullscreen", action="store_true", help="Start in single-monitor fullscreen")
+    pc.add_argument("--multimon", action="store_true", help="Use configured monitor map / multi-monitor fullscreen")
+    pc.add_argument("--tiled", action="store_true", help="Start in single tiled Niri window")
+    pc.add_argument("--tty", nargs="?", const=0, type=int, default=None, help="Launch multi-monitor session on a dedicated TTY")
+    pc.add_argument("--same-tty", action="store_true", help="Force launch inside current Niri session")
+    pc.add_argument("--topology", help="Override W365_TOPOLOGY spec (e.g. DP-1:2:0;DP-3:1:-1)")
+    pc.add_argument("--mic", action="store_true", default=None, help="Redirect microphone into Windows 365")
+    pc.add_argument("--sec", choices=["auto", "aad", "nla"], default=None, help="RDP auth mode")
+    pc.add_argument("--scale", type=int, default=None, help="Desktop scale percentage (default: from config or 100)")
+    pc.add_argument(
+        "--client",
+        choices=["auto", "x11", "sdl"],
+        default="auto",
+        help="FreeRDP client backend (auto: xfreerdp3 tiled, sdl-freerdp3 map/multimon)",
+    )
+    pc.add_argument("--hq", action="store_true", default=None, help="Use AVC444 4:4:4 chroma instead of faster AVC420")
+    pc.add_argument("--share", default=None, help="Local directory shared as \\\\tsclient\\<name> (default: ~/Downloads)")
+    pc.add_argument("--no-share", action="store_true", default=None, help="Disable sharing local folder")
+    pc.add_argument("--no-teams-opt", action="store_true", default=None, help="Disable Teams VDI media optimization (/dvc:teams-redir)")
+    pc.add_argument("--teams-video", action="store_true", default=None, help="Enable experimental local webcam & video windows for Teams VDI optimization")
+
+    sub.add_parser("list", help="List available Windows 365 / AVD resources")
+    sub.add_parser("disconnect", help="Disconnect active Windows 365 FreeRDP / TTY session")
+
+    pt = sub.add_parser("teams", help="Open Microsoft Teams in an isolated Brave Wayland app")
+    pt.add_argument("url", nargs="?", default=DEFAULT_TEAMS_URL, help="Teams URL or msteams:// link")
+    pt.add_argument("--settings", action="store_true", help="Open isolated Brave Shields settings")
+
+    sub.add_parser("logout", help="Clear cached tokens and WebKit SSO cookies")
+    sub.add_parser("_tty-inner")
+
+    po = sub.add_parser("_oauth")
+    po.add_argument("--immediate", action="store_true")
+    po.add_argument("--mode", choices=list(AUTH_PERSISTENCE_MODES), default="until_expired")
+    po.add_argument("url")
+
+    pn = sub.add_parser("_nla-prompt")
+    pn.add_argument("--mode", choices=list(AUTH_PERSISTENCE_MODES), default="until_expired")
+    pn.add_argument("--account", default="")
+    pn.add_argument("--resource", default="")
+    pn.add_argument("--error", default="")
+
+    pr = sub.add_parser("_rdsaad-token")
+    pr.add_argument("scope")
+    pr.add_argument("req_cnf")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    known = {"connect", "disconnect", "list", "teams", "logout", "_tty-inner", "_oauth", "_nla-prompt", "_rdsaad-token", "-h", "--help"}
+    if not raw_argv or raw_argv[0] not in known:
+        raw_argv = ["connect", *raw_argv]
+    args = build_parser().parse_args(raw_argv)
+    if args.cmd == "list":
+        return cmd_list()
+    if args.cmd == "disconnect":
+        return cmd_disconnect()
+    if args.cmd == "teams":
+        launch_isolated_brave_teams(args.url, settings=args.settings)
+        return 0
+    if args.cmd == "logout":
+        return cmd_logout()
+    if args.cmd == "_tty-inner":
+        return cmd_tty_inner()
+    if args.cmd == "_rdsaad-token":
+        return cmd_rdsaad_token(args.scope, args.req_cnf)
+    if args.cmd == "_nla-prompt":
+        from core.w365_auth_ui import run_nla_prompt
+
+        res = run_nla_prompt(
+            account=args.account,
+            resource=args.resource,
+            auth_mode=args.mode,
+            keyring_ok=nla_keyring_available(),
+            error_msg=args.error,
+            primary_output=get_ncui_primary_output(),
+        )
+        if res:
+            print(json.dumps(res))
+            return 0
+        return 1
+    if args.cmd == "_oauth":
+        uri = run_oauth_webview(args.url, show_immediately=args.immediate, mode=args.mode)
+        if not uri:
+            return 1
+        print(uri)
+        return 0
+    return cmd_connect(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

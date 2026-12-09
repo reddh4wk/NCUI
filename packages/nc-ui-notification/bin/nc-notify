@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""NC-UI desktop notification helper (`nc-notify`, pure Python stdlib)."""
+
+from __future__ import annotations
+
+import argparse
+import html
+from html.parser import HTMLParser
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+_ANSI_COLORS = {
+    "30": "#000000", "31": "#ff5555", "32": "#50fa7b", "33": "#f1fa8c",
+    "34": "#bd93f9", "35": "#ff79c6", "36": "#8be9fd", "37": "#bbbbbb",
+    "90": "#555555", "91": "#ff6e6e", "92": "#69ff94", "93": "#ffffa5",
+    "94": "#d6acff", "95": "#ff92df", "96": "#a4ffff", "97": "#ffffff",
+}
+_CSI_RE = re.compile(r"\x1b\[([0-9:;<=>?]*)([@A-Za-z])")
+_COLOR_STYLE_RE = re.compile(r"color\s*:\s*([^;\"'<>&]+)", re.IGNORECASE)
+
+
+def ansi_to_pango(text: str) -> str:
+    for lit in ("\\033[", "\\e[", "\\x1B[", "\\x1b["):
+        text = text.replace(lit, "\x1b[")
+    out: list[str] = []
+    pos = 0
+    open_spans = 0
+    for m in _CSI_RE.finditer(text):
+        out.append(html.escape(text[pos:m.start()], quote=False))
+        pos = m.end()
+        if m.group(2) != "m":
+            continue
+        codes = (m.group(1) or "0").split(";")
+        attrs: list[str] = []
+        for code in codes:
+            if code == "0":
+                out.append("</span>" * open_spans)
+                open_spans = 0
+                attrs.clear()
+            elif code == "1":
+                attrs.append('weight="bold"')
+            elif code == "3":
+                attrs.append('style="italic"')
+            elif code == "4":
+                attrs.append('underline="single"')
+            elif code in _ANSI_COLORS:
+                attrs.append(f'foreground="{_ANSI_COLORS[code]}"')
+        if attrs:
+            out.append(f"<span {' '.join(attrs)}>")
+            open_spans += 1
+    out.append(html.escape(text[pos:], quote=False))
+    if open_spans:
+        out.append("</span>" * open_spans)
+    return "".join(out)
+
+
+class _HtmlToPango(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.out: list[str] = []
+        self.stack: list[str] = []
+
+    def _pop(self, want: str) -> None:
+        if want not in self.stack:
+            return
+        while self.stack:
+            top = self.stack.pop()
+            self.out.append("</span>" if top == "p_span" else f"</{top}>")
+            if top == want:
+                break
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        amap = {k.lower(): (v or "") for k, v in attrs}
+        if t == "br":
+            self.out.append("\n")
+        elif t in ("b", "strong"):
+            self.out.append("<b>")
+            self.stack.append("b")
+        elif t in ("i", "em"):
+            self.out.append("<i>")
+            self.stack.append("i")
+        elif t == "u":
+            self.out.append("<u>")
+            self.stack.append("u")
+        elif t == "p":
+            m = _COLOR_STYLE_RE.search(amap.get("style", ""))
+            if m:
+                self.out.append(f'<span foreground="{html.escape(m.group(1).strip(), quote=True)}">')
+                self.stack.append("p_span")
+        elif t == "font" and amap.get("color"):
+            col = re.sub(r"[\"'<>&]", "", amap["color"].strip())
+            self.out.append(f'<span foreground="{col}">')
+            self.stack.append("span")
+        elif t == "span":
+            m = _COLOR_STYLE_RE.search(amap.get("style", ""))
+            if m:
+                self.out.append(f'<span foreground="{html.escape(m.group(1).strip(), quote=True)}">')
+            else:
+                self.out.append("<span>")
+            self.stack.append("span")
+        else:
+            self.out.append(html.escape(self.get_starttag_text() or f"<{tag}>", quote=False))
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t == "p":
+            self._pop("p_span")
+            self.out.append("\n")
+        elif t in ("b", "strong"):
+            self._pop("b")
+        elif t in ("i", "em"):
+            self._pop("i")
+        elif t == "u":
+            self._pop("u")
+        elif t in ("font", "span"):
+            self._pop("span")
+        else:
+            self.out.append(html.escape(f"</{tag}>", quote=False))
+
+    def handle_data(self, data: str) -> None:
+        self.out.append(html.escape(data, quote=False))
+
+    def finish(self) -> str:
+        while self.stack:
+            top = self.stack.pop()
+            self.out.append("</span>" if top == "p_span" else f"</{top}>")
+        return "".join(self.out)
+
+
+def html_to_pango(text: str) -> str:
+    p = _HtmlToPango()
+    p.feed(text)
+    p.close()
+    return p.finish()
+
+
+def _read_max_notifs(cfg_home: str) -> int:
+    for sub in ("ncui", "nc-ui"):
+        p = os.path.join(cfg_home, sub, "nc-addons.conf")
+        if os.path.isfile(p):
+            try:
+                val = ""
+                for ln in open(p, "r", encoding="utf-8", errors="ignore"):
+                    m = re.match(r"^\s*max_notifications\s*=\s*(\d+)\s*$", ln)
+                    if m:
+                        val = m.group(1)
+                if val:
+                    return int(val)
+            except OSError:
+                pass
+            break
+    return 50
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="nc-notify", add_help=True)
+    ap.add_argument("--title", default="Notification")
+    ap.add_argument("--body", default="")
+    ap.add_argument("--notation", default="bash")
+    args, _unknown = ap.parse_known_args()
+
+    conv = html_to_pango if args.notation == "html" else ansi_to_pango
+    p_title = conv(args.title)
+    p_body = conv(args.body)
+
+    cfg_home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    cache_home = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    hist_file = os.path.join(cache_home, "ncui", "nc_notifications.json")
+    legacy_file = os.path.join(cache_home, "nc_notifications.json")
+    os.makedirs(os.path.dirname(hist_file), exist_ok=True)
+    if not os.path.exists(hist_file) and os.path.isfile(legacy_file):
+        try:
+            shutil.copy2(legacy_file, hist_file)
+        except OSError:
+            pass
+
+    items: list = []
+    if os.path.isfile(hist_file):
+        try:
+            loaded = json.load(open(hist_file, "r", encoding="utf-8"))
+            if isinstance(loaded, list):
+                items = loaded
+        except Exception:
+            items = []
+    items.insert(0, {"id": int(time.time() * 1000), "title": p_title, "body": p_body, "deleted": False})
+    max_n = _read_max_notifs(cfg_home)
+    if max_n >= 0:
+        items = items[:max_n]
+
+    fd, tmp = tempfile.mkstemp(prefix=".nc_notif_", suffix=".tmp", dir=os.path.dirname(hist_file))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False)
+        os.replace(tmp, hist_file)
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+    if shutil.which("notify-send"):
+        return subprocess.call(["notify-send", p_title, p_body])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Compare baseline vs candidate PNG screenshot directories (MAE + changed-pixel %)."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import cairo
+
+
+def _load_rgba(path: str) -> tuple[int, int, memoryview]:
+    surf = cairo.ImageSurface.create_from_png(path)
+    if surf.get_format() != cairo.FORMAT_ARGB32:
+        dst = cairo.ImageSurface(cairo.FORMAT_ARGB32, surf.get_width(), surf.get_height())
+        cr = cairo.Context(dst)
+        cr.set_source_surface(surf, 0, 0)
+        cr.paint()
+        surf = dst
+    surf.flush()
+    return surf.get_width(), surf.get_height(), memoryview(surf.get_data())
+
+
+def _compare_pair(base_p: str, cand_p: str, px_thresh: int, diff_out: str | None) -> tuple[float, float, str]:
+    bw, bh, bd = _load_rgba(base_p)
+    cw, ch, cd = _load_rgba(cand_p)
+    if (bw, bh) != (cw, ch):
+        return 255.0, 100.0, f"SIZE {bw}x{bh} != {cw}x{ch}"
+    total_px = bw * bh
+    if total_px == 0:
+        return 0.0, 0.0, "OK"
+    sum_abs = 0
+    changed = 0
+    out_buf = bytearray(len(bd)) if diff_out else None
+    for i in range(0, len(bd), 4):
+        db = abs(bd[i] - cd[i])
+        dg = abs(bd[i + 1] - cd[i + 1])
+        dr = abs(bd[i + 2] - cd[i + 2])
+        da = abs(bd[i + 3] - cd[i + 3])
+        m = max(db, dg, dr, da)
+        sum_abs += db + dg + dr
+        if m > px_thresh:
+            changed += 1
+            if out_buf is not None:
+                out_buf[i] = 60
+                out_buf[i + 1] = 40
+                out_buf[i + 2] = 255
+                out_buf[i + 3] = 255
+        elif out_buf is not None:
+            out_buf[i] = cd[i] // 3
+            out_buf[i + 1] = cd[i + 1] // 3
+            out_buf[i + 2] = cd[i + 2] // 3
+            out_buf[i + 3] = 255
+    if out_buf is not None and changed > 0:
+        ds = cairo.ImageSurface.create_for_data(out_buf, cairo.FORMAT_ARGB32, bw, bh)
+        ds.write_to_png(diff_out)
+    mae = sum_abs / (total_px * 3.0)
+    pct = (changed * 100.0) / total_px
+    return mae, pct, "OK"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Pixel-diff regression comparator for dev/nc-shot batches.")
+    ap.add_argument("baseline_dir", help="Directory with baseline PNGs.")
+    ap.add_argument("candidate_dir", help="Directory with candidate PNGs.")
+    ap.add_argument("--px-thresh", type=int, default=4, help="Per-channel delta considered changed (default 4).")
+    ap.add_argument("--max-pct", type=float, default=1.5, help="Changed-pixel %% flagging regression (default 1.5).")
+    ap.add_argument("--diff-dir", default="", help="Optional output directory for diff heatmap PNGs.")
+    args = ap.parse_args()
+
+    if args.diff_dir:
+        os.makedirs(args.diff_dir, exist_ok=True)
+    base_files = sorted(f for f in os.listdir(args.baseline_dir) if f.endswith(".png"))
+    if not base_files:
+        print(f"No PNGs found in {args.baseline_dir}", file=sys.stderr)
+        return 2
+
+    flagged = 0
+    for fn in base_files:
+        bp = os.path.join(args.baseline_dir, fn)
+        cp = os.path.join(args.candidate_dir, fn)
+        if not os.path.isfile(cp):
+            print(f"[MISSING] {fn}")
+            flagged += 1
+            continue
+        dp = os.path.join(args.diff_dir, f"diff_{fn}") if args.diff_dir else None
+        mae, pct, note = _compare_pair(bp, cp, args.px_thresh, dp)
+        is_bad = (note != "OK") or (pct > args.max_pct)
+        tag = "DIFF" if is_bad else "OK  "
+        if is_bad:
+            flagged += 1
+        print(f"[{tag}] {fn:48s} mae={mae:5.2f}  changed={pct:6.2f}%  {note}")
+
+    print(f"Summary: {len(base_files) - flagged}/{len(base_files)} within threshold (<= {args.max_pct:.2f}%).")
+    return 1 if flagged else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
