@@ -55,7 +55,11 @@ pub struct BarStyle {
     pub disk_sync_threshold_mb: u64,
     pub network_show_bar_speed: bool,
     pub audio_show_bar_pct: bool,
+    pub ups_enabled: bool,
+    pub ups_host: String,
+    pub ups_port: u16,
     pub ups_target: String,
+    pub ups_low_pct: u32,
     pub notif_glow_mode: String,
     pub notif_glow_duration_s: f64,
     pub notif_glow_interval_s: f64,
@@ -110,7 +114,11 @@ impl Default for BarStyle {
             disk_sync_threshold_mb: 16,
             network_show_bar_speed: false,
             audio_show_bar_pct: false,
+            ups_enabled: false,
+            ups_host: "127.0.0.1".into(),
+            ups_port: 3493,
             ups_target: String::new(),
+            ups_low_pct: 20,
             notif_glow_mode: "glow".into(),
             notif_glow_duration_s: 2.4,
             notif_glow_interval_s: 0.0,
@@ -159,6 +167,10 @@ fn t_bool(tbl: &toml::Table, sec: &str, key: &str) -> Option<bool> {
 fn t_num(tbl: &toml::Table, sec: &str, key: &str) -> Option<f64> {
     let v = tbl.get(sec)?.get(key)?;
     v.as_float().or_else(|| v.as_integer().map(|i| i as f64))
+}
+
+fn t_sub<'a>(tbl: &'a toml::Table, sec: &str, sub: &str, key: &str) -> Option<&'a toml::Value> {
+    tbl.get(sec)?.get(sub)?.get(key)
 }
 
 fn load_state_json() -> Value {
@@ -262,8 +274,54 @@ pub fn load_bar_style() -> BarStyle {
     {
         s.audio_show_bar_pct = v;
     }
-    if let Some(v) = get_c_str("ups", "target").or_else(|| get_c_str("nut", "target")) {
-        s.ups_target = v;
+    if let Some(v) = st.pointer("/power/nut_enabled").and_then(Value::as_bool)
+        .or_else(|| t_sub(&usr_cfg, "power", "nut", "enabled").and_then(toml::Value::as_bool))
+        .or_else(|| t_sub(&pkg_cfg, "power", "nut", "enabled").and_then(toml::Value::as_bool))
+    {
+        s.ups_enabled = v;
+    }
+    if let Some(v) = st.pointer("/power/nut_host").and_then(Value::as_str).map(str::trim).filter(|x| !x.is_empty())
+        .or_else(|| t_sub(&usr_cfg, "power", "nut", "host").and_then(toml::Value::as_str).map(str::trim).filter(|x| !x.is_empty()))
+        .or_else(|| t_sub(&pkg_cfg, "power", "nut", "host").and_then(toml::Value::as_str).map(str::trim).filter(|x| !x.is_empty()))
+    {
+        s.ups_host = v.to_string();
+    }
+    if let Some(v) = st.pointer("/power/nut_port").and_then(Value::as_u64)
+        .or_else(|| t_sub(&usr_cfg, "power", "nut", "port").and_then(toml::Value::as_integer).map(|i| i as u64))
+        .or_else(|| t_sub(&pkg_cfg, "power", "nut", "port").and_then(toml::Value::as_integer).map(|i| i as u64))
+    {
+        s.ups_port = v.clamp(1, 65535) as u16;
+    }
+    if let Some(v) = st.pointer("/power/nut_ups_name").and_then(Value::as_str).map(str::trim).filter(|x| !x.is_empty())
+        .or_else(|| t_sub(&usr_cfg, "power", "nut", "ups_name").and_then(toml::Value::as_str).map(str::trim).filter(|x| !x.is_empty()))
+        .or_else(|| t_sub(&pkg_cfg, "power", "nut", "ups_name").and_then(toml::Value::as_str).map(str::trim).filter(|x| !x.is_empty()))
+        .map(str::to_string)
+        .or_else(|| get_c_str("ups", "target"))
+        .or_else(|| get_c_str("nut", "target"))
+    {
+        if let Some((ups_part, hp_part)) = v.split_once('@') {
+            s.ups_target = ups_part.trim().to_string();
+            if let Some((h_part, p_part)) = hp_part.rsplit_once(':') {
+                if !h_part.trim().is_empty() && s.ups_host == "127.0.0.1" {
+                    s.ups_host = h_part.trim().to_string();
+                }
+                if let Ok(p) = p_part.trim().parse::<u16>() {
+                    if p >= 1 && s.ups_port == 3493 {
+                        s.ups_port = p;
+                    }
+                }
+            } else if !hp_part.trim().is_empty() && s.ups_host == "127.0.0.1" {
+                s.ups_host = hp_part.trim().to_string();
+            }
+        } else {
+            s.ups_target = v;
+        }
+    }
+    if let Some(v) = st.pointer("/power/ups_low_pct").and_then(Value::as_u64)
+        .or_else(|| t_sub(&usr_cfg, "power", "nut", "low_pct").and_then(toml::Value::as_integer).map(|i| i as u64))
+        .or_else(|| t_sub(&pkg_cfg, "power", "nut", "low_pct").and_then(toml::Value::as_integer).map(|i| i as u64))
+    {
+        s.ups_low_pct = v.clamp(1, 99) as u32;
     }
     if let Ok(raw) = fs::read_to_string(ncui_config_dir().join("notifications_rules.json")) {
         if let Ok(nr) = serde_json::from_str::<Value>(&raw) {

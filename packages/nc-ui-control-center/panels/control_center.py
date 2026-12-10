@@ -147,7 +147,7 @@ _URI_PREFIX_ENGINES: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     (("cc_kbd:", "cc_kbd_", "cc_mouse:"), ("input",)),
     (("cc_ctrl:", "cc_ctrl_"), ("input",)),
     (("cc_prn:", "cc_prn_"), ("printers",)),
-    (("cc_pwr:", "cc_fan_t|"), ("power", "ups")),
+    (("cc_pwr:", "cc_fan_t|"), ("ups", "power")),
     (("cc_rec:", "cc_rec_"), ("disks",)),
     (("cc_sys:",), ("disks", "telemetry", "resources")),
     (("cc_disks_",), ("disks",)),

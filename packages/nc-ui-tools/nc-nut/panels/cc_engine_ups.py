@@ -208,39 +208,49 @@ def _save_nut_toml(key: str, raw_val: str, py_val) -> None:
 
 def save_nut_config(**kwargs) -> dict:
     invalidate_cache = False
+    bar_dirty = False
+    bar_reloaded = False
     if "enabled" in kwargs:
         val = bool(kwargs["enabled"])
         STATE.set("power", "nut_enabled", val)
         _save_nut_toml("enabled", "true" if val else "false", val)
         invalidate_cache = True
+        bar_dirty = True
     if "host" in kwargs:
         val = str(kwargs["host"] or "").strip() or "127.0.0.1"
         if _is_valid_nut_token(val):
             STATE.set("power", "nut_host", val)
             _save_nut_toml("host", f'"{val}"', val)
             invalidate_cache = True
+            bar_dirty = True
     if "port" in kwargs:
         val = max(1, min(65535, int(kwargs["port"])))
         STATE.set("power", "nut_port", val)
         _save_nut_toml("port", str(val), val)
         invalidate_cache = True
+        bar_dirty = True
     if "ups_name" in kwargs:
         val = str(kwargs["ups_name"] or "").strip()
         if val == "" or _is_valid_nut_token(val):
             STATE.set("power", "nut_ups_name", val)
             _save_nut_toml("ups_name", f'"{val}"', val)
             invalidate_cache = True
+            bar_dirty = True
     if "poll_interval" in kwargs:
         val = max(1, min(3600, int(kwargs["poll_interval"])))
         STATE.set("power", "nut_poll_interval", val)
         _save_nut_toml("poll_interval", str(val), val)
         _sync_bar_ups_interval(val)
+        bar_reloaded = True
     if "low_pct" in kwargs:
         val = max(1, min(99, int(kwargs["low_pct"])))
         STATE.set("power", "ups_low_pct", val)
         _save_nut_toml("low_pct", str(val), val)
+        bar_dirty = True
     if invalidate_cache:
         invalidate_ups_cache()
+    if bar_dirty and not bar_reloaded:
+        reload_active_bar()
     return get_nut_config()
 
 
@@ -691,7 +701,6 @@ def handle_cc_ups_link(cc_panel, uri: str) -> bool:
         cancel_inline_entry(refresh=False)
         en = act.split(":", 1)[1] == "1"
         save_nut_config(enabled=en)
-        reload_active_bar()
         state_lbl = t("common.enabled").lower() if en else t("common.disabled").lower()
         _set_ups_fb(True, t("cc_power.nut_ups_monitor", p0=state_lbl))
     elif act == "inline_host":

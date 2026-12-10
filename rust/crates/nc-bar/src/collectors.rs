@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -564,37 +564,24 @@ impl SamplerState {
     }
 
     fn sample_ups(&mut self, style: &BarStyle) -> PillData {
-        // Direct NUT TCP 127.0.0.1:3493 query (ZERO upsc forks!).
-        let addr: SocketAddr = "127.0.0.1:3493".parse().unwrap();
+        // Direct NUT TCP query honoring [power.nut] / state.json settings (ZERO upsc forks!).
+        if !style.ups_enabled || style.ups_target.trim().is_empty() {
+            self.ups_name_cache = None;
+            self.record_pill_cache("ups", "");
+            return PillData { visible: false, classes: vec!["module-nc-empty".into()], ..Default::default() };
+        }
+        let host = if style.ups_host.trim().is_empty() { "127.0.0.1" } else { style.ups_host.trim() };
         let res = (|| -> Option<(Option<u32>, String)> {
+            let addr = (host, style.ups_port).to_socket_addrs().ok()?.next()?;
             let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(250)).ok()?;
             let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
             let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
             let mut reader = BufReader::new(stream.try_clone().ok()?);
 
-            let ups_name = if !style.ups_target.is_empty() {
-                style.ups_target.split('@').next().unwrap_or(&style.ups_target).to_string()
-            } else {
-                match self.ups_name_cache {
-                    Some((ts, ref cached)) if ts.elapsed() < Duration::from_secs(30) => cached.clone()?,
-                    _ => {
-                        stream.write_all(b"LIST UPS\n").ok()?;
-                        let mut found = None;
-                        let mut ln = String::new();
-                        while reader.read_line(&mut ln).ok().unwrap_or(0) > 0 {
-                            if let Some(rest) = ln.strip_prefix("UPS ") {
-                                found = rest.split_whitespace().next().map(str::to_string);
-                            }
-                            if ln.starts_with("END LIST UPS") || ln.starts_with("ERR ") {
-                                break;
-                            }
-                            ln.clear();
-                        }
-                        self.ups_name_cache = Some((Instant::now(), found.clone()));
-                        found?
-                    }
-                }
-            };
+            let ups_name = style.ups_target.trim().split('@').next().unwrap_or("").trim().to_string();
+            if ups_name.is_empty() {
+                return None;
+            }
 
             let mut get_var = |var: &str| -> Option<String> {
                 stream.write_all(format!("GET VAR {ups_name} {var}\n").as_bytes()).ok()?;
@@ -616,7 +603,7 @@ impl SamplerState {
         };
         let pct = charge_opt.unwrap_or(0);
         let on_batt = status.contains("OB");
-        let low = status.contains("LB") || pct <= 20;
+        let low = status.contains("LB") || (on_batt && pct <= style.ups_low_pct);
         let glyph = if pct >= 85 { "\u{f240}" } else if pct >= 60 { "\u{f241}" } else if pct >= 35 { "\u{f242}" } else if pct >= 15 { "\u{f243}" } else { "\u{f244}" };
         let mut classes = vec!["module-nc".into()];
         if low { classes.push("crit".into()); classes.push("low-battery".into()); }
@@ -1171,5 +1158,17 @@ mod tests {
         assert_eq!(t.text, "hello");
         assert_eq!(t.tooltip, "tip");
         assert_eq!(t.classes, vec!["warn"]);
+    }
+
+    #[test]
+    fn disabled_ups_hides_pill_cleanly() {
+        let mut s = SamplerState::new(Arc::new(AtomicBool::new(false)));
+        let mut style = BarStyle::default();
+        style.ups_enabled = false;
+        style.ups_target = "ups1".into();
+        let p = s.sample_ups(&style);
+        assert!(!p.visible);
+        assert!(p.text.is_empty());
+        assert_eq!(p.classes, vec!["module-nc-empty"]);
     }
 }

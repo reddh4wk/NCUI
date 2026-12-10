@@ -1613,6 +1613,8 @@ def handle_cc_power_link(cc_panel, uri: str) -> bool:
                 probe.spawn_bg(argv)
             else:
                 _set_pwr_fb(False, t("cc_power.fb_lock_err", p0=err_s or (argv[0] if argv else cmd)))
+    else:
+        return False
 
     if cc_panel and cc_panel.shell:
         cc_panel.shell.refresh_view()
