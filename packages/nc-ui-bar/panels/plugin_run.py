@@ -19,16 +19,22 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Pango", "1.0")
-gi.require_version("PangoCairo", "1.0")
-from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 from core import log, probe  # noqa: E402
 from core.completion import _catalog_path_bins, _scan_path_matches  # noqa: E402
-from core.config import THEME, get_cache_dir, get_quick_run_style, hex_to_rgba_f  # noqa: E402
+from core.config import THEME, get_cache_dir, get_quick_run_opts, hex_to_rgba_f  # noqa: E402
 from core.i18n import t  # noqa: E402
 from core.paths import atomic_write_text  # noqa: E402
 from panels.base import BasePanel  # noqa: E402
-from ui.canvas import Canvas, rounded_rect_path  # noqa: E402
+from ui.canvas import (  # noqa: E402
+    Canvas,
+    draw_qr_text_cy,
+    draw_quick_run_prompt,
+    quick_run_font_desc,
+    quick_run_scale_metrics,
+    rounded_rect_path,
+)
 from ui.kit import get_semantic_palette  # noqa: E402
 from ui.widgets import CustomWidgetCard  # noqa: E402
 
@@ -305,45 +311,6 @@ def _find_tab_completion(query: str, history: list[dict]) -> str | None:
     return None
 
 
-def _draw_text_cy(
-    cr,
-    pctx,
-    text: str,
-    x: float,
-    cy: float,
-    fd,
-    color_hex: str,
-    alpha: float = 1.0,
-    *,
-    max_w: float = 0.0,
-    align: str = "left",
-) -> tuple[float, float]:
-    lay = Pango.Layout.new(pctx)
-    lay.set_font_description(fd)
-    if max_w > 0.0:
-        lay.set_width(int(max_w * Pango.SCALE))
-        lay.set_ellipsize(Pango.EllipsizeMode.END)
-    if align == "right":
-        lay.set_alignment(Pango.Alignment.RIGHT)
-    elif align == "center":
-        lay.set_alignment(Pango.Alignment.CENTER)
-    lay.set_text(str(text), -1)
-    ink, log_r = lay.get_pixel_extents()
-    pw, ph = lay.get_pixel_size()
-    ink_cy = (float(ink.y) + float(ink.height) * 0.5) if ink.height > 0 else (float(log_r.height or ph) * 0.5)
-    dx = x
-    if align == "right":
-        dx = (x - max_w) if max_w > 0.0 else (x - float(pw))
-    elif align == "center":
-        dx = (x - max_w * 0.5) if max_w > 0.0 else (x - float(pw) * 0.5)
-    cr.set_source_rgba(*hex_to_rgba_f(color_hex, alpha))
-    cr.move_to(dx, cy - ink_cy)
-    PangoCairo.show_layout(cr, lay)
-    pos = lay.index_to_pos(len(str(text).encode("utf-8")))
-    adv_x = (float(pos.x) + float(pos.width)) / float(Pango.SCALE)
-    return adv_x, float(ink.height or ph)
-
-
 class _RunStageWidget(Gtk.Box):
     """Frameless Cairo Quick Run prompt stage + optional output drawer."""
 
@@ -359,8 +326,9 @@ class _RunStageWidget(Gtk.Box):
         self._scroll_x: float = 0.0
 
         # Prompt canvas (bar + Morpheus cursor + outer dark-to-transparent gradient)
+        _, init_ph, _ = quick_run_scale_metrics(get_quick_run_opts())
         self.prompt_da = Gtk.DrawingArea()
-        self.prompt_da.set_size_request(_STAGE_W, int(_PROMPT_H + 2 * _PAD_Y))
+        self.prompt_da.set_size_request(_STAGE_W, int(round(init_ph + 2 * _PAD_Y)))
         self.prompt_da.set_hexpand(True)
         self.prompt_da.set_draw_func(self._draw_prompt)
         p_click = Gtk.GestureClick()
@@ -421,19 +389,12 @@ class _RunStageWidget(Gtk.Box):
         self.drawer_ov.set_measure_overlay(drawer_fg, True)
         self.append(self.drawer_ov)
 
-    def _font_desc(self, size_pt: float, weight: Pango.Weight = Pango.Weight.BOLD):
-        ff = THEME["typography"].get("font_family", "Courier")
-        fd = Pango.FontDescription.from_string(
-            f"{ff}, DejaVu Sans Mono, monospace, Symbols Nerd Font {size_pt:g}"
-        )
-        fd.set_weight(weight)
-        return fd
-
     def sync_view(self) -> None:
         st = self.panel
         show_out = bool(st.show_output)
+        _, prompt_h, _ = quick_run_scale_metrics(get_quick_run_opts())
         # Tighten bottom padding of prompt strip when drawer sits seamlessly underneath
-        self.prompt_da.set_size_request(_STAGE_W, int(_PROMPT_H + _PAD_Y + (4.0 if show_out else _PAD_Y)))
+        self.prompt_da.set_size_request(_STAGE_W, int(round(prompt_h + _PAD_Y + (4.0 if show_out else _PAD_Y))))
         self.drawer_ov.set_visible(show_out)
 
         if show_out:
@@ -455,242 +416,34 @@ class _RunStageWidget(Gtk.Box):
         self.prompt_da.queue_draw()
         st.request_shell_refit()
 
-    # ── Quick Run Frame Renderers ────────────────────────────────────────────
-    def _draw_frame_crt_monolith(self, cr, x: float, y: float, w: float, h: float, acc: str) -> None:
-        pal = get_semantic_palette()
-        r = 6.0
-        rounded_rect_path(cr, x, y, w, h, r)
-        g = cairo.LinearGradient(0.0, y, 0.0, y + h)
-        g.add_color_stop_rgba(0.0, 0.024, 0.050, 0.040, 0.94)
-        g.add_color_stop_rgba(1.0, 0.012, 0.028, 0.022, 0.96)
-        cr.set_source(g)
-        cr.fill()
-
-        cr.save()
-        rounded_rect_path(cr, x, y, w, h, r)
-        cr.clip()
-        cr.set_source_rgba(*hex_to_rgba_f(acc, 0.045))
-        cr.set_line_width(1.0)
-        for sy in range(int(y) + 2, int(y + h), 3):
-            cr.move_to(x, sy + 0.5)
-            cr.line_to(x + w, sy + 0.5)
-        cr.stroke()
-        vg = cairo.LinearGradient(0.0, y, 0.0, y + h)
-        vg.add_color_stop_rgba(0.0, *hex_to_rgba_f(acc, 0.08))
-        vg.add_color_stop_rgba(0.28, *hex_to_rgba_f(acc, 0.0))
-        vg.add_color_stop_rgba(0.72, *hex_to_rgba_f(acc, 0.0))
-        vg.add_color_stop_rgba(1.0, *hex_to_rgba_f(acc, 0.08))
-        cr.set_source(vg)
-        cr.rectangle(x, y, w, h)
-        cr.fill()
-        cr.restore()
-
-        rounded_rect_path(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, r)
-        cr.set_source_rgba(*hex_to_rgba_f(pal["structure"], 0.55))
-        cr.set_line_width(1.0)
-        cr.stroke()
-        for lw, al in ((3.6, 0.20), (1.1, 0.80)):
-            rounded_rect_path(cr, x + 3.5, y + 3.5, w - 7.0, h - 7.0, max(2.0, r - 2.0))
-            cr.set_source_rgba(*hex_to_rgba_f(acc, al))
-            cr.set_line_width(lw)
-            cr.stroke()
-
-    def _draw_frame_glass_capsule(self, cr, x: float, y: float, w: float, h: float, acc: str) -> None:
-        pal = get_semantic_palette()
-        r = 16.0
-        for pad, al in ((4.0, 0.10), (1.5, 0.20)):
-            rounded_rect_path(cr, x - pad, y - pad, w + 2 * pad, h + 2 * pad, r + pad)
-            cr.set_source_rgba(*hex_to_rgba_f(acc, al))
-            cr.fill()
-
-        rounded_rect_path(cr, x, y, w, h, r)
-        g = cairo.LinearGradient(0.0, y, 0.0, y + h)
-        g.add_color_stop_rgba(0.0, *hex_to_rgba_f(pal["structure_bg"], 0.94))
-        g.add_color_stop_rgba(1.0, *hex_to_rgba_f(THEME["colors"].get("surface_bg", "#080b0a"), 0.94))
-        cr.set_source(g)
-        cr.fill()
-
-        cr.save()
-        rounded_rect_path(cr, x, y, w, h, r)
-        cr.clip()
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.07)
-        cr.set_line_width(1.0)
-        cr.move_to(x + r, y + 1.0)
-        cr.line_to(x + w - r, y + 1.0)
-        cr.stroke()
-        cr.restore()
-
-        rounded_rect_path(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, r)
-        cr.set_source_rgba(*hex_to_rgba_f(acc, 0.86))
-        cr.set_line_width(1.35)
-        cr.stroke()
-
-    # ── Prompt Stage Draw (Centered >_ + text + damiano.sarl Morpheus cursor) ──
     def _draw_prompt(self, area, cr, width: int, height: int) -> None:
-        w, h = float(width), float(height)
-        if w < 200 or h < 40:
-            return
-        pal = get_semantic_palette()
-        pctx = area.get_pango_context()
         st = self.panel
-        style = get_quick_run_style()
-
-        if st.running:
-            acc = pal["intent"]
-        elif st.last_rc not in (None, 0):
-            acc = pal["fault"]
-        elif st.last_rc == 0 and st.show_output:
-            acc = pal["vitality"]
-        else:
-            acc = pal["intent"]
-
-        bx, by = _PAD_X, _PAD_Y
-        bw = w - 2.0 * _PAD_X
-        bh = _PROMPT_H
-
-        if style == "crt_monolith":
-            self._draw_frame_crt_monolith(cr, bx, by, bw, bh, acc)
-        elif style == "glass_capsule":
-            self._draw_frame_glass_capsule(cr, bx, by, bw, bh, acc)
-        # style == "transparent": zero background/frame — purely transparent except >_, text, and Morpheus cursor
-
-        cy = by + bh * 0.5
-        is_crt = (style == "crt_monolith")
-        is_trans = (style not in ("crt_monolith", "glass_capsule"))
-        fd_cmd = self._font_desc(14.5, Pango.Weight.BOLD)
+        opts = get_quick_run_opts()
         cmd = st.text
-        cpos = max(0, min(len(cmd), int(st.cursor_pos)))
-        before = cmd[:cpos]
-        at_ch = cmd[cpos : cpos + 1]
-        after = cmd[cpos + 1 :] if at_ch else ""
-
-        lay_full = Pango.Layout.new(pctx)
-        lay_full.set_font_description(fd_cmd)
-        lay_full.set_text(cmd, -1)
-        pos_full = lay_full.index_to_pos(len(cmd.encode("utf-8")))
-        full_cmd_w = (float(pos_full.x) + float(pos_full.width)) / float(Pango.SCALE)
-
-        lay_b = Pango.Layout.new(pctx)
-        lay_b.set_font_description(fd_cmd)
-        lay_b.set_text(before, -1)
-        pos_b = lay_b.index_to_pos(len(before.encode("utf-8")))
-        cur_rel_x = (float(pos_b.x) + float(pos_b.width)) / float(Pango.SCALE)
-
-        prompt_span = 34.0
-        cur_w = 12.0
-        cur_h = 22.0
-        cur_end_pad = (4.0 + cur_w) if not at_ch else 4.0
-        group_w = prompt_span + full_cmd_w + cur_end_pad
-        inner_avail = bw - 48.0
-
-        if group_w <= inner_avail:
-            gx = bx + (bw - group_w) * 0.5
-            tx0 = gx + prompt_span
-            clip_x0 = bx + 16.0
-            max_text_w = (bx + bw - 16.0) - tx0
-            self._scroll_x = 0.0
-        else:
-            gx = bx + 24.0
-            tx0 = gx + prompt_span
-            clip_x0 = tx0 - 4.0
-            max_text_w = (bx + bw - 22.0) - tx0
-            if cur_rel_x - self._scroll_x > max_text_w - cur_w - 8.0:
-                self._scroll_x = max(0.0, cur_rel_x - (max_text_w - cur_w - 8.0))
-            elif cur_rel_x - self._scroll_x < 0.0:
-                self._scroll_x = max(0.0, cur_rel_x)
-
-        # Sharp vector >_ prompt (with subtle dark backing halo when transparent)
-        if is_trans:
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.82)
-            cr.set_line_width(6.0)
-            cr.set_line_cap(cairo.LINE_CAP_ROUND)
-            cr.set_line_join(cairo.LINE_JOIN_ROUND)
-            cr.move_to(gx, cy - 7.0)
-            cr.line_to(gx + 8.5, cy)
-            cr.line_to(gx, cy + 7.0)
-            cr.move_to(gx + 11.5, cy + 7.5)
-            cr.line_to(gx + 21.5, cy + 7.5)
-            cr.stroke()
-        if is_crt or is_trans:
-            for lw_b, al_b in ((7.0, 0.14), (4.0, 0.28)):
-                cr.set_source_rgba(*hex_to_rgba_f(acc, al_b))
-                cr.set_line_width(lw_b)
-                cr.set_line_cap(cairo.LINE_CAP_ROUND)
-                cr.set_line_join(cairo.LINE_JOIN_ROUND)
-                cr.move_to(gx, cy - 7.0)
-                cr.line_to(gx + 8.5, cy)
-                cr.line_to(gx, cy + 7.0)
-                cr.move_to(gx + 11.5, cy + 7.5)
-                cr.line_to(gx + 21.5, cy + 7.5)
-                cr.stroke()
-        cr.set_source_rgba(*hex_to_rgba_f(acc, 0.98))
-        cr.set_line_width(2.5)
-        cr.set_line_cap(cairo.LINE_CAP_ROUND)
-        cr.set_line_join(cairo.LINE_JOIN_ROUND)
-        cr.move_to(gx, cy - 7.0)
-        cr.line_to(gx + 8.5, cy)
-        cr.line_to(gx, cy + 7.0)
-        cr.move_to(gx + 11.5, cy + 7.5)
-        cr.line_to(gx + 21.5, cy + 7.5)
-        cr.stroke()
-
-        cr.save()
-        cr.rectangle(clip_x0, by + 2.0, (bx + bw - 16.0) - clip_x0, bh - 4.0)
-        cr.clip()
-
-        draw_x = tx0 - self._scroll_x
-        if before:
-            if is_trans:
-                _draw_text_cy(cr, pctx, before, draw_x + 1.0, cy + 1.5, fd_cmd, "#000000", 0.85)
-            _draw_text_cy(cr, pctx, before, draw_x, cy, fd_cmd, acc, 0.24 if (is_crt or is_trans) else 0.14)
-            _draw_text_cy(cr, pctx, before, draw_x, cy, fd_cmd, pal["focus_val"], 0.98)
-
-        # Morpheus cursor (damiano.sarl CSS .term-cursor + .is-wait)
-        cx = draw_x + cur_rel_x + (4.0 if (before and not at_ch) else 1.0)
-        cy0 = cy - cur_h * 0.5
-        if st.running:
-            cr.set_source_rgba(*hex_to_rgba_f(pal["intent"], 0.25))
-            cr.rectangle(cx, cy0, cur_w, cur_h)
-            cr.fill()
-        elif st.cursor_on:
-            for pad, alpha in ((5.0, 0.18), (3.0, 0.34), (1.2, 0.62)):
-                rounded_rect_path(cr, cx - pad, cy0 - pad, cur_w + 2 * pad, cur_h + 2 * pad, 1.5)
-                cr.set_source_rgba(*hex_to_rgba_f(pal["intent"], alpha))
-                cr.fill()
-            rounded_rect_path(cr, cx - 0.5, cy0 - 0.5, cur_w + 1.0, cur_h + 1.0, 1.0)
-            cr.set_source_rgba(*hex_to_rgba_f("#b8ffd6", 0.85))
-            cr.set_line_width(1.0)
-            cr.stroke()
-            cr.set_source_rgba(*hex_to_rgba_f(pal["intent"], 0.98))
-            cr.rectangle(cx, cy0, cur_w, cur_h)
-            cr.fill()
-
-        if at_ch:
-            ch_col = "#020604" if (st.cursor_on and not st.running) else pal["focus_val"]
-            if is_trans and not (st.cursor_on and not st.running):
-                _draw_text_cy(cr, pctx, at_ch, cx + 1.0, cy + 1.5, fd_cmd, "#000000", 0.85)
-            adv_at, _ = _draw_text_cy(cr, pctx, at_ch, cx, cy, fd_cmd, ch_col, 0.98)
-            next_x = cx + max(cur_w, adv_at)
-        else:
-            next_x = cx + cur_w
-
-        if after:
-            if is_trans:
-                _draw_text_cy(cr, pctx, after, next_x + 1.0, cy + 1.5, fd_cmd, "#000000", 0.85)
-            adv_af, _ = _draw_text_cy(cr, pctx, after, next_x, cy, fd_cmd, pal["focus_val"], 0.98)
-            end_x = next_x + adv_af
-        else:
-            end_x = draw_x + cur_rel_x
-
-        if cmd and cpos == len(cmd):
-            ghost = st.get_ghost_suffix(cmd)
-            if ghost:
-                gx_end = end_x
-                avail = (bx + bw - 20.0) - gx_end
-                if avail > 20.0:
-                    _draw_text_cy(cr, pctx, ghost, gx_end, cy, fd_cmd, pal["schema"], 0.30, max_w=avail)
-
-        cr.restore()
+        has_cmd = bool(cmd.strip())
+        kind = st.get_cmd_kind(cmd) if has_cmd else "cli"
+        ghost = st.get_ghost_suffix(cmd) if (opts["ghost"] == "on" and cmd and st.cursor_pos == len(cmd)) else ""
+        badge_lbl = t(f"run.hint_{kind}") if (opts["cmd_hint"] == "badge" and has_cmd) else ""
+        self._scroll_x = draw_quick_run_prompt(
+            cr,
+            area.get_pango_context(),
+            width,
+            height,
+            opts=opts,
+            cmd=cmd,
+            cursor_pos=st.cursor_pos,
+            cur_alpha=st.get_cursor_alpha(),
+            running=st.running,
+            last_rc=st.last_rc,
+            show_output=st.show_output,
+            cmd_kind=kind,
+            ghost=ghost,
+            badge_lbl=badge_lbl,
+            scroll_x=self._scroll_x,
+            pad_x_outer=_PAD_X,
+            pad_y=_PAD_Y,
+            pal=get_semantic_palette(),
+        )
 
     # ── Output Drawer Draw (matches active frame style + dark outer fade) ────
     def _draw_drawer_bg(self, _area, cr, width: int, height: int) -> None:
@@ -698,17 +451,18 @@ class _RunStageWidget(Gtk.Box):
         if w < 200 or h < 40:
             return
         pal = get_semantic_palette()
-        style = get_quick_run_style()
+        opts = get_quick_run_opts()
+        frame_op = float(opts["opacity"])
         acc = pal["fault"] if (not self.panel.running and self.panel.last_rc not in (None, 0)) else pal["intent"]
         bx, by = _PAD_X, 2.0
         bw = w - 2.0 * _PAD_X
         bh = h - _PAD_Y - 2.0
 
-        r = 12.0 if style == "glass_capsule" else 6.0
-        rounded_rect_path(cr, bx, by, bw, bh, r)
+        r = min(14.0, (_PROMPT_H * 0.5) * (float(opts.get("radius_pct", 45)) / 100.0)) if opts["style"] == "glass_capsule" else 6.0
+        rounded_rect_path(cr, bx, by, bw, bh, r, outer=True)
         g = cairo.LinearGradient(0.0, by, 0.0, by + bh)
-        g.add_color_stop_rgba(0.0, *hex_to_rgba_f(THEME["colors"].get("surface_bg", "#080b0a"), 0.94))
-        g.add_color_stop_rgba(1.0, *hex_to_rgba_f(THEME["colors"].get("surface_bg", "#080b0a"), 0.88))
+        g.add_color_stop_rgba(0.0, *hex_to_rgba_f(THEME["colors"].get("surface_bg", "#080b0a"), min(1.0, 0.94 * frame_op)))
+        g.add_color_stop_rgba(1.0, *hex_to_rgba_f(THEME["colors"].get("surface_bg", "#080b0a"), min(1.0, 0.88 * frame_op)))
         cr.set_source(g)
         cr.fill()
         cr.set_source_rgba(*hex_to_rgba_f(acc if not self.panel.running else pal["structure"], 0.55))
@@ -746,8 +500,8 @@ class _RunStageWidget(Gtk.Box):
         cr.set_source_rgba(*hex_to_rgba_f(dot_col, 0.96))
         cr.fill()
 
-        fd_h = self._font_desc(10.0, Pango.Weight.BOLD)
-        _draw_text_cy(cr, pctx, f"{badge_lbl}  ·  {t('run.out_header')}", 27.0, cy, fd_h, pal["schema"], 0.92, max_w=max(120.0, w - 260.0))
+        fd_h = quick_run_font_desc(10.0, Pango.Weight.BOLD)
+        draw_qr_text_cy(cr, pctx, f"{badge_lbl}  ·  {t('run.out_header')}", 27.0, cy, fd_h, pal["schema"], 0.92, max_w=max(120.0, w - 260.0))
 
         btns = (
             [("clear", _IC_CLEAR, pal["schema"]), ("stop", f"{_IC_STOP} {t('run.btn_stop')}", pal["interrupt"])]
@@ -758,7 +512,7 @@ class _RunStageWidget(Gtk.Box):
                 ("copy", f"{_IC_COPY} {t('run.btn_copy')}", pal["vitality"]),
             ]
         )
-        fd_btn = self._font_desc(10.0, Pango.Weight.SEMIBOLD)
+        fd_btn = quick_run_font_desc(10.0, Pango.Weight.SEMIBOLD)
         bx_right = w - 10.0
         bh = 22.0
         by = (h - bh) * 0.5
@@ -776,7 +530,7 @@ class _RunStageWidget(Gtk.Box):
             cr.set_source_rgba(*hex_to_rgba_f(pal["intent"] if hov else bcol, 0.85 if hov else 0.50))
             cr.set_line_width(1.0)
             cr.stroke()
-            _draw_text_cy(cr, pctx, blbl, bx + bw_p * 0.5, cy, fd_btn, pal["focus"] if hov else bcol, 0.98, align="center")
+            draw_qr_text_cy(cr, pctx, blbl, bx + bw_p * 0.5, cy, fd_btn, pal["focus"] if hov else bcol, 0.98, align="center")
             self._hdr_hitboxes.append((bx, by, bw_p, bh, bid))
             bx_right = bx - 8.0
 
@@ -821,6 +575,9 @@ class Panel(BasePanel):
 
     def __init__(self, shell=None):
         self.title = t("run.title") if shell is not None else self.id
+        opts = get_quick_run_opts()
+        self.overlay_top_ratio = {"top": 0.14, "optical": 0.22, "center": None}.get(opts["position"], 0.22)
+        self.prefer_primary_monitor = (opts["monitor"] == "primary")
         super().__init__(shell)
         self.history: list[dict] = load_run_history()
         self.hist_browse_idx: int = -1
@@ -828,6 +585,8 @@ class Panel(BasePanel):
         self.text: str = ""
         self.cursor_pos: int = 0
         self.cursor_on: bool = True
+        self._cursor_phase_t0: float = time.monotonic()
+        self._cmd_kind_cache: tuple[str, str] = ("", "cli")
         self.show_output: bool = False
         self.output_text: str = ""
         self.running: bool = False
@@ -875,8 +634,36 @@ class Panel(BasePanel):
         ):
             GLib.idle_add(lambda: (self.shell._adjust_scroll_height() if self.shell and not self.shell._destroyed else False, False)[1])
 
+    def get_cmd_kind(self, cmd: str) -> str:
+        clean = str(cmd or "").strip()
+        if not clean:
+            return "cli"
+        if self._cmd_kind_cache[0] != clean:
+            self._cmd_kind_cache = (clean, _classify_command(clean))
+        return self._cmd_kind_cache[1]
+
+    def get_cursor_alpha(self) -> float:
+        anim = get_quick_run_opts()["cursor_anim"]
+        if os.environ.get("NC_UI_OFFSCREEN") == "1" or anim == "solid":
+            return 1.0
+        if anim == "blink":
+            return 1.0 if self.cursor_on else 0.0
+        wave = 0.5 + 0.5 * math.cos((time.monotonic() - self._cursor_phase_t0) * math.tau / 1.06)
+        return 0.24 + 0.76 * wave
+
     def _start_blink(self) -> None:
         if self._blink_tid is not None or os.environ.get("NC_UI_OFFSCREEN") == "1":
+            return
+        anim = get_quick_run_opts()["cursor_anim"]
+        if anim == "solid":
+            return
+        if anim == "breathe":
+            def _breathe() -> bool:
+                if not self.running and self._widget is not None:
+                    self._widget.prompt_da.queue_draw()
+                return True
+
+            self._blink_tid = GLib.timeout_add(33, _breathe)
             return
 
         def _toggle() -> bool:
@@ -899,6 +686,7 @@ class Panel(BasePanel):
 
     def _reset_blink_on(self) -> None:
         self.cursor_on = True
+        self._cursor_phase_t0 = time.monotonic()
         self._stop_blink()
         self._start_blink()
 

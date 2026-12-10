@@ -1,11 +1,21 @@
 #!/usr/bin/env python3
 """NC-UI Control Center — Personalization -> UI Typography, ASCII Widgets & Overlays (`cc_personalization_ui.py`)."""
 
-from core.completion import catalog_mono_fonts, rank_candidates
-from core.config import (
+import math
+import os
+import time
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Pango", "1.0")
+from gi.repository import GLib, Gtk, Pango  # noqa: E402
+
+from core.completion import catalog_mono_fonts, rank_candidates  # noqa: E402
+from core.config import (  # noqa: E402
     BOX_STYLES,
     CONFIG,
     NOTIF_STYLES,
+    QUICK_RUN_OPTS_SCHEMA,
     QUICK_RUN_STYLES,
     THEME,
     VOLUME_OVERDRIVE_STYLES,
@@ -13,7 +23,9 @@ from core.config import (
     get_hover_help_opacity_pct,
     get_hover_help_style,
     get_layout_margins,
-    get_quick_run_style,
+    get_quick_run_opacity_pct,
+    get_quick_run_opts,
+    get_quick_run_radius_pct,
     get_row_gap,
     get_sys_notif_opacity_pct,
     get_sys_notif_style,
@@ -21,11 +33,19 @@ from core.config import (
     get_toast_style,
     get_ui_scale_mode,
     get_volume_overdrive_style,
+    hex_to_rgba_f,
 )
-from core.i18n import t
-from core.state import STATE
-from ui.canvas import Canvas
-from ui.kit import (
+from core.i18n import t  # noqa: E402
+from core.state import STATE  # noqa: E402
+from ui.canvas import (  # noqa: E402
+    Canvas,
+    draw_qr_text_cy,
+    draw_quick_run_prompt,
+    quick_run_font_desc,
+    rounded_rect_path,
+    set_widget_cursor,
+)
+from ui.kit import (  # noqa: E402
     ActionBtn,
     Box,
     FoldToggle,
@@ -34,7 +54,9 @@ from ui.kit import (
     Slider,
     Txt,
     get_active_inline_entry,
+    get_semantic_palette,
 )
+from ui.widgets import AsciiCard  # noqa: E402
 from panels.cc_engine_personalization import (
     _COLLAPSE_PRESETS,
     _KV_SEP_PRESETS,
@@ -47,6 +69,151 @@ from panels.cc_engine_personalization import (
     _TITLE_BRK_PRESETS,
     _feedback_cards,
 )
+
+
+_QR_PREVIEW_SAMPLES: tuple[tuple[str, str, str], ...] = (
+    ("", "cli", ""),
+    ("antigravity-ide", "gui", " --new-window"),
+    ("btop", "tui", ""),
+    ("uname -a", "cli", ""),
+)
+
+
+class _QuickRunPreviewWidget(Gtk.DrawingArea):
+    """Live Cairo Quick Run preview embedded inside Control Center -> UI & Widgets."""
+
+    def __init__(self, canvas: Canvas):
+        super().__init__()
+        self.canvas = canvas
+        self._t0 = time.monotonic()
+        self._timer_id: int | None = None
+        self.set_size_request(min(320, max(200, int(canvas.total_px))), 112)
+        self.set_hexpand(False)
+        self.set_vexpand(False)
+        self.set_draw_func(self._on_draw)
+
+        click = Gtk.GestureClick.new()
+        click.set_button(1)
+        click.connect("pressed", self._on_press)
+        self.add_controller(click)
+
+        mot = Gtk.EventControllerMotion.new()
+        mot.connect("enter", lambda *_a: set_widget_cursor(self, "pointer"))
+        mot.connect("leave", lambda *_a: set_widget_cursor(self, None))
+        self.add_controller(mot)
+
+        self.connect("map", self._start_timer)
+        self.connect("unmap", self._stop_timer)
+        self.connect("destroy", self._stop_timer)
+
+    def sync_from(self, other: "_QuickRunPreviewWidget") -> None:
+        self.canvas = other.canvas
+        self.queue_draw()
+
+    def _on_press(self, *_args) -> None:
+        cur = int(STATE.get("personalization", "qr_preview_sample", 0) or 0)
+        STATE.set("personalization", "qr_preview_sample", (cur + 1) % len(_QR_PREVIEW_SAMPLES), immediate=False)
+        self.queue_draw()
+
+    def _start_timer(self, *_args) -> None:
+        if self._timer_id is not None or os.environ.get("NC_UI_OFFSCREEN") == "1":
+            return
+
+        def _tick() -> bool:
+            if get_quick_run_opts().get("cursor_anim") != "solid":
+                self.queue_draw()
+            return True
+
+        self._timer_id = GLib.timeout_add(33, _tick)
+
+    def _stop_timer(self, *_args) -> None:
+        if self._timer_id is not None:
+            try:
+                GLib.source_remove(self._timer_id)
+            except Exception:
+                pass
+            self._timer_id = None
+
+    def _preview_cursor_alpha(self, anim: str) -> float:
+        if os.environ.get("NC_UI_OFFSCREEN") == "1" or anim == "solid":
+            return 1.0
+        elapsed = time.monotonic() - self._t0
+        if anim == "blink":
+            return 1.0 if int(elapsed / 0.53) % 2 == 0 else 0.0
+        wave = 0.5 + 0.5 * math.cos(elapsed * math.tau / 1.06)
+        return 0.24 + 0.76 * wave
+
+    def _on_draw(self, area, cr, width: int, height: int) -> None:
+        w, h = float(width), float(height)
+        if w < 180.0 or h < 70.0:
+            return
+        pal = get_semantic_palette()
+        cw = float(self.canvas.char_w)
+        inset_x = max(14.0, round(cw * 2.0))
+        px0 = inset_x + 0.5
+        pw = max(120.0, math.floor(w - 2.0 * inset_x))
+        py0 = 6.5
+        ph = max(72.0, math.floor(h - 14.0))
+
+        # Dark backdrop stage so both Transparent and Glass Capsule read cleanly
+        rounded_rect_path(cr, px0, py0, pw, ph, 6.0, outer=True)
+        cr.set_source_rgba(*hex_to_rgba_f("#030605", 0.92))
+        cr.fill()
+
+        cr.save()
+        rounded_rect_path(cr, px0, py0, pw, ph, 6.0, outer=True)
+        cr.clip()
+        cr.set_source_rgba(*hex_to_rgba_f(pal["vitality"], 0.09))
+        for gx in range(int(px0) + 12, int(px0 + pw) - 6, 18):
+            for gy in range(int(py0) + 10, int(py0 + ph) - 6, 14):
+                cr.rectangle(gx, gy, 1.5, 1.5)
+        cr.fill()
+
+        opts = get_quick_run_opts()
+        idx = int(STATE.get("personalization", "qr_preview_sample", 0) or 0) % len(_QR_PREVIEW_SAMPLES)
+        sample_cmd, sample_kind, sample_ghost = _QR_PREVIEW_SAMPLES[idx]
+        badge_lbl = t(f"run.hint_{sample_kind}") if (opts["cmd_hint"] == "badge" and sample_cmd.strip()) else ""
+
+        cr.save()
+        cr.translate(px0, py0)
+        draw_quick_run_prompt(
+            cr,
+            area.get_pango_context(),
+            pw,
+            ph,
+            opts=opts,
+            cmd=sample_cmd,
+            cursor_pos=len(sample_cmd),
+            cur_alpha=self._preview_cursor_alpha(opts["cursor_anim"]),
+            cmd_kind=sample_kind,
+            ghost=sample_ghost,
+            badge_lbl=badge_lbl,
+            pad_x_outer=18.0,
+            pad_y=10.0,
+            center_y=ph * 0.45,
+            pal=pal,
+        )
+        cr.restore()
+
+        fd_hint = quick_run_font_desc(9.0, Pango.Weight.NORMAL)
+        draw_qr_text_cy(
+            cr,
+            area.get_pango_context(),
+            t("cc_personalization.quick_run_preview_hint"),
+            px0 + pw - 10.0,
+            py0 + ph - 10.0,
+            fd_hint,
+            pal["schema"],
+            0.62,
+            max_w=max(80.0, pw - 20.0),
+            align="right",
+        )
+        cr.restore()
+
+        rounded_rect_path(cr, px0, py0, pw, ph, 6.0, outer=True)
+        cr.set_source_rgba(*hex_to_rgba_f(pal["structure"], 0.72))
+        cr.set_line_width(1.0)
+        cr.stroke()
 
 
 def build_cards(cc_panel, canvas: Canvas) -> list:
@@ -373,8 +540,10 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
     )
     if not qr_open:
         qr_box.add_row(f"  {Txt(t('cc_personalization.desc_sec_quick_run'), role='schema')}")
+        cards.append(qr_box)
     else:
-        cur_qr_st = get_quick_run_style()
+        qr_opts = get_quick_run_opts()
+        cur_qr_st = qr_opts["style"]
         qr_box.add_kv(
             t("cc_personalization.quick_run_style_lbl"),
             " ".join(
@@ -382,6 +551,85 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
                 for s in QUICK_RUN_STYLES
             ),
         )
-    cards.append(qr_box)
+        if cur_qr_st != "transparent":
+            qr_box.add_kv(
+                t("cc_personalization.quick_run_width_lbl"),
+                " ".join(
+                    SelectPill(
+                        t(f"cc_personalization.quick_run_width_{v}"),
+                        f"cc_pers:quick_run_opt:width:{v}",
+                        selected=(qr_opts["width"] == v),
+                    )
+                    for v in QUICK_RUN_OPTS_SCHEMA["width"][1]
+                ),
+            )
+            qr_box.add_kv(
+                t("cc_personalization.quick_run_opacity_lbl"),
+                Slider(get_quick_run_opacity_pct(), "cc_pers:quick_run_op", min_val=20, max_val=100, width=26, show_pct=True, step=5),
+            )
+            qr_box.add_kv(
+                t("cc_personalization.quick_run_radius_lbl"),
+                Slider(get_quick_run_radius_pct(), "cc_pers:quick_run_rad", min_val=0, max_val=100, width=26, show_pct=True, step=5),
+            )
+        for qkey in ("scale", "position"):
+            qr_box.add_kv(
+                t(f"cc_personalization.quick_run_{qkey}_lbl"),
+                " ".join(
+                    SelectPill(
+                        t(f"cc_personalization.quick_run_{qkey}_{v}"),
+                        f"cc_pers:quick_run_opt:{qkey}:{v}",
+                        selected=(qr_opts[qkey] == v),
+                    )
+                    for v in QUICK_RUN_OPTS_SCHEMA[qkey][1]
+                ),
+            )
+
+        def _build_qr_cursor(b) -> None:
+            for qkey in ("cursor_anim", "cursor_shape", "prompt"):
+                b.add_kv(
+                    t(f"cc_personalization.quick_run_{qkey}_lbl"),
+                    " ".join(
+                        SelectPill(
+                            t(f"cc_personalization.quick_run_{qkey}_{v}"),
+                            f"cc_pers:quick_run_opt:{qkey}:{v}",
+                            selected=(qr_opts[qkey] == v),
+                        )
+                        for v in QUICK_RUN_OPTS_SCHEMA[qkey][1]
+                    ),
+                )
+
+        def _build_qr_behavior(b) -> None:
+            for qkey in ("ghost", "cmd_hint", "monitor"):
+                b.add_kv(
+                    t(f"cc_personalization.quick_run_{qkey}_lbl"),
+                    " ".join(
+                        SelectPill(
+                            t(f"cc_personalization.quick_run_{qkey}_{v}"),
+                            f"cc_pers:quick_run_opt:{qkey}:{v}",
+                            selected=(qr_opts[qkey] == v),
+                        )
+                        for v in QUICK_RUN_OPTS_SCHEMA[qkey][1]
+                    ),
+                )
+
+        qr_box.add_collapsible(
+            cc_panel,
+            "pers_qr_cursor",
+            t("cc_personalization.quick_run_sec_cursor"),
+            _build_qr_cursor,
+            summary=t("cc_personalization.quick_run_sec_cursor_desc"),
+        )
+        qr_box.add_collapsible(
+            cc_panel,
+            "pers_qr_behavior",
+            t("cc_personalization.quick_run_sec_behavior"),
+            _build_qr_behavior,
+            summary=t("cc_personalization.quick_run_sec_behavior_desc"),
+        )
+        qr_box.open_bottom = True
+        qr_foot = Box("", highlighted=False)
+        qr_foot.open_top = True
+        qr_foot.add_row(" ")
+        cards.append(AsciiCard(qr_box, canvas, embedded_widget=_QuickRunPreviewWidget(canvas), footer_box_model=qr_foot))
 
     return cards

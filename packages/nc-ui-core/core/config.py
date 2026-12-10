@@ -729,7 +729,19 @@ VALID_TABLE_RULES = ("\u2500", "\u2501", "\u2550", "\u2504")
 VALID_KV_SEPARATORS = (":", "\u203a", "\u2237")
 NOTIF_STYLES = ("tactical", "classic", "clean", "cyberpunk")
 VOLUME_OVERDRIVE_STYLES = ("reverse_sweep", "split_scale", "thermal_core")
-QUICK_RUN_STYLES = ("transparent", "crt_monolith", "glass_capsule")
+QUICK_RUN_STYLES = ("transparent", "glass_capsule")
+QUICK_RUN_OPTS_SCHEMA: dict[str, tuple[str, tuple[str, ...]]] = {
+    "style": ("transparent", QUICK_RUN_STYLES),
+    "width": ("adaptive", ("adaptive", "fixed")),
+    "scale": ("standard", ("compact", "standard", "hero")),
+    "position": ("optical", ("top", "optical", "center")),
+    "cursor_anim": ("breathe", ("blink", "breathe", "solid")),
+    "cursor_shape": ("block", ("block", "bar", "underline")),
+    "prompt": ("chevron", ("chevron", "arrow", "lambda", "dollar", "none")),
+    "ghost": ("on", ("on", "off")),
+    "cmd_hint": ("none", ("none", "tint", "badge")),
+    "monitor": ("active", ("active", "primary")),
+}
 _NOTIF_STYLE_ALIASES = {
     "micro_tag": "tactical",
     "slim_ascii": "classic",
@@ -767,6 +779,7 @@ DEFAULT_THEME = {
         "screen_margin": 4,
         "default_key_width": 20,
         "row_gap": 2,
+        "quick_run_radius_pct": 45,
     },
     "ascii": {
         "box_style": "rounded",
@@ -790,6 +803,15 @@ DEFAULT_THEME = {
         "hover_help_style": "cyberpunk",
         "volume_overdrive_style": "reverse_sweep",
         "quick_run_style": "transparent",
+        "quick_run_width": "adaptive",
+        "quick_run_scale": "standard",
+        "quick_run_position": "optical",
+        "quick_run_cursor_anim": "breathe",
+        "quick_run_cursor_shape": "block",
+        "quick_run_prompt": "chevron",
+        "quick_run_ghost": "on",
+        "quick_run_cmd_hint": "none",
+        "quick_run_monitor": "active",
     },
     "colors": {
         "surface_bg": "#080a09",
@@ -798,6 +820,7 @@ DEFAULT_THEME = {
         "toast_opacity": 0.8,
         "sys_notif_opacity": 0.8,
         "hover_help_opacity": 1.0,
+        "quick_run_opacity": 0.92,
         "bar_sync_opacity": True,
         "bar_sync_color": True,
         "window_bg": "rgba(8, 10, 9, 0.60)",
@@ -1095,8 +1118,12 @@ def sanitize_theme_dict(theme_dict: dict) -> dict:
     asc["sys_notif_style"] = _norm_notif_style(asc.get("sys_notif_style"), "clean")
     asc["toast_style"] = _norm_notif_style(asc.get("toast_style"), "tactical")
     asc["hover_help_style"] = _norm_notif_style(asc.get("hover_help_style"), "cyberpunk")
-    qrs = str(asc.get("quick_run_style") or "transparent").strip().lower()
-    asc["quick_run_style"] = qrs if qrs in QUICK_RUN_STYLES else "transparent"
+    for qr_k, (qr_def, qr_valid) in QUICK_RUN_OPTS_SCHEMA.items():
+        tk = f"quick_run_{qr_k}"
+        qv = str(asc.get(tk) or qr_def).strip().lower()
+        if qr_k == "style" and qv == "crt_monolith":
+            qv = "glass_capsule"
+        asc[tk] = qv if qv in qr_valid else qr_def
 
     colors = theme_dict.setdefault("colors", {})
     def_c = DEFAULT_THEME["colors"]
@@ -1108,6 +1135,7 @@ def sanitize_theme_dict(theme_dict: dict) -> dict:
         ("toast_opacity", 0.0),
         ("sys_notif_opacity", 0.0),
         ("hover_help_opacity", 0.0),
+        ("quick_run_opacity", 0.20),
     ):
         try:
             colors[ok] = max(lo, min(1.0, float(colors.get(ok, def_c[ok]))))
@@ -1168,6 +1196,10 @@ def sanitize_theme_dict(theme_dict: dict) -> dict:
         geom["row_gap"] = max(0, min(6, int(geom.get("row_gap", 2))))
     except Exception:
         geom["row_gap"] = 2
+    try:
+        geom["quick_run_radius_pct"] = max(0, min(100, int(geom.get("quick_run_radius_pct", 45))))
+    except Exception:
+        geom["quick_run_radius_pct"] = 45
     return theme_dict
 
 
@@ -1813,18 +1845,40 @@ def set_hover_help_style(style: str) -> str:
     return _set_notif_style("hover_help_style", style, "cyberpunk")
 
 
+def get_quick_run_opt(key: str) -> str:
+    qr_def, qr_valid = QUICK_RUN_OPTS_SCHEMA[key]
+    s = str((THEME.get("ascii") or {}).get(f"quick_run_{key}") or qr_def).strip().lower()
+    if key == "style" and s == "crt_monolith":
+        s = "glass_capsule"
+    return s if s in qr_valid else qr_def
+
+
+def set_quick_run_opt(key: str, val: str) -> str:
+    qr_def, qr_valid = QUICK_RUN_OPTS_SCHEMA[key]
+    clean = str(val or "").strip().lower()
+    if key == "style" and clean == "crt_monolith":
+        clean = "glass_capsule"
+    if clean not in qr_valid:
+        clean = qr_def
+    tk = f"quick_run_{key}"
+    THEME.setdefault("ascii", {})[tk] = clean
+    _update_toml_key_in_section("ascii", tk, f'"{clean}"', target_files=_theme_toml_targets(), create_fallback=True)
+    return clean
+
+
+def get_quick_run_opts() -> dict:
+    out = {k: get_quick_run_opt(k) for k in QUICK_RUN_OPTS_SCHEMA}
+    out["opacity"] = get_quick_run_opacity_pct() / 100.0
+    out["radius_pct"] = get_quick_run_radius_pct()
+    return out
+
+
 def get_quick_run_style() -> str:
-    s = str((THEME.get("ascii") or {}).get("quick_run_style") or "transparent").strip().lower()
-    return s if s in QUICK_RUN_STYLES else "transparent"
+    return get_quick_run_opt("style")
 
 
 def set_quick_run_style(style: str) -> str:
-    clean = str(style or "").strip().lower()
-    if clean not in QUICK_RUN_STYLES:
-        clean = "transparent"
-    THEME.setdefault("ascii", {})["quick_run_style"] = clean
-    _update_toml_key_in_section("ascii", "quick_run_style", f'"{clean}"', target_files=_theme_toml_targets(), create_fallback=True)
-    return clean
+    return set_quick_run_opt("style", style)
 
 
 def get_volume_overdrive_style() -> str:
@@ -2131,6 +2185,21 @@ def get_hover_help_opacity() -> float:
 
 def get_hover_help_opacity_pct() -> int:
     return _get_theme_opacity_pct("hover_help_opacity", 1.0)
+
+
+def get_quick_run_opacity() -> float:
+    return _get_theme_opacity("quick_run_opacity", 0.92, lo=0.20)
+
+
+def get_quick_run_opacity_pct() -> int:
+    return _get_theme_opacity_pct("quick_run_opacity", 0.92, lo_pct=20)
+
+
+def get_quick_run_radius_pct() -> int:
+    try:
+        return max(0, min(100, int((THEME.get("geometry") or {}).get("quick_run_radius_pct", 45))))
+    except Exception:
+        return 45
 
 
 def get_bar_sync_opacity() -> bool:
@@ -2456,6 +2525,24 @@ def set_sys_notif_opacity_pct(opacity_pct: int) -> int:
 
 def set_hover_help_opacity_pct(opacity_pct: int) -> int:
     return _set_theme_opacity_pct("hover_help_opacity", opacity_pct, "theme_hover_help_op_save")
+
+
+def set_quick_run_opacity_pct(opacity_pct: int) -> int:
+    return _set_theme_opacity_pct("quick_run_opacity", opacity_pct, "theme_quick_run_op_save", lo_pct=20)
+
+
+def set_quick_run_radius_pct(radius_pct: int) -> int:
+    from core import probe
+    clamped = max(0, min(100, int(radius_pct)))
+    THEME.setdefault("geometry", {})["quick_run_radius_pct"] = clamped
+    targets = _theme_toml_targets()
+
+    def _persist(v=clamped, tgts=targets) -> None:
+        _update_toml_key_in_section("geometry", "quick_run_radius_pct", str(v), target_files=tgts, create_fallback=True)
+        notify_nc_ai_theme_reload()
+
+    probe.enqueue_latest("theme_quick_run_rad_save", _persist, debounce_ms=150)
+    return clamped
 
 
 def set_surface_bg(hex_color: str, sync_bar: bool = False) -> str:

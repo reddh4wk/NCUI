@@ -9,6 +9,7 @@ from core.config import (
     get_bar_popup_icon_size_pct,
     get_effective_font_size_pt,
     get_effective_row_gap,
+    hex_to_rgba_f,
     is_inner_rounded_box_style,
 )
 from ui.gtk4_helpers import pango_context_default
@@ -1012,3 +1013,413 @@ def on_cairo_width_allocate(widget, alloc, _height=None) -> None:
     if w > (2 * widget.inset_x + 40) and abs(w - widget.widget_width) > 1:
         widget.widget_width = w
         widget.queue_draw()
+
+
+# ── Shared Quick Run Cairo Renderer (used by Quick Run & CC Preview) ─────────
+QUICK_RUN_SCALE_SPECS: dict[str, tuple[float, float, float]] = {
+    "compact": (0.86, 50.0, 12.5),
+    "standard": (1.00, 60.0, 14.5),
+    "hero": (1.24, 72.0, 18.0),
+}
+QUICK_RUN_PROMPT_GLYPHS: dict[str, str] = {
+    "arrow": "\u276f",
+    "lambda": "\u03bb",
+    "dollar": "$",
+}
+
+
+def quick_run_scale_metrics(opts: dict) -> tuple[float, float, float]:
+    """Return `(scale_factor, prompt_height_px, font_size_pt)` for Quick Run."""
+    return QUICK_RUN_SCALE_SPECS.get(str(opts.get("scale") or "standard"), QUICK_RUN_SCALE_SPECS["standard"])
+
+
+def quick_run_font_desc(size_pt: float, weight=None):
+    """Build Pango font description matching NC-UI typography for Quick Run."""
+    _ensure_pango()
+    ff = THEME["typography"].get("font_family", "Courier")
+    fd = Pango.FontDescription.from_string(
+        f"{ff}, DejaVu Sans Mono, monospace, Symbols Nerd Font {size_pt:g}"
+    )
+    fd.set_weight(weight if weight is not None else Pango.Weight.BOLD)
+    return fd
+
+
+def _qr_palette(pal: dict | None) -> dict[str, str]:
+    if isinstance(pal, dict) and "intent" in pal:
+        return pal
+    c = THEME.get("colors", {})
+    return {
+        "structure": str(c.get("structure") or "#3c4540"),
+        "structure_bg": str(c.get("structure_bg") or "#131715"),
+        "schema": str(c.get("schema") or "#8f9e96"),
+        "focus_val": str(c.get("focus_val") or "#dce3df"),
+        "intent": str(c.get("intent") or "#00f0ff"),
+        "vitality": str(c.get("vitality") or "#00e65c"),
+        "attention": str(c.get("attention") or "#ffd026"),
+        "fault": str(c.get("fault") or "#ff2442"),
+    }
+
+
+def draw_qr_text_cy(
+    cr,
+    pctx,
+    text: str,
+    x: float,
+    cy: float,
+    fd,
+    color_hex: str,
+    alpha: float = 1.0,
+    *,
+    max_w: float = 0.0,
+    align: str = "left",
+) -> tuple[float, float]:
+    """Draw vertically centered Pango text on Cairo and return `(advance_x, height)`."""
+    _ensure_pango()
+    lay = Pango.Layout.new(pctx)
+    lay.set_font_description(fd)
+    if max_w > 0.0:
+        lay.set_width(int(max_w * Pango.SCALE))
+        lay.set_ellipsize(Pango.EllipsizeMode.END)
+    if align == "right":
+        lay.set_alignment(Pango.Alignment.RIGHT)
+    elif align == "center":
+        lay.set_alignment(Pango.Alignment.CENTER)
+    lay.set_text(str(text), -1)
+    ink, log_r = lay.get_pixel_extents()
+    pw, ph = lay.get_pixel_size()
+    ink_cy = (float(ink.y) + float(ink.height) * 0.5) if ink.height > 0 else (float(log_r.height or ph) * 0.5)
+    dx = x
+    if align == "right":
+        dx = (x - max_w) if max_w > 0.0 else (x - float(pw))
+    elif align == "center":
+        dx = (x - max_w * 0.5) if max_w > 0.0 else (x - float(pw) * 0.5)
+    cr.set_source_rgba(*hex_to_rgba_f(color_hex, alpha))
+    cr.move_to(dx, cy - ink_cy)
+    PangoCairo.show_layout(cr, lay)
+    pos = lay.index_to_pos(len(str(text).encode("utf-8")))
+    adv_x = (float(pos.x) + float(pos.width)) / float(Pango.SCALE)
+    return adv_x, float(ink.height or ph)
+
+
+def draw_quick_run_glass_frame(
+    cr,
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    acc: str,
+    frame_op: float = 0.92,
+    radius_pct: float = 45.0,
+    *,
+    pal: dict | None = None,
+) -> None:
+    """Draw the Glass Capsule Quick Run frame with 0% (90 deg) to 100% (pill) corner radius."""
+    import cairo
+
+    p = _qr_palette(pal)
+    pct = max(0.0, min(100.0, float(radius_pct)))
+    r = (float(h) * 0.5) * (pct / 100.0)
+    for pad, al in ((3.0, 0.06 * frame_op), (1.0, 0.14 * frame_op)):
+        r_glow = (r + pad) if r > 0.5 else 0.0
+        rounded_rect_path(cr, x - pad, y - pad, w + 2.0 * pad, h + 2.0 * pad, r_glow, outer=True)
+        cr.set_source_rgba(*hex_to_rgba_f(acc, al))
+        cr.fill()
+
+    rounded_rect_path(cr, x, y, w, h, r, outer=True)
+    g = cairo.LinearGradient(0.0, y, 0.0, y + h)
+    g.add_color_stop_rgba(0.0, *hex_to_rgba_f(p["structure_bg"], min(1.0, 0.94 * frame_op)))
+    g.add_color_stop_rgba(1.0, *hex_to_rgba_f(THEME["colors"].get("surface_bg", "#080b0a"), min(1.0, 0.97 * frame_op)))
+    cr.set_source(g)
+    cr.fill()
+
+    if w > 2.0 * max(1.0, r) + 4.0:
+        cr.save()
+        rounded_rect_path(cr, x, y, w, h, r, outer=True)
+        cr.clip()
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.08 * frame_op)
+        cr.set_line_width(1.0)
+        hl_ins = max(1.0, r)
+        cr.move_to(x + hl_ins, y + 1.0)
+        cr.line_to(x + w - hl_ins, y + 1.0)
+        cr.stroke()
+        cr.restore()
+
+    r_in = max(0.0, r - 0.5) if r > 0.5 else 0.0
+    rounded_rect_path(cr, x + 0.5, y + 0.5, w - 1.0, h - 1.0, r_in, outer=True)
+    cr.set_source_rgba(*hex_to_rgba_f(acc, 0.64))
+    cr.set_line_width(1.15)
+    cr.stroke()
+
+
+def draw_quick_run_prompt(
+    cr,
+    pctx,
+    width: int | float,
+    height: int | float,
+    *,
+    opts: dict,
+    cmd: str,
+    cursor_pos: int,
+    cur_alpha: float,
+    running: bool = False,
+    last_rc: int | None = None,
+    show_output: bool = False,
+    cmd_kind: str = "cli",
+    ghost: str = "",
+    badge_lbl: str = "",
+    scroll_x: float = 0.0,
+    pad_x_outer: float = 16.0,
+    pad_y: float = 14.0,
+    center_y: float | None = None,
+    pal: dict | None = None,
+) -> float:
+    """Shared Quick Run prompt renderer used by both the floating overlay and CC preview."""
+    import cairo
+
+    _ensure_pango()
+    w, h = float(width), float(height)
+    if w < 140.0 or h < 36.0:
+        return float(scroll_x)
+
+    p = _qr_palette(pal)
+    style = str(opts.get("style") or "transparent")
+    if style == "crt_monolith":
+        style = "glass_capsule"
+    width_mode = str(opts.get("width") or "adaptive")
+    cursor_shape = str(opts.get("cursor_shape") or "block")
+    prompt_sym = str(opts.get("prompt") or "chevron")
+    ghost_mode = str(opts.get("ghost") or "on")
+    cmd_hint = str(opts.get("cmd_hint") or "none")
+    frame_op = float(opts.get("opacity", 0.92))
+    radius_pct = float(opts.get("radius_pct", 45.0))
+    sc, bh, font_pt = quick_run_scale_metrics(opts)
+
+    has_cmd = bool(cmd.strip())
+    kind_cols = {"gui": p["vitality"], "tui": p["attention"], "cli": p["intent"]}
+    kind_col = kind_cols.get(cmd_kind, p["intent"])
+
+    if running:
+        acc = p["intent"]
+    elif last_rc not in (None, 0):
+        acc = p["fault"]
+    elif last_rc == 0 and show_output:
+        acc = p["vitality"]
+    elif has_cmd and cmd_hint == "tint":
+        acc = kind_col
+    else:
+        acc = p["intent"]
+
+    is_trans = (style != "glass_capsule")
+    fd_cmd = quick_run_font_desc(font_pt, Pango.Weight.BOLD)
+    cpos = max(0, min(len(cmd), int(cursor_pos)))
+    before = cmd[:cpos]
+    at_ch = cmd[cpos : cpos + 1]
+    after = cmd[cpos + 1 :] if at_ch else ""
+
+    lay_full = Pango.Layout.new(pctx)
+    lay_full.set_font_description(fd_cmd)
+    lay_full.set_text(cmd, -1)
+    pos_full = lay_full.index_to_pos(len(cmd.encode("utf-8")))
+    full_cmd_w = (float(pos_full.x) + float(pos_full.width)) / float(Pango.SCALE)
+
+    lay_b = Pango.Layout.new(pctx)
+    lay_b.set_font_description(fd_cmd)
+    lay_b.set_text(before, -1)
+    pos_b = lay_b.index_to_pos(len(before.encode("utf-8")))
+    cur_rel_x = (float(pos_b.x) + float(pos_b.width)) / float(Pango.SCALE)
+
+    eff_ghost = ghost if (ghost_mode == "on" and ghost and cmd and cpos == len(cmd)) else ""
+    ghost_w = 0.0
+    if eff_ghost:
+        lay_g = Pango.Layout.new(pctx)
+        lay_g.set_font_description(fd_cmd)
+        lay_g.set_text(eff_ghost, -1)
+        pos_g = lay_g.index_to_pos(len(eff_ghost.encode("utf-8")))
+        ghost_w = (float(pos_g.x) + float(pos_g.width)) / float(Pango.SCALE)
+
+    eff_badge = badge_lbl if (cmd_hint == "badge" and has_cmd and badge_lbl) else ""
+    badge_w = 0.0
+    badge_gap = 10.0 * sc
+    badge_total_w = 0.0
+    fd_badge = None
+    if eff_badge:
+        fd_badge = quick_run_font_desc(max(8.5, 9.5 * sc), Pango.Weight.BOLD)
+        lay_bg = Pango.Layout.new(pctx)
+        lay_bg.set_font_description(fd_badge)
+        lay_bg.set_text(eff_badge, -1)
+        bw_t, _ = lay_bg.get_pixel_size()
+        badge_w = max(30.0 * sc, float(bw_t) + 14.0 * sc)
+        badge_total_w = badge_gap + badge_w
+
+    if prompt_sym == "chevron":
+        prompt_span = 17.0 * sc
+    elif prompt_sym in QUICK_RUN_PROMPT_GLYPHS:
+        lay_sym = Pango.Layout.new(pctx)
+        lay_sym.set_font_description(fd_cmd)
+        lay_sym.set_text(QUICK_RUN_PROMPT_GLYPHS[prompt_sym], -1)
+        pos_sym = lay_sym.index_to_pos(len(QUICK_RUN_PROMPT_GLYPHS[prompt_sym].encode("utf-8")))
+        sym_adv = (float(pos_sym.x) + float(pos_sym.width)) / float(Pango.SCALE)
+        prompt_span = max(12.0 * sc, sym_adv + 6.0 * sc)
+    else:
+        prompt_span = 0.0
+
+    cur_w = max(2.2, 2.6 * sc) if cursor_shape == "bar" else (12.0 * sc)
+    cur_h = 22.0 * sc
+    cur_pre_pad = 3.0 * sc if (before and not at_ch) else 0.0
+    cur_end_pad = (cur_pre_pad + cur_w) if not at_ch else (3.0 * sc)
+    group_w = prompt_span + full_cmd_w + cur_end_pad
+
+    by = (float(center_y) - bh * 0.5) if center_y is not None else float(pad_y)
+    if not is_trans and width_mode == "adaptive" and not show_output:
+        pad_x = 22.0 * sc
+        content_w = group_w + ghost_w + badge_total_w
+        min_bw = max(72.0 * sc, prompt_span + cur_w + 2.0 * pad_x)
+        max_bw = max(min_bw, w - 2.0 * float(pad_x_outer))
+        bw = max(min_bw, min(max_bw, content_w + 2.0 * pad_x))
+        bx = (w - bw) * 0.5
+    else:
+        bx = float(pad_x_outer)
+        bw = max(80.0, w - 2.0 * float(pad_x_outer))
+
+    if not is_trans:
+        draw_quick_run_glass_frame(cr, bx, by, bw, bh, acc, frame_op, radius_pct, pal=p)
+
+    cy = by + bh * 0.5
+    side_pad = 20.0 * sc if (not is_trans and width_mode == "adaptive") else 22.0
+    inner_avail = max(40.0, bw - 2.0 * side_pad - badge_total_w)
+    disp_ghost_w = min(ghost_w, max(0.0, inner_avail - group_w)) if ghost_w > 0.0 else 0.0
+    group_plus_ghost = group_w + disp_ghost_w
+
+    new_scroll_x = float(scroll_x)
+    if group_w <= inner_avail:
+        total_vis_w = group_plus_ghost + badge_total_w
+        gx = bx + (bw - total_vis_w) * 0.5
+        tx0 = gx + prompt_span
+        clip_x0 = bx + 12.0
+        clip_x1 = bx + bw - 12.0 - badge_total_w
+        new_scroll_x = 0.0
+    else:
+        gx = bx + side_pad
+        tx0 = gx + prompt_span
+        clip_x0 = tx0 - 4.0
+        clip_x1 = bx + bw - side_pad - badge_total_w
+        max_text_w = max(40.0, clip_x1 - tx0)
+        if cur_rel_x - new_scroll_x > max_text_w - cur_w - 8.0:
+            new_scroll_x = max(0.0, cur_rel_x - (max_text_w - cur_w - 8.0))
+        elif cur_rel_x - new_scroll_x < 0.0:
+            new_scroll_x = max(0.0, cur_rel_x)
+
+    if prompt_sym == "chevron":
+        def _stroke_chevron() -> None:
+            cr.move_to(gx, cy - 7.0 * sc)
+            cr.line_to(gx + 8.5 * sc, cy)
+            cr.line_to(gx, cy + 7.0 * sc)
+
+        cr.set_line_cap(cairo.LINE_CAP_ROUND)
+        cr.set_line_join(cairo.LINE_JOIN_ROUND)
+        if is_trans:
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.82)
+            cr.set_line_width(6.0 * sc)
+            _stroke_chevron()
+            cr.stroke()
+            for lw_b, al_b in ((7.0 * sc, 0.14), (4.0 * sc, 0.28)):
+                cr.set_source_rgba(*hex_to_rgba_f(acc, al_b))
+                cr.set_line_width(lw_b)
+                _stroke_chevron()
+                cr.stroke()
+        cr.set_source_rgba(*hex_to_rgba_f(acc, 0.98))
+        cr.set_line_width(2.5 * sc)
+        _stroke_chevron()
+        cr.stroke()
+    elif prompt_sym in QUICK_RUN_PROMPT_GLYPHS:
+        gtxt = QUICK_RUN_PROMPT_GLYPHS[prompt_sym]
+        if is_trans:
+            draw_qr_text_cy(cr, pctx, gtxt, gx + 1.0, cy + 1.5, fd_cmd, "#000000", 0.85)
+            draw_qr_text_cy(cr, pctx, gtxt, gx, cy, fd_cmd, acc, 0.32)
+        draw_qr_text_cy(cr, pctx, gtxt, gx, cy, fd_cmd, acc, 0.98)
+
+    cr.save()
+    cr.rectangle(clip_x0, by + 2.0, max(10.0, clip_x1 - clip_x0), bh - 4.0)
+    cr.clip()
+
+    draw_x = tx0 - new_scroll_x
+    if before:
+        if is_trans:
+            draw_qr_text_cy(cr, pctx, before, draw_x + 1.0, cy + 1.5, fd_cmd, "#000000", 0.85)
+        draw_qr_text_cy(cr, pctx, before, draw_x, cy, fd_cmd, acc, 0.24 if is_trans else 0.14)
+        draw_qr_text_cy(cr, pctx, before, draw_x, cy, fd_cmd, p["focus_val"], 0.98)
+
+    cx = draw_x + cur_rel_x + cur_pre_pad
+    cy0 = cy - cur_h * 0.5
+    if running:
+        cr.set_source_rgba(*hex_to_rgba_f(acc, 0.25))
+        cr.rectangle(cx, cy0, cur_w, cur_h)
+        cr.fill()
+    elif cur_alpha > 0.01:
+        if cursor_shape == "block":
+            cr.set_source_rgba(*hex_to_rgba_f(acc, 0.98 * cur_alpha))
+            cr.rectangle(round(cx), round(cy0), round(cur_w), round(cur_h))
+            cr.fill()
+        elif cursor_shape == "bar":
+            for pad, alpha in ((3.5 * sc, 0.18), (1.5 * sc, 0.40)):
+                rounded_rect_path(cr, cx - pad, cy0 - pad * 0.4, cur_w + 2.0 * pad, cur_h + 0.8 * pad, 1.2, outer=True)
+                cr.set_source_rgba(*hex_to_rgba_f(acc, alpha * cur_alpha))
+                cr.fill()
+            rounded_rect_path(cr, cx, cy0, cur_w, cur_h, 1.0, outer=True)
+            cr.set_source_rgba(*hex_to_rgba_f(acc, 0.98 * cur_alpha))
+            cr.fill()
+        else:
+            ul_h = max(2.5, 3.0 * sc)
+            uy = cy0 + cur_h - ul_h
+            for pad, alpha in ((3.0 * sc, 0.20), (1.2 * sc, 0.45)):
+                rounded_rect_path(cr, cx - pad, uy - pad * 0.5, cur_w + 2.0 * pad, ul_h + pad, 1.2, outer=True)
+                cr.set_source_rgba(*hex_to_rgba_f(acc, alpha * cur_alpha))
+                cr.fill()
+            rounded_rect_path(cr, cx, uy, cur_w, ul_h, 1.0, outer=True)
+            cr.set_source_rgba(*hex_to_rgba_f(acc, 0.98 * cur_alpha))
+            cr.fill()
+
+    invert_at = (cursor_shape == "block" and cur_alpha > 0.55 and not running)
+    if at_ch:
+        ch_col = "#020604" if invert_at else p["focus_val"]
+        if is_trans and not invert_at:
+            draw_qr_text_cy(cr, pctx, at_ch, cx + 1.0, cy + 1.5, fd_cmd, "#000000", 0.85)
+        adv_at, _ = draw_qr_text_cy(cr, pctx, at_ch, cx, cy, fd_cmd, ch_col, 0.98)
+        next_x = cx + max(cur_w, adv_at)
+    else:
+        next_x = cx + cur_w
+
+    if after:
+        if is_trans:
+            draw_qr_text_cy(cr, pctx, after, next_x + 1.0, cy + 1.5, fd_cmd, "#000000", 0.85)
+        adv_af, _ = draw_qr_text_cy(cr, pctx, after, next_x, cy, fd_cmd, p["focus_val"], 0.98)
+        end_x = next_x + adv_af
+    else:
+        end_x = cx + cur_w
+
+    ghost_drawn_w = 0.0
+    if eff_ghost:
+        avail = clip_x1 - end_x
+        if avail > 20.0:
+            adv_gh, _ = draw_qr_text_cy(cr, pctx, eff_ghost, end_x, cy, fd_cmd, p["schema"], 0.34, max_w=avail)
+            ghost_drawn_w = min(avail, adv_gh)
+
+    cr.restore()
+
+    if eff_badge and fd_badge is not None:
+        badge_x = (
+            min(bx + bw - 14.0 - badge_w, end_x + ghost_drawn_w + badge_gap)
+            if group_w <= inner_avail
+            else (bx + bw - 14.0 - badge_w)
+        )
+        badge_h = 20.0 * sc
+        badge_y = cy - badge_h * 0.5
+        rounded_rect_path(cr, badge_x, badge_y, badge_w, badge_h, 5.0, outer=True)
+        cr.set_source_rgba(*hex_to_rgba_f(kind_col, 0.16))
+        cr.fill()
+        cr.set_source_rgba(*hex_to_rgba_f(kind_col, 0.65))
+        cr.set_line_width(1.0)
+        cr.stroke()
+        draw_qr_text_cy(cr, pctx, eff_badge, badge_x + badge_w * 0.5, cy, fd_badge, kind_col, 0.96, align="center")
+
+    return new_scroll_x
