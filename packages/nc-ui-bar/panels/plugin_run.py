@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import shlex
 import signal
 import subprocess
 import threading
@@ -45,6 +46,176 @@ _IC_STOP = "\uf04d"
 _IC_COPY = "\uf0c5"
 _IC_TERM = "\uf120"
 _IC_CLEAR = "\uf00d"
+
+_SHELL_META_RE = re.compile(r"[|&;<>`\n]|\$\(")
+_SHELL_WRAPPERS = frozenset({"cd", "export", "sudo", "pkexec", "env", "nohup", "setsid", "exec", "command", "time"})
+_DESKTOP_CACHE: dict = {"ts": 0.0, "gui": set(), "tui": set()}
+
+
+def _extract_desktop_exec_bin(exec_line: str) -> str:
+    try:
+        toks = shlex.split(exec_line)
+    except ValueError:
+        toks = exec_line.split()
+    for i, tok in enumerate(toks):
+        if tok == "env" and i == 0:
+            continue
+        if "=" in tok and not tok.startswith(("/", "./", "-")):
+            continue
+        return os.path.basename(tok)
+    return ""
+
+
+def _desktop_app_kinds() -> tuple[set[str], set[str]]:
+    now = time.monotonic()
+    if now - float(_DESKTOP_CACHE["ts"]) < 60.0 and (_DESKTOP_CACHE["gui"] or _DESKTOP_CACHE["tui"]):
+        return _DESKTOP_CACHE["gui"], _DESKTOP_CACHE["tui"]
+    gui: set[str] = set()
+    tui: set[str] = set()
+    app_dirs = (
+        "/usr/share/applications",
+        "/usr/local/share/applications",
+        os.path.expanduser("~/.local/share/applications"),
+    )
+    for d in app_dirs:
+        if not os.path.isdir(d):
+            continue
+        try:
+            entries = os.scandir(d)
+        except OSError:
+            continue
+        with entries:
+            for ent in entries:
+                if not ent.name.endswith(".desktop") or not ent.is_file():
+                    continue
+                in_entry = False
+                exec_val = ""
+                term_val = False
+                try:
+                    with open(ent.path, "r", encoding="utf-8", errors="ignore") as f:
+                        for raw_ln in f:
+                            ln = raw_ln.strip()
+                            if not ln or ln.startswith("#"):
+                                continue
+                            if ln.startswith("["):
+                                if in_entry:
+                                    break
+                                in_entry = (ln == "[Desktop Entry]")
+                                continue
+                            if not in_entry or "=" not in ln:
+                                continue
+                            k, v = ln.split("=", 1)
+                            k = k.strip()
+                            if k == "Exec":
+                                exec_val = v.strip()
+                            elif k == "Terminal":
+                                term_val = (v.strip().lower() == "true")
+                except OSError:
+                    continue
+                exe = _extract_desktop_exec_bin(exec_val)
+                if not exe:
+                    continue
+                if term_val:
+                    tui.add(exe)
+                else:
+                    gui.add(exe)
+    tui.difference_update(gui)
+    _DESKTOP_CACHE.update({"ts": now, "gui": gui, "tui": tui})
+    return gui, tui
+
+
+def _classify_command(cmd: str) -> str:
+    clean = str(cmd or "").strip()
+    if not clean or _SHELL_META_RE.search(clean):
+        return "cli"
+    try:
+        toks = shlex.split(clean)
+    except ValueError:
+        toks = clean.split()
+    exe = ""
+    for tok in toks:
+        if "=" in tok and not tok.startswith(("/", "./", "-")):
+            continue
+        exe = os.path.basename(tok)
+        break
+    if not exe or exe in _SHELL_WRAPPERS:
+        return "cli"
+    gui, tui = _desktop_app_kinds()
+    if exe in gui:
+        return "gui"
+    if exe in tui:
+        return "tui"
+    return "cli"
+
+
+_SESSION_ENV_VARS = ("WAYLAND_DISPLAY", "DISPLAY", "NIRI_SOCKET", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE")
+
+
+def _has_user_systemd_session() -> bool:
+    if not probe.has_bin("systemd-run"):
+        return False
+    rt = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    return bool(rt and os.path.exists(os.path.join(rt, "systemd", "private")))
+
+
+def _with_exec(cmd: str) -> str:
+    clean = str(cmd or "").strip()
+    if not clean or _SHELL_META_RE.search(clean):
+        return clean
+    try:
+        toks = shlex.split(clean)
+    except ValueError:
+        toks = clean.split()
+    if toks and "=" in toks[0] and not toks[0].startswith(("/", "./", "-")):
+        return clean
+    return f"exec {clean}"
+
+
+def _systemd_session_env_args() -> list[str]:
+    args: list[str] = []
+    for k in _SESSION_ENV_VARS:
+        v = os.environ.get(k, "")
+        if v:
+            args.append(f"--setenv={k}={v}")
+    return args
+
+
+def _spawn_session_unit(argv: list[str], cwd: str) -> None:
+    if _has_user_systemd_session():
+        try:
+            res = subprocess.run(
+                [
+                    "systemd-run",
+                    "--user",
+                    "--no-block",
+                    "--collect",
+                    "--quiet",
+                    "--slice=app.slice",
+                    "--property=PartOf=graphical-session.target",
+                    f"--working-directory={cwd}",
+                    *_systemd_session_env_args(),
+                    "--",
+                    *argv,
+                ],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3.0,
+            )
+            if res.returncode == 0:
+                return
+        except Exception as exc:
+            log.debug(f"systemd-run fallback ({argv}): {exc}")
+    proc = subprocess.Popen(
+        argv,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+    )
+    threading.Thread(target=proc.wait, daemon=True, name="nc-run-reap").start()
 
 
 def _history_path() -> str:
@@ -819,7 +990,16 @@ class Panel(BasePanel):
             f"echo '── exit '$rc' ── {t('run.ghostty_press_key')}'; "
             "read -r _"
         )
-        probe.spawn_bg(["ghostty", "-e", "bash", "-lc", term_script], cwd=os.path.expanduser("~"))
+        _spawn_session_unit(["ghostty", "-e", "bash", "-lc", term_script], os.path.expanduser("~"))
+        if self.shell is not None:
+            self.shell._quit_window(return_to_bar=False)
+
+    def launch_detached(self, cmd: str) -> None:
+        clean = str(cmd or "").strip()
+        if not clean:
+            return
+        self.history = record_run_history(clean, 0, 0)
+        _spawn_session_unit(["bash", "-lc", _with_exec(clean)], os.path.expanduser("~"))
         if self.shell is not None:
             self.shell._quit_window(return_to_bar=False)
 
@@ -855,25 +1035,33 @@ class Panel(BasePanel):
         self._start_run_anim()
         self._ensure_widget().sync_view()
 
-        def _show_delayed() -> bool:
-            if seq == self._run_seq and self.running and not self.show_output:
-                self.show_output = True
-                if self._widget is not None:
-                    self._widget.sync_view()
-            return False
-
-        if os.environ.get("NC_UI_OFFSCREEN") != "1" and not keep_open:
-            GLib.timeout_add(360, _show_delayed)
-
         def _worker() -> None:
             chunks: list[str] = []
             n_bytes = 0
             truncated = False
             rc = 0
             try:
+                home_dir = os.path.expanduser("~")
+                if _has_user_systemd_session() and os.environ.get("NC_UI_OFFSCREEN") != "1":
+                    argv = [
+                        "systemd-run",
+                        "--user",
+                        "--scope",
+                        "--slice=app.slice",
+                        "--property=PartOf=graphical-session.target",
+                        "--collect",
+                        "--quiet",
+                        f"--working-directory={home_dir}",
+                        "--",
+                        "bash",
+                        "-lc",
+                        clean,
+                    ]
+                else:
+                    argv = ["bash", "-lc", clean]
                 proc = subprocess.Popen(
-                    ["bash", "-lc", clean],
-                    cwd=os.path.expanduser("~"),
+                    argv,
+                    cwd=home_dir,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     stdin=subprocess.DEVNULL,
@@ -886,7 +1074,7 @@ class Panel(BasePanel):
                 if proc.stdout is not None:
                     for raw_ln in proc.stdout:
                         if seq != self._run_seq:
-                            break
+                            continue
                         clean_ln = _ANSI_RE.sub("", raw_ln)
                         if not truncated:
                             bl = len(clean_ln.encode("utf-8", errors="ignore"))
@@ -931,7 +1119,7 @@ class Panel(BasePanel):
         self._reset_blink_on()
         self.history = record_run_history(self.last_cmd, rc, dur_ms)
 
-        if rc == 0 and not txt.strip() and not keep_open and dur_ms < 500 and os.environ.get("NC_UI_OFFSCREEN") != "1":
+        if rc == 0 and not txt.strip() and not keep_open and os.environ.get("NC_UI_OFFSCREEN") != "1":
             if self._widget is not None:
                 self._widget.sync_view()
             self._cancel_autoclose()
@@ -953,10 +1141,7 @@ class Panel(BasePanel):
         is_shift = bool(st & Gdk.ModifierType.SHIFT_MASK)
 
         if kv == Gdk.KEY_Escape:
-            if self.running:
-                self.stop_running()
-                return True
-            if self.show_output:
+            if self.show_output and not self.running:
                 self.handle_drawer_action("clear")
                 return True
             if self.shell is not None:
@@ -969,8 +1154,16 @@ class Panel(BasePanel):
                 return True
             if is_ctrl:
                 self.launch_in_ghostty(cmd)
+            elif is_shift:
+                self.execute_command(cmd, keep_open=True)
             else:
-                self.execute_command(cmd, keep_open=is_shift)
+                kind = _classify_command(cmd)
+                if kind == "gui":
+                    self.launch_detached(cmd)
+                elif kind == "tui":
+                    self.launch_in_ghostty(cmd)
+                else:
+                    self.execute_command(cmd, keep_open=False)
             return True
 
         if kv in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab):
@@ -1015,7 +1208,7 @@ class Panel(BasePanel):
         return False
 
     def on_destroy(self) -> None:
+        self._run_seq += 1
         self._cancel_autoclose()
         self._stop_blink()
         self._stop_run_anim()
-        self.stop_running()

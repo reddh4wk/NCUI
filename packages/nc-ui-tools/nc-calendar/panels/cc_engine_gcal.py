@@ -684,6 +684,51 @@ def _render_callback_html(ok: bool, title_s: str, body_s: str) -> bytes:
     return page.encode("utf-8")
 
 
+_BROWSER_HINTS = ("brave", "firefox", "chromium", "chrome", "zen", "vivaldi", "librewolf", "floorp", "opera", "epiphany")
+_OAUTH_TITLE_HINTS = ("google", "oauth", "accedi", "sign in")
+
+
+def _focus_browser_window_niri() -> None:
+    """Bring the browser window into Niri's viewport right after `xdg-open`."""
+    if os.environ.get("NC_UI_OFFSCREEN") == "1" or not probe.has_bin("niri"):
+        return
+    time.sleep(0.25)
+    ok_w, out_w = probe.run_cmd(["niri", "msg", "-j", "windows"], timeout=1.0)
+    if not ok_w or not out_w:
+        return
+    try:
+        wins = json.loads(out_w)
+    except Exception:
+        return
+    if not isinstance(wins, list):
+        return
+    def_stem = ""
+    if probe.has_bin("xdg-settings"):
+        ok_b, out_b = probe.run_cmd(["xdg-settings", "get", "default-web-browser"], timeout=0.6)
+        if ok_b and out_b:
+            def_stem = out_b.strip().lower().removesuffix(".desktop")
+
+    cands: list[tuple[int, int]] = []
+    for w in wins:
+        if not isinstance(w, dict) or w.get("id") is None:
+            continue
+        app = str(w.get("app_id") or "").lower()
+        if not app or "antigravity" in app:
+            continue
+        is_def = bool(def_stem and (app == def_stem or def_stem in app or app in def_stem))
+        is_browser = is_def or any(h in app for h in _BROWSER_HINTS)
+        if not is_browser:
+            continue
+        title = str(w.get("title") or "").lower()
+        has_auth = any(k in title for k in _OAUTH_TITLE_HINTS)
+        score = (2 if has_auth else 0) + (1 if is_def else 0)
+        cands.append((score, int(w["id"])))
+
+    if cands:
+        _sc, wid = max(cands, key=lambda x: x[0])
+        probe.run_cmd(["niri", "msg", "action", "focus-window", "--id", str(wid)], timeout=1.0)
+
+
 def start_gcal_auth(db_path: str, init_db_fn, on_done=None) -> tuple[bool, str]:
     global _AUTH_CANCEL, _AUTH_PENDING
     cfg = load_client_config()
@@ -765,6 +810,7 @@ def start_gcal_auth(db_path: str, init_db_fn, on_done=None) -> tuple[bool, str]:
         _AUTH_PENDING = True
 
     probe.spawn_bg(["xdg-open", auth_url])
+    threading.Thread(target=_focus_browser_window_niri, daemon=True, name="nc-gcal-focus-browser").start()
 
     def _worker():
         global _AUTH_CANCEL, _AUTH_PENDING
