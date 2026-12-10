@@ -23,6 +23,7 @@ from core.config import (
     CONFIG,
     DEFAULT_THEME,
     NOTIF_STYLES,
+    QUICK_RUN_STYLES,
     THEME,
     VOLUME_OVERDRIVE_STYLES,
     _deep_merge,
@@ -72,6 +73,7 @@ from core.config import (
     set_hover_help_opacity_pct,
     set_hover_help_style,
     set_layout_margins,
+    set_quick_run_style,
     set_row_gap,
     set_surface_bg,
     set_sys_notif_opacity_pct,
@@ -1492,6 +1494,18 @@ def handle_cc_personalization_link(cc_panel, uri: str) -> bool:
         chosen = set_volume_overdrive_style(st)
         _save_theme_file(_theme_path(), THEME)
         _set_pers_fb(True, t("cc_personalization.vol_od_style_set", p0=t(f"cc_personalization.vol_od_{chosen}")))
+    elif act.startswith("quick_run_style:"):
+        st = act.split(":", 1)[1].strip().lower()
+        if st not in QUICK_RUN_STYLES:
+            return False
+        chosen = set_quick_run_style(st)
+        _save_theme_file(_theme_path(), THEME)
+        _set_pers_fb(True, t("cc_personalization.quick_run_style_set", p0=t(f"cc_personalization.quick_run_{chosen}")))
+    elif act == "test_quick_run":
+        from core.paths import CORE_ROOT, find_bin
+        nc_ctl_bin = find_bin("nc-ctl") or os.path.join(CORE_ROOT, "bin", "nc-ctl")
+        probe.spawn_bg([nc_ctl_bin, "popup", "run"])
+        return True
     elif act.startswith("vol_od_demo:"):
         try:
             val = max(0, min(200, int(round(float(act.split(":", 1)[1])))))

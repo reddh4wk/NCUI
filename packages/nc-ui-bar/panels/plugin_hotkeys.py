@@ -5,7 +5,7 @@
 import os
 import shlex
 
-from core.config import get_screen_lock_cmd
+from core.config import get_screen_lock_cmd, get_super_bar_focus_enabled
 from core.i18n import t
 from core.state import STATE
 from panels.base import BasePanel
@@ -35,6 +35,24 @@ _GENERIC_LOCKERS = ("swaylock", "swaylock-effects", "hyprlock", "gtklock", "wayl
 
 def _format_combo(combo: str) -> str:
     return " + ".join(_KEY_NAMES.get(tok, tok) for tok in str(combo or "").split("+") if tok)
+
+
+def _is_bar_focus_tap(raw_combo: str, raw_act: str) -> bool:
+    if str(raw_combo or "").strip() not in ("F13", "XF86Tools"):
+        return False
+    norm = _norm_action_str(raw_act)
+    if not norm.startswith("spawn "):
+        return False
+    try:
+        tokens = shlex.split(norm[6:])
+    except ValueError:
+        tokens = norm[6:].split()
+    return (
+        len(tokens) >= 3
+        and os.path.basename(tokens[0]) == "nc-ctl"
+        and tokens[1] == "bar"
+        and tokens[2] == "focus-toggle"
+    )
 
 
 def _format_action(action: str, std_map: dict, lock_prog: str = "") -> str:
@@ -69,6 +87,7 @@ class Panel(BasePanel):
     icon = "\uf11c"
     centered_overlay = True
     all_monitors = True
+    max_height_ratio = 0.80
     supports_expand = False
     hover_highlight = False
     refresh_ms = 0
@@ -80,9 +99,6 @@ class Panel(BasePanel):
 
     def get_cols(self, force_expanded: bool = False) -> int:
         return 68
-
-    def get_max_height(self) -> int:
-        return 780
 
     def get_bar_pill(self) -> dict:
         return {"text": "", "tooltip": "", "class": "module-nc"}
@@ -104,20 +120,35 @@ class Panel(BasePanel):
 
         grouped = {cat: [] for cat in _CAT_ORDER}
         shown_count = 0
+        has_super_tap = False
         for b in st.get("binds", []):
             raw_combo = str(b.get("combo", ""))
             raw_act = str(b.get("action", ""))
             cat = str(b.get("cat", "custom"))
             if cat not in grouped:
                 cat = "custom"
-            c_disp = _format_combo(raw_combo)
+            is_tap = _is_bar_focus_tap(raw_combo, raw_act)
+            if is_tap:
+                has_super_tap = True
+                c_disp = t("hotkeys.key_super_tap")
+            else:
+                c_disp = _format_combo(raw_combo)
             a_desc = _format_action(raw_act, std_map, lock_prog)
             if q:
-                hay = f"{c_disp} {raw_combo} {a_desc} {raw_act} {t(f'hotkeys.cat_{cat}')}".lower()
+                extra = "super windows tap f13" if is_tap else ("windows" if "Super" in c_disp else "")
+                hay = f"{c_disp} {raw_combo} {extra} {a_desc} {raw_act} {t(f'hotkeys.cat_{cat}')}".lower()
                 if q not in hay:
                     continue
             grouped[cat].append((c_disp, a_desc))
             shown_count += 1
+
+        if not has_super_tap and get_super_bar_focus_enabled():
+            tap_k = t("hotkeys.key_super_tap")
+            tap_v = t("hotkeys.act_bar_focus")
+            tap_hay = f"{tap_k} windows f13 {tap_v} {t('hotkeys.cat_system')}".lower()
+            if not q or q in tap_hay:
+                grouped["system"].append((tap_k, tap_v))
+                shown_count += 1
 
         box = Box(
             t("hotkeys.title", p0=shown_count),

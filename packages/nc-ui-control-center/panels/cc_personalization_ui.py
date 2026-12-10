@@ -6,12 +6,14 @@ from core.config import (
     BOX_STYLES,
     CONFIG,
     NOTIF_STYLES,
+    QUICK_RUN_STYLES,
     THEME,
     VOLUME_OVERDRIVE_STYLES,
     get_effective_ui_scale,
     get_hover_help_opacity_pct,
     get_hover_help_style,
     get_layout_margins,
+    get_quick_run_style,
     get_row_gap,
     get_sys_notif_opacity_pct,
     get_sys_notif_style,
@@ -357,5 +359,29 @@ def build_cards(cc_panel, canvas: Canvas) -> list:
             Slider(hover_op_pct, "cc_pers:hover_help_op", min_val=0, max_val=100, width=26, show_pct=True, step=5),
         )
     cards.append(notif_box)
+
+    # =====================================================================
+    # BOX 4 — Quick Run Overlay (Mod+E)
+    # =====================================================================
+    qr_open, qr_fold = FoldToggle(cc_panel, "pers_sec_quick_run", default=False, uri_prefix="ui:state")
+    qr_acts = [ActionBtn(f"\uf120 {t('cc_personalization.test_quick_run_btn')}", "cc_pers:test_quick_run", tone="neutral"), qr_fold] if qr_open else [qr_fold]
+    qr_box = Box(
+        t("cc_personalization.box_quick_run"),
+        icon="\uf120",
+        actions=qr_acts,
+        highlighted=False,
+    )
+    if not qr_open:
+        qr_box.add_row(f"  {Txt(t('cc_personalization.desc_sec_quick_run'), role='schema')}")
+    else:
+        cur_qr_st = get_quick_run_style()
+        qr_box.add_kv(
+            t("cc_personalization.quick_run_style_lbl"),
+            " ".join(
+                SelectPill(t(f"cc_personalization.quick_run_{s}"), f"cc_pers:quick_run_style:{s}", selected=(cur_qr_st == s))
+                for s in QUICK_RUN_STYLES
+            ),
+        )
+    cards.append(qr_box)
 
     return cards

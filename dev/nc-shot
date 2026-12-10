@@ -368,7 +368,8 @@ def main() -> int:
         win.listbox.queue_resize()
 
         _l_min, list_nat_h, _, _ = win.listbox.measure(Gtk.Orientation.VERTICAL, popup_w_px)
-        bw = int(THEME["geometry"].get("window_border_width", 1))
+        is_frameless = bool(getattr(win.panel, "frameless_overlay", False))
+        bw = 0 if is_frameless else int(THEME["geometry"].get("window_border_width", 1))
 
         final_w = target_w if args.mode == "settings" else win._total_window_px()
         if args.viewport:
@@ -391,9 +392,7 @@ def main() -> int:
             else:
                 _ml, _mr, m_top, m_bot = win._get_popup_margins()
                 v_pad = m_top + m_bot + (2 * bw)
-                p_max = win.panel.get_max_height() if hasattr(win.panel, "get_max_height") else None
-                _mw, max_popup_h = win._get_popup_bounds_px()
-                max_h = min(int(p_max or THEME["geometry"]["popup_max_height"]), max_popup_h)
+                max_h = win._get_popup_max_content_height_px()
                 list_h = min(list_nat_h, max_h) if list_nat_h > max_h else max(list_nat_h, 24)
                 win.scrolled_window.set_policy(
                     Gtk.PolicyType.NEVER,
@@ -439,7 +438,7 @@ def main() -> int:
             final_w,
             final_h,
             dev_scale=dev_scale,
-            bg_draw_cb=lambda cr, w, h: _draw_rounded_frame(cr, w, h, rad, bg_col, brd_col),
+            bg_draw_cb=(None if is_frameless else (lambda cr, w, h: _draw_rounded_frame(cr, w, h, rad, bg_col, brd_col))),
         )
         win.destroy()
 

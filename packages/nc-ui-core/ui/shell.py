@@ -595,6 +595,8 @@ class ShellWindow(Gtk.Window):
         return max(0, bw + inner_pad - m_bot)
 
     def _get_popup_margins(self) -> tuple[int, int, int, int]:
+        if self._is_frameless_overlay():
+            return 0, 0, 0, 0
         pad, _ = get_effective_layout_margins()
         bw = int(self.geom.get("window_border_width", 1))
         s_left, s_right, s_top_hdr, s_bot = self._get_box_ink_insets()
@@ -673,6 +675,21 @@ class ShellWindow(Gtk.Window):
         max_win_w = max(380, mon_w - (2 * outer_mar))
         max_win_h = max(240, mon_h - bar_top - outer_mar - m_top - m_bot)
         return max_win_w, max_win_h
+
+    def _get_popup_max_content_height_px(self) -> int:
+        ratio = getattr(self.panel, "max_height_ratio", None)
+        if ratio is not None:
+            _mon, _mon_w, mon_h = self._resolve_target_monitor()
+            if os.environ.get("NC_UI_OFFSCREEN") == "1" and not os.environ.get("NC_SHOT_MON_H") and mon_h < 1200:
+                mon_h = 1440
+            _ml, _mr, m_top, m_bot = self._get_popup_margins()
+            bw = 0 if self._is_frameless_overlay() else int(self.geom.get("window_border_width", 1))
+            max_win_h = max(120, int(round(mon_h * float(ratio))))
+            return max(60, max_win_h - m_top - m_bot - (2 * bw))
+        p_max = self.panel.get_max_height() if hasattr(self.panel, "get_max_height") else None
+        _mw, max_popup_h = self._get_popup_bounds_px()
+        scaled_p_max = int(round(float(p_max or self.geom["popup_max_height"]) * max(1.0, get_effective_ui_scale())))
+        return min(scaled_p_max, max_popup_h)
 
     def _measure_cc_box_px(self, item) -> int:
         bm = item.box_model if hasattr(item, "box_model") else item
@@ -827,6 +844,13 @@ class ShellWindow(Gtk.Window):
         self._cancel_focus_close()
         if was_focused:
             self._cancel_leave_close()
+        if (
+            not self._is_secondary_clone
+            and bool(getattr(self.panel, "embedded_entry_mode", False))
+            and hasattr(self.panel, "get_entry_text")
+        ):
+            pos = self.panel.get_cursor_pos() if hasattr(self.panel, "get_cursor_pos") else -1
+            self.sync_inline_gtk_entry(self.panel.get_entry_text(), pos, grab_focus=True)
 
     def _schedule_focus_close(self, delay_ms: int = 110) -> None:
         if not self._is_auto_dismiss_popup() or not self._had_kbd_focus:
@@ -862,6 +886,13 @@ class ShellWindow(Gtk.Window):
             self._cancel_focus_close()
             if was_focused:
                 self._cancel_leave_close()
+            if (
+                not self._is_secondary_clone
+                and bool(getattr(self.panel, "embedded_entry_mode", False))
+                and hasattr(self.panel, "get_entry_text")
+            ):
+                pos = self.panel.get_cursor_pos() if hasattr(self.panel, "get_cursor_pos") else -1
+                self.sync_inline_gtk_entry(self.panel.get_entry_text(), pos, grab_focus=True)
             return
         if _get_active_tui_id():
             from panels.cc_engine_resources import set_active_tui
@@ -919,7 +950,7 @@ class ShellWindow(Gtk.Window):
         if self.mode == "settings":
             return self._get_cc_target_width_px()
         m_left, m_right, _mt, _mb = self._get_popup_margins()
-        bw = int(self.geom.get("window_border_width", 1))
+        bw = 0 if self._is_frameless_overlay() else int(self.geom.get("window_border_width", 1))
         return int(self._get_popup_content_width_px() + m_left + m_right + (2 * bw))
 
     def _query_niri_context(self) -> dict:
@@ -1295,6 +1326,9 @@ class ShellWindow(Gtk.Window):
     def _is_centered_overlay(self) -> bool:
         return self.mode == "popup" and bool(getattr(self.panel, "centered_overlay", False))
 
+    def _is_frameless_overlay(self) -> bool:
+        return self.mode == "popup" and bool(getattr(self.panel, "frameless_overlay", False))
+
     def _default_keyboard_mode(self):
         if self._is_centered_overlay():
             return Gtk4LayerShell.KeyboardMode.ON_DEMAND if self._is_secondary_clone else Gtk4LayerShell.KeyboardMode.EXCLUSIVE
@@ -1647,6 +1681,13 @@ class ShellWindow(Gtk.Window):
             border-radius: {rad}px;
             border: {bw}px solid {bc};
         }}
+        #main-container.frameless-overlay {{
+            background-color: transparent;
+            background-image: none;
+            border: none;
+            border-radius: 0px;
+            box-shadow: none;
+        }}
         list, row, scrolledwindow, scrollbar, #nc-card-eb {{
             background: transparent;
             background-color: transparent;
@@ -1661,27 +1702,11 @@ class ShellWindow(Gtk.Window):
         }}
         label link {{ color: inherit; text-decoration: none; }}
         label link:hover {{ color: {c_acc}; text-shadow: 0 0 4px {c_acc}; }}
-        entry#nc-run-entry, entry#nc-run-entry > text {{
-            background: transparent;
-            background-color: transparent;
-            border: none;
-            outline: none;
-            box-shadow: none;
-            padding: 0px;
-            margin: 0px;
-            min-height: 0px;
-            color: {p["focus_val"]};
-            caret-color: {c_acc};
-        }}
-        entry#nc-run-entry > text > placeholder {{
-            color: {p["inactive"]};
-            opacity: 0.72;
-        }}
         textview#nc-run-output, textview#nc-run-output text {{
             background: transparent;
             background-color: transparent;
             color: {p["focus_val"]};
-            font-size: 9.4pt;
+            font-size: 11.5pt;
         }}
         scrollbar, scrollbar > range, scrollbar > range > trough {{ min-width: 4px; min-height: 0px; margin: 0px; padding: 0px; border: none; }}
         scrollbar > range > trough > slider, scrollbar.overlay-indicator > range > trough > slider, scrollbar.overlay-indicator.hovering > range > trough > slider, scrollbar.overlay-indicator.dragging > range > trough > slider {{ background-color: rgba(255, 255, 255, 0.2); border-radius: 4px; min-width: 4px; min-height: 24px; margin: 0px; padding: 0px; border: none; }}
@@ -1701,6 +1726,8 @@ class ShellWindow(Gtk.Window):
     def _build_layout(self) -> None:
         self.main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.main_box.set_name("main-container")
+        if self._is_frameless_overlay():
+            self.main_box.add_css_class("frameless-overlay")
         self.main_box.set_hexpand(True)
         self.main_box.set_vexpand(True)
         self.root_box = self.main_box  # Alias per compatibilità con tool esterni / nc-shot
@@ -1772,14 +1799,7 @@ class ShellWindow(Gtk.Window):
         self.scrolled_window.set_propagate_natural_height(self.mode != "settings")
         self.scrolled_window.set_hexpand(True)
         self.scrolled_window.set_vexpand(True)
-        p_max = self.panel.get_max_height() if hasattr(self.panel, "get_max_height") else None
-        scaled_p_max = int(round(float(p_max or self.geom["popup_max_height"]) * max(1.0, get_effective_ui_scale())))
-        raw_max_h = self._get_cc_target_height_px() if self.mode == "settings" else scaled_p_max
-        if self.mode == "settings":
-            max_h = raw_max_h
-        else:
-            _mw, max_popup_h = self._get_popup_bounds_px()
-            max_h = min(raw_max_h, max_popup_h)
+        max_h = self._get_cc_target_height_px() if self.mode == "settings" else self._get_popup_max_content_height_px()
         self.scrolled_window.set_max_content_height(max_h)
         self.scrolled_window.set_can_focus(False)
 
@@ -2246,6 +2266,13 @@ class ShellWindow(Gtk.Window):
     def _on_realize(self, _widget) -> None:
         self._apply_dynamic_anchor()
         self._adjust_scroll_height()
+        if (
+            not self._is_secondary_clone
+            and bool(getattr(self.panel, "embedded_entry_mode", False))
+            and hasattr(self.panel, "get_entry_text")
+        ):
+            pos = self.panel.get_cursor_pos() if hasattr(self.panel, "get_cursor_pos") else -1
+            self.sync_inline_gtk_entry(self.panel.get_entry_text(), pos, grab_focus=True)
 
     def _on_prompt_visibility_change(self) -> None:
         self.bump_leave_guard(0.45)
@@ -2321,10 +2348,7 @@ class ShellWindow(Gtk.Window):
             return False
 
         _ml, _mr, m_top, m_bot = self._get_popup_margins()
-        p_max = self.panel.get_max_height() if hasattr(self.panel, "get_max_height") else None
-        _mw, max_popup_h = self._get_popup_bounds_px()
-        scaled_p_max = int(round(float(p_max or self.geom["popup_max_height"]) * max(1.0, get_effective_ui_scale())))
-        max_h = min(scaled_p_max, max_popup_h)
+        max_h = self._get_popup_max_content_height_px()
         self.scrolled_window.set_max_content_height(max_h)
         avail_list_h = max(60, max_h - prompt_h)
         if nat_h > avail_list_h:
@@ -2338,7 +2362,7 @@ class ShellWindow(Gtk.Window):
         if getattr(self, "_last_sw_size", None) != sw_sz:
             self._last_sw_size = sw_sz
             self.scrolled_window.set_size_request(-1, list_h)
-        bw = int(self.geom.get("window_border_width", 1))
+        bw = 0 if self._is_frameless_overlay() else int(self.geom.get("window_border_width", 1))
         tot_w = self._total_window_px()
         tot_h = max(24, list_h + prompt_h + m_top + m_bot + (2 * bw))
         win_sz = (tot_w, tot_h)
@@ -2397,10 +2421,12 @@ class ShellWindow(Gtk.Window):
             GLib.idle_add(self._focus_inline_entry_idle)
 
     def _focus_inline_entry_idle(self) -> bool:
-        if not self._destroyed and get_active_inline_entry() and self._inline_entry is not None and self._inline_entry.get_can_focus():
+        inline_on = bool(get_active_inline_entry()) or bool(getattr(self.panel, "embedded_entry_mode", False))
+        if not self._destroyed and inline_on and self._inline_entry is not None and self._inline_entry.get_can_focus():
             if not _entry_has_focus(self._inline_entry):
                 self._inline_entry.grab_focus()
-                self._inline_entry.set_position(len(self._inline_entry.get_text()))
+                pos = self.panel.get_cursor_pos() if (bool(getattr(self.panel, "embedded_entry_mode", False)) and hasattr(self.panel, "get_cursor_pos")) else len(self._inline_entry.get_text())
+                self._inline_entry.set_position(int(pos))
         return False
 
     def release_inline_gtk_entry(self) -> None:
@@ -2419,12 +2445,22 @@ class ShellWindow(Gtk.Window):
             Gtk4LayerShell.set_keyboard_mode(self, self._default_keyboard_mode())
 
     def _on_inline_entry_changed(self, entry) -> None:
-        if self._suppress_inline_sync or not get_active_inline_entry():
+        if self._suppress_inline_sync:
+            return
+        if bool(getattr(self.panel, "embedded_entry_mode", False)) and hasattr(self.panel, "on_entry_sync"):
+            self.panel.on_entry_sync(entry.get_text(), int(entry.get_position()))
+            return
+        if not get_active_inline_entry():
             return
         sync_inline_from_gtk_entry(entry.get_text(), entry.get_position(), shell=self)
 
     def _on_inline_cursor_notify(self, entry, _pspec) -> None:
-        if self._suppress_inline_sync or not get_active_inline_entry():
+        if self._suppress_inline_sync:
+            return
+        if bool(getattr(self.panel, "embedded_entry_mode", False)) and hasattr(self.panel, "on_entry_sync"):
+            self.panel.on_entry_sync(entry.get_text(), int(entry.get_position()))
+            return
+        if not get_active_inline_entry():
             return
         sync_inline_from_gtk_entry(entry.get_text(), entry.get_position(), shell=self)
 
@@ -3245,6 +3281,19 @@ class ShellWindow(Gtk.Window):
         elif item_bot > cur + page:
             vadj.set_value(min(upper - page, item_bot - page + 8.0))
         return False
+
+    def _scroll_overlay_by(self, delta_px: float) -> bool:
+        """Scroll `scrolled_window` vertically by `delta_px` if overflowed; return False if not scrollable."""
+        vadj = self.scrolled_window.get_vadjustment() if hasattr(self, "scrolled_window") else None
+        if not vadj:
+            return False
+        max_v = float(vadj.get_upper()) - float(vadj.get_page_size())
+        if max_v <= 1.0:
+            return False
+        cur = float(vadj.get_value())
+        nxt = max(0.0, min(max_v, cur + float(delta_px)))
+        vadj.set_value(nxt)
+        return True
 
     def _populate_settings_nav(self, target_h_px: int = None) -> None:
         p = get_semantic_palette()
@@ -4239,6 +4288,11 @@ class ShellWindow(Gtk.Window):
         if hasattr(self.panel, "on_key_press") and self.panel.on_key_press(event):
             return True
         if is_embedded_entry:
+            if self._inline_entry is not None:
+                if not self._inline_entry.get_can_focus():
+                    self._inline_entry.set_can_focus(True)
+                if not _entry_has_focus(self._inline_entry):
+                    self._inline_entry.grab_focus()
             return False
 
         if kv == Gdk.KEY_slash and not is_ctrl and not is_shift and not is_alt and self.mode == "settings" and not _get_active_tui_id():
@@ -4393,8 +4447,17 @@ class ShellWindow(Gtk.Window):
                             self._apply_focus_target(nxt_i, scroll=False)
                     GLib.idle_add(self._scroll_nav_to_active, new_idx, len(sec_ids))
                     return True
+            elif self._is_centered_overlay() and not is_shift:
+                vadj = self.scrolled_window.get_vadjustment()
+                page_sz = float(vadj.get_page_size()) if vadj else 0.0
+                if self._scroll_overlay_by(delta * max(80.0, page_sz * 0.85)):
+                    return True
             elif self.panel.supports_expand:
                 self.dispatch_uri("ui:toggle_expand")
+                return True
+
+        if self._is_centered_overlay() and not is_ctrl and not is_alt and kv in (Gdk.KEY_Home, Gdk.KEY_KP_Home, Gdk.KEY_End, Gdk.KEY_KP_End):
+            if self._scroll_overlay_by(-1e6 if kv in (Gdk.KEY_Home, Gdk.KEY_KP_Home) else 1e6):
                 return True
 
         if is_alt and kv in (Gdk.KEY_Left, Gdk.KEY_Right):
@@ -4446,6 +4509,8 @@ class ShellWindow(Gtk.Window):
 
         if kv in (Gdk.KEY_Down, Gdk.KEY_KP_Down):
             if self._focused_target_idx < 0:
+                if self._is_centered_overlay() and self._scroll_overlay_by(max(48.0, 3.0 * float(self.content_canvas.base_row_h_px))):
+                    return True
                 hov_i, _ = self._resolve_hovered_focus_target()
                 if hov_i >= 0:
                     self._focused_target_idx = hov_i
@@ -4455,6 +4520,8 @@ class ShellWindow(Gtk.Window):
 
         if kv in (Gdk.KEY_Up, Gdk.KEY_KP_Up):
             if self._focused_target_idx < 0:
+                if self._is_centered_overlay() and self._scroll_overlay_by(-max(48.0, 3.0 * float(self.content_canvas.base_row_h_px))):
+                    return True
                 hov_i, _ = self._resolve_hovered_focus_target()
                 if hov_i >= 0:
                     self._focused_target_idx = hov_i

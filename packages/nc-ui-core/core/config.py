@@ -729,6 +729,7 @@ VALID_TABLE_RULES = ("\u2500", "\u2501", "\u2550", "\u2504")
 VALID_KV_SEPARATORS = (":", "\u203a", "\u2237")
 NOTIF_STYLES = ("tactical", "classic", "clean", "cyberpunk")
 VOLUME_OVERDRIVE_STYLES = ("reverse_sweep", "split_scale", "thermal_core")
+QUICK_RUN_STYLES = ("transparent", "crt_monolith", "glass_capsule")
 _NOTIF_STYLE_ALIASES = {
     "micro_tag": "tactical",
     "slim_ascii": "classic",
@@ -788,6 +789,7 @@ DEFAULT_THEME = {
         "toast_style": "clean",
         "hover_help_style": "cyberpunk",
         "volume_overdrive_style": "reverse_sweep",
+        "quick_run_style": "transparent",
     },
     "colors": {
         "surface_bg": "#080a09",
@@ -1093,6 +1095,8 @@ def sanitize_theme_dict(theme_dict: dict) -> dict:
     asc["sys_notif_style"] = _norm_notif_style(asc.get("sys_notif_style"), "clean")
     asc["toast_style"] = _norm_notif_style(asc.get("toast_style"), "tactical")
     asc["hover_help_style"] = _norm_notif_style(asc.get("hover_help_style"), "cyberpunk")
+    qrs = str(asc.get("quick_run_style") or "transparent").strip().lower()
+    asc["quick_run_style"] = qrs if qrs in QUICK_RUN_STYLES else "transparent"
 
     colors = theme_dict.setdefault("colors", {})
     def_c = DEFAULT_THEME["colors"]
@@ -1807,6 +1811,20 @@ def get_hover_help_style() -> str:
 
 def set_hover_help_style(style: str) -> str:
     return _set_notif_style("hover_help_style", style, "cyberpunk")
+
+
+def get_quick_run_style() -> str:
+    s = str((THEME.get("ascii") or {}).get("quick_run_style") or "transparent").strip().lower()
+    return s if s in QUICK_RUN_STYLES else "transparent"
+
+
+def set_quick_run_style(style: str) -> str:
+    clean = str(style or "").strip().lower()
+    if clean not in QUICK_RUN_STYLES:
+        clean = "transparent"
+    THEME.setdefault("ascii", {})["quick_run_style"] = clean
+    _update_toml_key_in_section("ascii", "quick_run_style", f'"{clean}"', target_files=_theme_toml_targets(), create_fallback=True)
+    return clean
 
 
 def get_volume_overdrive_style() -> str:
