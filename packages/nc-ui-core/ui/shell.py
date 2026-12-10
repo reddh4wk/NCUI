@@ -967,7 +967,7 @@ class ShellWindow(Gtk.Window):
         try:
             from core.compositors import create_backend
             bk = create_backend()
-            outs = bk.get_outputs() or {}
+            outs = bk.get_outputs_rich() or {}
             foc = bk.get_focused_output()
             if foc and foc in outs:
                 info = outs[foc]

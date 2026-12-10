@@ -349,6 +349,18 @@ class NiriBackend(CompositorBackend):
             )
 
     def get_focused_output(self) -> str:
+        if self._resolve_socket_path():
+            try:
+                out_resp = self._request("FocusedOutput", timeout=0.4)
+                if isinstance(out_resp, dict):
+                    fo = out_resp.get("FocusedOutput") or {}
+                    if isinstance(fo, dict) and fo.get("name"):
+                        name = str(fo["name"])
+                        with self._lock:
+                            self._focused_output = name
+                        return name
+            except Exception:
+                pass
         with self._lock:
             if not self._focused_output:
                 self._seed_initial_state()

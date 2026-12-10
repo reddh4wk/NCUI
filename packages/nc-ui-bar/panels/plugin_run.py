@@ -192,6 +192,7 @@ def _spawn_session_unit(argv: list[str], cwd: str) -> None:
                     "--quiet",
                     "--slice=app.slice",
                     "--property=PartOf=graphical-session.target",
+                    "--property=ExitType=cgroup",
                     f"--working-directory={cwd}",
                     *_systemd_session_env_args(),
                     "--",
@@ -811,7 +812,7 @@ class Panel(BasePanel):
     centered_overlay = True
     frameless_overlay = True
     overlay_top_ratio = 0.22
-    prefer_primary_monitor = True
+    prefer_primary_monitor = False
     all_monitors = False
     embedded_entry_mode = True
     supports_expand = False
